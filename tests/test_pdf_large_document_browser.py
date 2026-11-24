@@ -31,6 +31,9 @@ def test_large_pdf_keeps_rendering_bounded_and_snapshot_crops_correct(tmp_path, 
             for number in range(1, 1748):
                 sheet = pdf.new_page(width=600, height=800)
                 sheet.insert_text((40, 40), f'Synthetic page {number}', fontsize=18)
+                if number == 1:
+                    sheet.insert_text((40, 70), 'Repeated search marker', fontsize=18)
+                    sheet.insert_text((40, 780), 'Repeated search marker', fontsize=18)
                 if number <= 12:
                     image = pymupdf.Pixmap(pymupdf.csRGB, 1600, 1680,
                         bytes((pixel * 37 + number) % 256 for pixel in range(256)) * 31500, False)
@@ -68,18 +71,21 @@ def test_large_pdf_keeps_rendering_bounded_and_snapshot_crops_correct(tmp_path, 
             page.goto('http://incremento.test/web/pdf_dock.html' + ('?reference=reader' if side else ''))
             page.wait_for_function('() => typeof window.' + ('incrementoReferenceStart' if side else 'incrementoPdfStart') + ' === "function"')
             page.evaluate("""({side, metadata}) => {
+                window.testReferenceCommands = [];
+                window.incrementoReferenceCommand = value => window.testReferenceCommands.push(value);
                 window.testCommands = []; window.pycmd = c => {
                     if (c.startsWith('incremento_pdf_range:')) {
                         window.testReadPdfRange(JSON.parse(c.slice('incremento_pdf_range:'.length)))
                             .then(reply => window.incrementoReceivePdfRange?.(reply));
                     } else window.testCommands.push(c);
                 };
-                window.testPages = new Map();
+                window.testPages = new Map(); window.testDocumentLoads = 0;
                 // PDF.js exports getters: clone them into writable properties
                 // so this instrumentation actually captures the library pages.
                 window.pdfjsLib = {...window.pdfjsLib};
                 const original = window.pdfjsLib.getDocument;
                 window.pdfjsLib.getDocument = options => {
+                    window.testDocumentLoads++;
                     const task = original(options);
                     task.promise.then(doc => {
                         const getPage = doc.getPage.bind(doc);
@@ -167,6 +173,34 @@ def test_large_pdf_keeps_rendering_bounded_and_snapshot_crops_correct(tmp_path, 
                 assert page.evaluate("""number => [...testPages.entries()].every(([n, p]) =>
                     p._intentStates.size === 0 || Math.abs(n - number) <= 5)""", number)
             expect(page.locator('#pdf-text-layer')).to_contain_text('Synthetic page 1')
+            zoom = page.get_by_role('textbox', name='Zoom', exact=True)
+            zoom.fill('72.5')
+            zoom.press('Enter')
+            page.wait_for_function("testCommands.includes('incremento_pdf_zoom:42:0.725')")
+            expect(zoom).to_have_value('72.5')
+            page.get_by_role('button', name='Search', exact=True).click()
+            page.get_by_placeholder('Search this PDF').fill('Repeated search marker')
+            page.wait_for_function("""testCommands.includes(
+                'incremento_pdf_find:{"query":"Repeated search marker"}')""")
+            matches = {'query': 'Repeated search marker', 'jump': True, 'hits': [
+                {'page': 1, 'occurrence': 0}, {'page': 1, 'occurrence': 1},
+            ]}
+            page.evaluate('state => window.incrementoReceivePdfSearchState(state)', {**matches, 'activeIndex': 0})
+            reveal = page.locator('[data-inc-excerpt-reveal="1"]')
+            expect(reveal).to_have_count(1)
+            top = reveal.evaluate('e => parseFloat(e.style.top)')
+            page.get_by_role('button', name='Next', exact=True).click()
+            page.wait_for_function("""testCommands.includes('incremento_pdf_find_nav:{"direction":1}')""")
+            page.evaluate('state => window.incrementoReceivePdfSearchState(state)', {**matches, 'activeIndex': 1})
+            page.wait_for_function("""top => parseFloat(
+                document.querySelector('[data-inc-excerpt-reveal="1"]')?.style.top) > top + 300""", arg=top)
+            assert page.evaluate('testDocumentLoads') == 1
+            if side:
+                page.get_by_role('button', name='More', exact=True).click()
+                page.get_by_role('button', name='Copy Link to This Place', exact=True).click()
+                copied = page.evaluate('testReferenceCommands.at(-1)')
+                assert (copied['action'], copied['cardId'], copied['page']) == ('copy', 42, 1)
+                assert 0 < copied['scrollRatio'] <= 1
             browser.close()
     ''')
     result = subprocess.run(

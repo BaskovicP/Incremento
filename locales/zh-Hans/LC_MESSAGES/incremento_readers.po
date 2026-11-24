@@ -3430,6 +3430,14 @@ msgstr "正在加载…"
 msgid "selection_search_failed"
 msgstr "无法加载此页面。请选择“在浏览器中打开”继续。"
 
+#. Selected-text search popup
+msgid "selection_search_address"
+msgstr "搜索或输入网址"
+
+#. Selected-text search popup
+msgid "selection_search_invalid_address"
+msgstr "请输入有效的 HTTP 或 HTTPS 网址。"
+
 #. Embedded PDF image copy
 msgid "reader_pdf_copy_embedded_image"
 msgstr "复制嵌入图像"

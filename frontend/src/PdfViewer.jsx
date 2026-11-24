@@ -385,7 +385,7 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
     page, totalPages, pageLabels, zoom, error, renderInfo, readPage, linkAnnotations, contents, contentsReady,
     canvasARef, canvasBRef, containerRef, textLayerRef,
     pdfDocRef, busyRef, activeCvsRef, cardIdRef, pageRef, lastScaleRef,
-    startViewer, nav: rawNav, adjustZoom, fitWidth, setReadProgress: rawSetReadProgress,
+    startViewer, nav: rawNav, adjustZoom, setZoomPercent, fitWidth, setReadProgress: rawSetReadProgress,
   } = usePdfRender();
   const sourceSelection = useRef(null);
   const sourceSelectionKey = `${pageLinksDocument.cardId}:${pageLinksDocument.generation}:${page}`;
@@ -416,7 +416,23 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
       window.pycmd?.('incremento_pdf_page_links:' + JSON.stringify({...message, page_y: point,
         passage: message.passage || captureSourcePassage()}));
     }});
-  const pageLocationText = pdfPageLocation(page, totalPages, pageLabels, tr);
+  const pageLocationText = error && !totalPages ? tr('reader_pdf_page') : pdfPageLocation(page, totalPages, pageLabels, tr);
+  const zoomPercent = String(Number((zoom * 100).toFixed(2)));
+  const zoomInput = <span className="reader-control-cluster" style={{gap: 2}}>
+    <input key={zoomPercent} type="text" inputMode="decimal" aria-label={tr('reader_zoom')}
+      defaultValue={zoomPercent} disabled={!totalPages} maxLength={7} style={{width: 48, minWidth: 0, textAlign: 'right'}}
+      onFocus={event => event.currentTarget.select()}
+      onBlur={event => {
+        setZoomPercent(event.currentTarget.value);
+        event.currentTarget.value = zoomPercent;
+      }}
+      onKeyDown={event => {
+        if (event.key !== 'Enter' && event.key !== 'Escape') return;
+        event.preventDefault();
+        if (event.key === 'Escape') event.currentTarget.value = zoomPercent;
+        event.currentTarget.blur();
+      }} />%
+  </span>;
   const pageLocationTitle = tr('reader_page_jump') + '\n' + tr(
     pageLabels?.[page - 1] ? 'reader_page_numbering_hint' : 'reader_printed_page_unavailable',
   );
@@ -472,6 +488,8 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
   const [searchQuery, setSearchQuery] = useState('');
   const [searchHits, setSearchHits] = useState([]);
   const [activeSearchHitIndex, setActiveSearchHitIndex] = useState(-1);
+  const [searchPending, setSearchPending] = useState(false);
+  const searchQueryRef = useRef('');
   const [findStartPage, setFindStartPage] = useState(null);
   const [readAnchor, setReadAnchor] = useState(null);
   const [limitStatus, setLimitStatus] = useState(DEFAULT_LIMIT_STATUS);
@@ -502,7 +520,6 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
   const pageJumpInputRef = useRef(null);
   const findInputRef = useRef(null);
   const suppressSearchSyncRef = useRef(false);
-  const [searchJumpNonce, setSearchJumpNonce] = useState(0);
   const [controlsCollapsed, setControlsCollapsed] = useState(() => (
     typeof window._incPdfPending?.controlsCollapsed === 'boolean'
       ? window._incPdfPending.controlsCollapsed
@@ -999,25 +1016,27 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
 
   useEffect(() => {
     const tl = textLayerRef.current;
-    if (!tl) return;
-    let didScroll = false;
-
-    const renderSearchHits = () => {
-      const firstHit = applySearchHitStyles(tl, searchQuery);
-      if (!firstHit || didScroll) return;
-      didScroll = true;
-      clearPendingResumeScroll();
-      suppressScrollPersistence(900);
-      try {
-        firstHit.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' });
-      } catch (_) {}
-    };
-
+    if (!tl || !searchQuery || searchPending) return;
+    const hit = searchHits[activeSearchHitIndex];
+    if (hit?.page === pageRef.current && hit.page !== page) return;
+    if (hit?.page === page) {
+      if (!renderInfo?.textReady || renderInfo.page !== page || pageRef.current !== page
+          || renderInfo.cardId !== cardIdRef.current || !containerRef.current) return;
+      const clear = revealPdfExcerpt(tl, containerRef.current, searchQuery,
+        {searchOccurrence: hit.occurrence ?? 0, duration: null, scrollBehavior: 'instant'});
+      if (clear) {
+        clearPendingResumeScroll();
+        suppressScrollPersistence(900);
+      }
+      return clear || undefined;
+    }
+    if (!searchHits.some(result => result.page === page)) return;
     return observeSearchText(tl, {
-      render: renderSearchHits,
+      render: () => applySearchHitStyles(tl, searchQuery),
       clear: () => clearSearchHitStyles(tl),
     });
-  }, [searchQuery, page, renderInfo, textLayerRef, clearPendingResumeScroll, suppressScrollPersistence, searchJumpNonce]);
+  }, [searchQuery, searchPending, searchHits, activeSearchHitIndex, page, renderInfo, cardIdRef,
+    pageRef, containerRef, textLayerRef, clearPendingResumeScroll, suppressScrollPersistence]);
 
   useEffect(() => {
     if (String(searchQuery || '').trim()) {
@@ -1562,17 +1581,18 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
       }
     }
     clearPendingResumeScroll();
+    if (readingOnly && delta && !options.search) setSearchPending(false);
     pendingPageTopScrollRef.current = !!(scrollToTop && scrollToTopOnPageChangeRef.current);
     suppressScrollPersistence(600);
-    rawNav(delta);
+    rawNav(delta, {search: options.search});
     return true;
-  }, [canMoveToPage, clearPendingResumeScroll, pageRef, rawNav, suppressScrollPersistence]);
+  }, [canMoveToPage, clearPendingResumeScroll, pageRef, rawNav, readingOnly, suppressScrollPersistence]);
 
   const returnToFindStartPage = useCallback(() => {
     const delta = pdfFindReturnDelta(findStartPage, pageRef.current);
     if (delta === null) return false;
     if (delta === 0) return true;
-    return limitAwareNav(delta, { scrollToTop: false });
+    return limitAwareNav(delta, { scrollToTop: false, search: true });
   }, [findStartPage, limitAwareNav, pageRef]);
 
   const capturePdfLinkLocation = useCallback(() => {
@@ -1584,6 +1604,16 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
       : clampScrollRatio((window.scrollY - metrics.pageTop) / metrics.maxOffset);
     return { page: currentPage, scrollRatio };
   }, [containerRef, pageRef]);
+
+  const referenceToolbar = referenceControls?.({
+    ready: !error && renderInfo.cardId === cardIdRef.current && renderInfo.page === page
+      && renderInfo.textReady === true && !busyRef.current,
+    copyLocation: () => {
+      if (busyRef.current || renderInfo.page !== pageRef.current || renderInfo.cardId !== cardIdRef.current) return null;
+      const location = capturePdfLinkLocation();
+      return location && {...location, cardId: cardIdRef.current, passage: captureSourcePassage()};
+    },
+  });
 
   useEffect(() => {
     window.incrementoPdfImagePointAtPoint = (x, y) => {
@@ -1601,8 +1631,11 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
       const wrapper = containerRef.current;
       const cardId = Number(cardIdRef.current || 0);
       const currentPage = Number(pageRef.current || 0);
+      const canvas = activeCvsRef.current === 'a' ? canvasARef.current : canvasBRef.current;
       if (!wrapper || !Number.isInteger(cardId) || cardId <= 0) return null;
       if (!Number.isInteger(currentPage) || currentPage <= 0) return null;
+      if (!pdfDocRef.current || Number(canvas?.dataset.pdfCard) !== cardId
+          || Number(canvas?.dataset.pdfPage) !== currentPage) return null;
 
       const x = Number(clientX);
       const y = Number(clientY);
@@ -1626,7 +1659,7 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
     return () => {
       delete window.incrementoPdfAnchorAtPoint;
     };
-  }, [cardIdRef, containerRef, pageLabels, pageRef]);
+  }, [activeCvsRef, canvasARef, canvasBRef, cardIdRef, containerRef, pageLabels, pageRef, pdfDocRef, textLayerRef]);
 
   const jumpBackFromPdfLink = useCallback(() => {
     const taken = takePdfLinkHistory(linkBackHistory);
@@ -1882,7 +1915,10 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
       setBookmarks(Array.isArray(startBookmarks) ? startBookmarks : (window._incPdfBookmarks || []));
       window._incPdfBookmarks = null;
       setFindOpen(!!startSearchQuery);
+      if (searchQueryRef.current !== (startSearchQuery || '')) suppressSearchSyncRef.current = true;
+      searchQueryRef.current = startSearchQuery || '';
       setSearchQuery(startSearchQuery || '');
+      setSearchPending(false);
       setSearchHits(Array.isArray(startSearchHits) ? startSearchHits : []);
       setActiveSearchHitIndex(Number.isInteger(startActiveSearchHitIndex) ? startActiveSearchHitIndex : -1);
       setReadAnchor(startReadAnchor && typeof startReadAnchor === 'object' ? startReadAnchor : null);
@@ -1975,18 +2011,24 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
     window.incrementoReceivePdfSearchState = (state) => {
       const payload = state && typeof state === 'object' ? state : {};
       const query = String(payload.query || '');
-      setSearchQuery(current => {
-        if (current !== query) suppressSearchSyncRef.current = true;
-        return query;
-      });
-      setSearchHits(Array.isArray(payload.hits) ? payload.hits : []);
+      if (query !== searchQueryRef.current) {
+        if (!payload.replaceQuery) return;
+        suppressSearchSyncRef.current = true;
+        searchQueryRef.current = query;
+        setSearchQuery(query);
+      }
+      const hits = Array.isArray(payload.hits) ? payload.hits : [];
+      const hit = hits[payload.activeIndex];
+      if (payload.jump && hit) {
+        const startPage = pageRef.current;
+        setFindStartPage(current => capturePdfFindStartPage(current, startPage));
+        const delta = hit.page - startPage;
+        if (delta) limitAwareNav(delta, {scrollToTop: true, search: true});
+      }
+      setSearchPending(payload.pending === true);
+      setSearchHits(hits);
       setActiveSearchHitIndex(Number.isInteger(payload.activeIndex) ? payload.activeIndex : -1);
       if (query) setFindOpen(true);
-      const hit = Array.isArray(payload.hits) ? payload.hits[payload.activeIndex] : null;
-      if (hit && Number(hit.page || 0) === Number(pageRef.current || 0)) {
-        pendingExcerptJumpRef.current = String(hit.excerpt || hit.snippet || '');
-        setSearchJumpNonce((value) => value + 1);
-      }
     };
 
     const pending = window._incPdfPending;
@@ -2306,12 +2348,12 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
                       }} style={{width: 64, minWidth: 0}} />
                     <span>/ {totalPages}</span>
                   </label>
-                ) : <button type="button" onClick={openPageJump} title={pageLocationTitle}>{pageLocationText}</button>}
+                ) : <button type="button" disabled={!totalPages} onClick={openPageJump} title={pageLocationTitle}>{pageLocationText}</button>}
                 <button aria-label={tr('reader_next_pdf_page')} onClick={() => limitAwareNav(1)}>{tr('reader_next_short')} →</button>
               </span>
               <span className="reader-control-cluster reader-zoom">
                 <button aria-label={tr('reader_zoom_out')} onClick={() => adjustZoom(-1)}>−</button>
-                <span>{Math.round(zoom * 100)}%</span>
+                {zoomInput}
                 <button aria-label={tr('reader_zoom_in')} onClick={() => adjustZoom(1)}>+</button>
                 <button type="button" aria-label={tr('reader_fit_width')} title={tr('reader_fit_width_hint')}
                   disabled={!totalPages} onClick={fitWidth}>{tr('reader_fit_width')}</button>
@@ -2362,7 +2404,16 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
               ref={findInputRef}
               type="text"
               value={searchQuery}
-              onChange={(event) => setSearchQuery(event.target.value)}
+              maxLength={200}
+              onChange={(event) => {
+                const value = event.target.value;
+                suppressSearchSyncRef.current = false;
+                searchQueryRef.current = value;
+                setSearchQuery(value);
+                setSearchHits([]);
+                setActiveSearchHitIndex(-1);
+                setSearchPending(!!value.trim());
+              }}
               placeholder={tr("reader_search_pdf")}
               style={{
                 width: 260,
@@ -2379,7 +2430,9 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
               aria-live="polite"
               style={{ minWidth: 64, textAlign: 'center', color: '#a1a1aa', fontSize: 12 }}
             >
-              {searchQuery ? (searchHits.length ? tr('reader_search_position', { current: Math.max(0, activeSearchHitIndex + 1), total: searchHits.length }) : tr('reader_zero_results')) : ''}
+              {searchPending ? tr('reader_reference_searching') : searchQuery.trim()
+                ? (searchHits.length ? tr('reader_search_position', { current: Math.max(0, activeSearchHitIndex + 1), total: searchHits.length })
+                  : tr('reader_zero_results')) : ''}
             </span>
             <button
               type="button"
@@ -2408,7 +2461,12 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
               type="button"
               onClick={() => {
                 setFindOpen(false);
+                suppressSearchSyncRef.current = false;
+                searchQueryRef.current = '';
                 setSearchQuery('');
+                setSearchHits([]);
+                setActiveSearchHitIndex(-1);
+                setSearchPending(false);
                 setFindStartPage(null);
               }}
             >
@@ -2509,7 +2567,7 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
                 {PDF_APPEARANCE_MODES.map(mode => <option key={mode} value={mode} style={PDF_APPEARANCE_OPTION_STYLE}>{tr(`reader_pdf_appearance_${mode}`)}</option>)}
               </select>
               {focusButton}
-              {referenceControls?.({ready: !error && renderInfo.cardId === cardIdRef.current && renderInfo.page === page && renderInfo.textReady === true && !busyRef.current})}
+              {referenceToolbar}
               <button type="button" onClick={() => setShowControlChooser(true)}>{tr('reader_customize_controls')}</button>
               <button type="button" onClick={limitAwareMarkReadAnchor} title={tr('reader_place_exact_marker')}>{tr('reader_exact_read_marker')}</button>
               {!readingOnly && <>
@@ -2520,7 +2578,7 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
             {!controlsCollapsed && <>
             <div style={{ display: 'flex', justifyContent: 'flex-end', flexWrap: 'wrap', gap: 6, marginBottom: 4 }}>
               {focusButton}
-              {referenceControls?.({ready: !error && renderInfo.cardId === cardIdRef.current && renderInfo.page === page && renderInfo.textReady === true && !busyRef.current})}
+              {referenceToolbar}
               <button
                 type="button"
                 onClick={() => setShowControlChooser(true)}
@@ -2604,6 +2662,7 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
                 ) : (
                   <button
                     type="button"
+                    disabled={!totalPages}
                     onClick={openPageJump}
                     title={totalPages > 0 ? pageLocationTitle : undefined}
                     style={{
@@ -2638,9 +2697,7 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
                 <button aria-label={tr("reader_zoom_out")} onClick={() => adjustZoom(-1)}>
                   &#8722;
                 </button>
-                <span style={{ minWidth: 54, textAlign: 'center', fontSize: 15, fontWeight: 700 }}>
-                  {Math.round(zoom * 100)}%
-                </span>
+                {zoomInput}
                 <button aria-label={tr("reader_zoom_in")} onClick={() => adjustZoom(1)}>
                   &#43;
                 </button>

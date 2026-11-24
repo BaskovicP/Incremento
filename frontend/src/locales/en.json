@@ -94,6 +94,7 @@
   "reader_prev_short": "Prev",
   "reader_next_short": "Next",
   "reader_page_location": "PDF {current} / {total}",
+  "reader_pdf_loading": "Opening PDF…",
   "reader_links_state": "Links {state}",
   "reader_on": "On",
   "reader_off": "Off",

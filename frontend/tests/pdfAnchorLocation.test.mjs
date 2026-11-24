@@ -6,7 +6,7 @@ import vm from 'node:vm';
 import { pdfAnchorScrollRatio } from '../src/pdfAnchorLocation.mjs';
 
 
-function contextAnchor(pageLabels, page = 7) {
+function contextAnchor(pageLabels, page = 7, renderedPage = page) {
   const source = readFileSync(new URL('../src/PdfViewer.jsx', import.meta.url), 'utf8');
   const start = source.indexOf('    window.incrementoPdfAnchorAtPoint =');
   const end = source.indexOf('    return () => {', start);
@@ -15,6 +15,8 @@ function contextAnchor(pageLabels, page = 7) {
     document: { elementFromPoint: () => ({}) },
     containerRef: { current: { contains: () => true, getBoundingClientRect: () => ({ top: 0 }) } },
     cardIdRef: { current: 55 }, pageRef: { current: page }, pageLabels,
+    pdfDocRef: {current: {}}, activeCvsRef: {current: 'a'}, canvasBRef: {current: null},
+    canvasARef: {current: {dataset: {pdfCard: '55', pdfPage: String(renderedPage)}}},
     getPdfViewportMetrics: () => ({ pageHeight: 2000, visibleHeight: 800 }),
     pdfAnchorScrollRatio,
     capturePdfPassage: () => ({}), textLayerRef: {current: null},
@@ -28,6 +30,10 @@ test('Copy Link to This Place carries printed v separately from physical PDF pag
   assert.deepEqual(contextAnchor(['', '', 'i', 'ii', 'iii', 'iv', 'v']), {
     cardId: 55, page: 7, pageLabel: 'v', scrollRatio: 0.25,
   });
+});
+
+test('copying a location waits for the requested page to replace the old canvas', () => {
+  assert.equal(contextAnchor(null, 8, 7), null);
 });
 
 

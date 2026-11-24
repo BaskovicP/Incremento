@@ -93,6 +93,7 @@
   "reader_prev_short": "上一页",
   "reader_next_short": "下一页",
   "reader_page_location": "PDF {current} / {total}",
+  "reader_pdf_loading": "正在打开 PDF…",
   "reader_links_state": "链接{state}",
   "reader_on": "开启",
   "reader_off": "关闭",

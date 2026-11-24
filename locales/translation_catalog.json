@@ -28534,6 +28534,14 @@
     },
     {
       "component": "addon",
+      "key": "selection_search_address",
+      "form": "",
+      "source": "Search or enter a URL",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
       "key": "selection_search_duckduckgo",
       "form": "",
       "source": "Search DuckDuckGo",
@@ -28553,6 +28561,14 @@
       "key": "selection_search_google",
       "form": "",
       "source": "Search Google",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "selection_search_invalid_address",
+      "form": "",
+      "source": "Enter a valid HTTP or HTTPS address.",
       "tokens": [],
       "markup": []
     },
@@ -43300,6 +43316,14 @@
       "key": "reader_pdf_highlights",
       "form": "",
       "source": "PDF Highlights",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "reader",
+      "key": "reader_pdf_loading",
+      "form": "",
+      "source": "Opening PDF…",
       "tokens": [],
       "markup": []
     },

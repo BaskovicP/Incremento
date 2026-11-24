@@ -33,7 +33,7 @@ export function matchExcerpt(parts, quote, occurrence = 0) {
     const matches = (!prefix || text.slice(0, index).trimEnd().endsWith(prefix))
       && (!suffix || text.slice(index + target.length).trimStart().startsWith(suffix));
     if (matches && occurrence-- <= 0) break;
-    index = text.indexOf(target, index + 1);
+    index = text.indexOf(target, index + (matches ? target.length : 1));
   }
   if (index < 0) return null;
   const start = points[index], end = points[index + target.length - 1];
@@ -70,7 +70,7 @@ export function capturePdfPassage(page, textLayer, selection = window.getSelecti
   return {quote, prefix: joined(before, true), suffix: joined(after).slice(0, 160), rects};
 }
 
-export function pdfExcerptRange(textLayer, quote) {
+export function pdfExcerptRange(textLayer, quote, searchOccurrence) {
   if (!textLayer) return null;
   const nodes = [];
   const walker = document.createTreeWalker(textLayer, 4 /* SHOW_TEXT */);
@@ -79,7 +79,9 @@ export function pdfExcerptRange(textLayer, quote) {
   const page = textLayer.parentElement?.getBoundingClientRect();
   const expected = typeof quote === 'object' ? quote?.rects?.[0]?.[1] : null;
   let nearest = null, distance = Infinity;
-  for (let occurrence = 0; occurrence < 64; occurrence += 1) {
+  const first = searchOccurrence ?? 0;
+  const end = searchOccurrence == null ? 64 : first + 1;
+  for (let occurrence = first; occurrence < end; occurrence += 1) {
     const match = matchExcerpt(parts, quote, occurrence);
     if (!match) break;
     const range = document.createRange();
@@ -94,7 +96,7 @@ export function pdfExcerptRange(textLayer, quote) {
 }
 
 export function revealPdfExcerpt(textLayer, wrapper, quote, options) {
-  const range = pdfExcerptRange(textLayer, quote);
+  const range = pdfExcerptRange(textLayer, quote, options?.searchOccurrence);
   const bounds = wrapper.getBoundingClientRect();
   const fallback = !quote?.quote && Array.isArray(quote?.rects) ? quote.rects.map(([x,y,w,h]) =>
     ({left: bounds.left + x * bounds.width, top: bounds.top + y * bounds.height,
@@ -110,7 +112,8 @@ export function revealPdfExcerpt(textLayer, wrapper, quote, options) {
     return overlay;
   });
   if (!overlays.length) return null;
-  overlays[0].scrollIntoView({block: 'center', inline: 'nearest', behavior: 'smooth'});
+  overlays[0].scrollIntoView({block: 'center', inline: 'nearest', behavior: options?.scrollBehavior || 'smooth'});
+  if (options?.duration === null) return () => overlays.forEach(overlay => overlay.remove());
   return dismissibleReveal(() => overlays.forEach(overlay => overlay.remove()), options);
 }
 

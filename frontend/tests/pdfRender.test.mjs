@@ -101,10 +101,12 @@ function loader() {
     filenameRef: { current: 'sample.pdf' },
     cardIdRef: { current: 55 },
     loadSequenceRef: { current: 0 }, loadingTaskRef: { current: null },
-    pageWindowRef: {current: null}, createPdfPageWindow,
+    pageWindowRef: {current: null}, loadMetadataRef: {current: null}, createPdfPageWindow,
     setTimeout, clearTimeout,
     renderSequenceRef: { current: 0 }, busyRef: { current: false },
-    setTotalPages: () => {}, renderPage: page => rendered.push(page), setError: error => { if (error) errors.push(error); },
+    setRenderInfo() {}, setTotalPages() {},
+    renderPage: page => {rendered.push(page); scope.loadMetadataRef.current?.();},
+    setError: error => { if (error) errors.push(error); },
     setPageLabels: value => labels.push(value),
     setContents: value => contents.push(value), setContentsReady: () => {}, loadPdfContents,
     setPage: value => pages.push(value),
@@ -371,6 +373,35 @@ test('Fit Width before a PDF loads leaves state and storage untouched', () => {
   assert.deepEqual(h.commands, []);
   assert.deepEqual(h.scrolls, []);
   assert.equal(h.renders.length, 0);
+});
+
+test('decimal PDF zoom is applied and persisted without changing the page', async () => {
+  const h = renderHarness();
+  h.document('book');
+  h.api.startViewer(7, 'book.pdf', 3, 1); await setImmediate();
+  h.renders[0].resolve(); await setImmediate();
+  h.api.setZoomPercent('72.5'); await setImmediate();
+  const render = h.renders.at(-1);
+  assert.equal(render.number, 3);
+  assert.equal(render.viewport.width, 435);
+  assert.equal(h.state().zoom, .725);
+  assert.equal(h.commands.at(-1), 'incremento_pdf_zoom:7:0.725');
+  h.api.setZoomPercent('');
+  assert.equal(h.state().zoom, .725);
+  render.resolve();
+});
+
+test('opening a PDF renders the first page before requesting optional document metadata', async () => {
+  const h = renderHarness();
+  const {doc} = h.document('book');
+  const metadata = [];
+  doc.getOutline = async () => {metadata.push('contents'); return [];};
+  doc.getPageLabels = async () => {metadata.push('labels'); return null;};
+  h.api.startViewer(7, 'book.pdf', 3, 1); await setImmediate();
+  assert.equal(h.renders[0].number, 3);
+  assert.deepEqual(metadata, []);
+  h.renders[0].resolve(); await setImmediate();
+  assert.deepEqual(metadata, ['contents', 'labels']);
 });
 
 test('Fit Width uses the visible pane width even when the previously zoomed page widened its wrapper', async () => {

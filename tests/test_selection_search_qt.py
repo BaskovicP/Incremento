@@ -265,6 +265,30 @@ def test_encoded_search_requests_and_result_links_remain_usable():
     _run_popup_test(script)
 
 
+def test_address_bar_navigates_or_searches_and_rejects_unsafe_urls():
+    _run_popup_test('''
+        from unittest.mock import patch
+        from aqt.qt import QUrl
+        from frontend import selection_search
+        from frontend.google_search_dialog import GoogleSearchDialog
+
+        selection_search.configure_search({'web_search_engine': 'duckduckgo'})
+        popup = GoogleSearchDialog(anki_profile='Synthetic')
+        loaded = []
+        try:
+            with patch.object(popup._view, 'load', lambda url: loaded.append(url.toString())):
+                for entry in ('https://example.test/word', 'new word', 'file:///tmp/private',
+                              'javascript:alert(1)', 'https://name:secret@example.test'):
+                    popup._address.setText(entry)
+                    popup._address.returnPressed.emit()
+                assert loaded == ['https://example.test/word', 'https://duckduckgo.com/?q=new+word']
+                popup._view.urlChanged.emit(QUrl('https://example.test/redirected'))
+                assert popup._address.text() == 'https://example.test/redirected'
+        finally:
+            popup.dispose()
+    ''')
+
+
 def test_search_can_share_workspace_tabs_without_reloading_or_sharing_reader_storage():
     _run_popup_test('''
         from unittest.mock import patch

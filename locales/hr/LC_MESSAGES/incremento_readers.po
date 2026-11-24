@@ -3506,6 +3506,14 @@ msgstr "Učitavanje…"
 msgid "selection_search_failed"
 msgstr "Stranicu nije moguće učitati. Za nastavak odaberite Otvori u pregledniku."
 
+#. Selected-text search popup
+msgid "selection_search_address"
+msgstr "Pretražite ili unesite URL"
+
+#. Selected-text search popup
+msgid "selection_search_invalid_address"
+msgstr "Unesite valjanu HTTP ili HTTPS adresu."
+
 #. Embedded PDF image copy
 msgid "reader_pdf_copy_embedded_image"
 msgstr "Kopiraj ugrađenu sliku"

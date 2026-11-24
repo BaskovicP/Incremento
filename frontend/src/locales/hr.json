@@ -95,6 +95,7 @@
   "reader_prev_short": "Preth.",
   "reader_next_short": "Sljed.",
   "reader_page_location": "PDF {current} / {total}",
+  "reader_pdf_loading": "Otvaranje PDF-a…",
   "reader_links_state": "Poveznice {state}",
   "reader_on": "uklj.",
   "reader_off": "isklj.",

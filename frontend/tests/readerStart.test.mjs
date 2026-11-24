@@ -6,6 +6,7 @@ import { createReaderLanguage, normalizeReaderLocale } from '../src/i18n.mjs';
 import { normalizePdfAppearanceMode } from '../src/pdfAppearance.mjs';
 import {DEFAULT_PDF_LINK_PREVIEW_ZOOM, normalizePdfLinkPreviewZoom, normalizePdfLinkPreviewSize} from '../src/pdfLinkPreview.mjs';
 import {pdfFocusState} from '../src/pdfFocus.mjs';
+import {capturePdfFindStartPage} from '../src/pdfFindHistory.mjs';
 
 // Exercise the actual global bridge registration without mounting the canvas or
 // PDF.js. React state setters and the render pipeline are the boundary fakes.
@@ -15,7 +16,7 @@ function registerBridge(pending = null, focus = null) {
   const finish = source.indexOf('    return () => {', start);
   assert.ok(start > 0 && finish > start);
   const state = { language: createReaderLanguage('en'), starts: [], appearance: 'original', showDeleteX: true, previewZoom: 1.5,
-    pageLinksDocument: {cardId: 0, generation: 0} };
+    pageLinksDocument: {cardId: 0, generation: 0}, jumps: [] };
   const scope = {
     window: { _incPdfPending: pending, _incPdfFocusState: focus },
     document: { documentElement: { lang: 'en' } },
@@ -30,6 +31,10 @@ function registerBridge(pending = null, focus = null) {
     setPdfFocusState: value => {state.focus = value;},
     setControlsCollapsed: value => {state.controlsCollapsed = value;},
     setSearchQuery: value => {state.query = typeof value === 'function' ? value(state.query || '') : value;},
+    setSearchHits: hits => {state.hits = hits;},
+    setActiveSearchHitIndex: index => {state.activeSearchHit = index;},
+    capturePdfFindStartPage,
+    limitAwareNav: (delta, options) => state.jumps.push([delta, options.search]),
     setFindOpen: value => {state.findOpen = value;},
     setShowHighlightDeleteButtons: (value) => { state.showDeleteX = value; },
     setLinkPreviewZoom: (value) => {state.previewZoom = value;},
@@ -46,11 +51,11 @@ function registerBridge(pending = null, focus = null) {
   };
   for (const name of [
     'setCompactPanel', 'setLinkBackHistory', 'setHighlights', 'setNativeHighlightsVisible', 'setBookmarks',
-    'setSearchHits', 'setActiveSearchHitIndex', 'setReadAnchor',
+    'setSearchPending', 'setReadAnchor',
     'setFindStartPage',
     'setActiveHighlightId', 'suppressScrollPersistence', 'setLimitStatus',
     'setLimitNotice', 'applyAutoHighlightSetting', 'applyScrollToTopOnPageChangeSetting',
-    'limitAwareNav', 'adjustZoom', 'limitAwareMarkRead', 'openFind', 'setPageCards',
+    'adjustZoom', 'limitAwareMarkRead', 'openFind', 'setPageCards',
     'updateHighlightNote', 'setSearchJumpNonce', 'finishHighlightColorPicker',
     'setResizingHighlightId', 'setHighlightJumpNonce', 'setExcerptCue',
   ]) scope[name] = () => {};
@@ -61,6 +66,7 @@ function registerBridge(pending = null, focus = null) {
     'resizeHighlightRef', 'contentsGenerationRef', 'pendingContentsFractionRef',
     'pendingDestinationPointRef', 'snapStartRef', 'pdfDocRef',
   ]) scope[name] = { current: null };
+  scope.searchQueryRef = {current: ''};
   scope.highlightRangeCacheRef = { current: new Map() };
   vm.runInNewContext(source.slice(start, finish), scope);
   return { scope, state };
@@ -93,9 +99,25 @@ test('an empty search reply does not swallow the next query or close an open Fin
   assert.equal(scope.suppressSearchSyncRef.current, null,
     'an unchanged query must not suppress the next user edit');
   assert.equal(state.findOpen, true, 'clearing the query keeps Find available for the next search');
-  scope.window.incrementoReceivePdfSearchState({query: 'passage', hits: [], activeIndex: -1});
+  scope.window.incrementoReceivePdfSearchState({query: 'passage', hits: [], activeIndex: -1, replaceQuery: true});
   assert.equal(state.query, 'passage');
   assert.equal(scope.suppressSearchSyncRef.current, true, 'a replaced query must not echo back to Python');
+});
+
+test('Find ignores stale results and navigates to the chosen occurrence without starting the PDF again', () => {
+  const {scope, state} = registerBridge({cardId: 42, filename: 'book.pdf', page: 3, searchQuery: 'term'});
+  scope.pageRef.current = 3;
+  const hits = [{page: 3, occurrence: 0}, {page: 3, occurrence: 1}, {page: 8, occurrence: 0}];
+  const receive = scope.window.incrementoReceivePdfSearchState;
+  receive({query: 'old term', hits, activeIndex: 2, jump: true});
+  assert.equal(state.query, 'term');
+  assert.deepEqual(state.jumps, []);
+  receive({query: 'term', hits, activeIndex: 1, jump: true});
+  assert.equal(state.hits[state.activeSearchHit].occurrence, 1);
+  assert.deepEqual(state.jumps, []);
+  receive({query: 'term', hits, activeIndex: 2, jump: true});
+  assert.deepEqual(state.jumps, [[5, true]]);
+  assert.equal(state.starts.length, 1);
 });
 
 test('pending and direct startup restore controls visibility without toggling PDF focus', () => {

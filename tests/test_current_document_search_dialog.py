@@ -13,10 +13,12 @@ def test_reader_results_capture_profile_for_workers_and_keep_open_hit_arguments(
         current_pdf_search_context=lambda: {"cardId": 7, "documentLabel": "Synthetic", "query": ""},
         current_pdf_card_id=lambda: 7,
         current_card_pdf_search_hits=lambda *args, **kwargs: searches.append((args, kwargs)) or [],
-        open_current_pdf_search_hit=lambda *args: opened.append(args),
+        open_current_pdf_search_hit=lambda *args, **kwargs: opened.append((args, kwargs)),
     )
     class Picker:
-        def __init__(self, parent, **kwargs): options.append(kwargs)
+        def __init__(self, parent, **kwargs):
+            self._hits = [{"page": 3}, {"page": 5}]
+            options.append(kwargs)
         def exec(self): return 0
     namespace = {"_active_profile": lambda: "Captured", "_pdf_dock_mod": pdf,
                  "_CurrentDocumentSearchDialog": Picker, "mw": object(), "_open_search_all": lambda query: None}
@@ -26,7 +28,7 @@ def test_reader_results_capture_profile_for_workers_and_keep_open_hit_arguments(
     options[0]["search_hits_fn"]("query", cancel=cancel)
     assert searches == [((7, "query"), {"profile": "Captured", "cancel": cancel})]
     options[0]["open_hit_fn"]({"page": 3}, 0, "query")
-    assert opened == [({"page": 3}, 0, "query")]
+    assert opened == [(({"page": 3}, 0, "query"), {"hits": [{"page": 3}, {"page": 5}]})]
 
 
 def test_document_hit_titles_translate_locations_without_changing_snippets(monkeypatch):

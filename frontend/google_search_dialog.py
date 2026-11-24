@@ -1,7 +1,7 @@
 """Selected-text web search, with optional isolated persistent website storage."""
 
 from aqt.qt import (
-    QDockWidget, QHBoxLayout, QKeySequence, QLabel, QMainWindow, QPushButton,
+    QDockWidget, QHBoxLayout, QKeySequence, QLabel, QLineEdit, QMainWindow, QPushButton,
     QShortcut, QVBoxLayout, Qt, QUrl, QWidget, pyqtSignal,
 )
 from PyQt6.QtWebEngineCore import (
@@ -18,6 +18,7 @@ except ImportError:
 
 from .file_shell import open_companion_url
 from .browser_profiles import create_browser_profile, destroy_browser
+from .selection_search import browser_address_url
 
 
 def _http_url(url) -> bool:
@@ -80,9 +81,14 @@ class GoogleSearchDialog(QDockWidget):
         toolbar = QHBoxLayout()
         self._back = QPushButton(t("reader_back"))
         toolbar.addWidget(self._back)
+        self._address = QLineEdit()
+        address_label = t("selection_search_address")
+        self._address.setAccessibleName(address_label)
+        self._address.setPlaceholderText(address_label)
+        self._address.returnPressed.connect(self._submit_address)
+        toolbar.addWidget(self._address, 1)
         external = QPushButton(t("reader_open_in_browser"))
         toolbar.addWidget(external)
-        toolbar.addStretch(1)
         close = QPushButton(t("common_close"))
         toolbar.addWidget(close)
         layout.addLayout(toolbar)
@@ -130,7 +136,7 @@ class GoogleSearchDialog(QDockWidget):
         layout.addWidget(self._status)
         self._view.loadStarted.connect(self._loading)
         self._view.loadFinished.connect(self._loaded)
-        self._view.urlChanged.connect(self._update_back)
+        self._view.urlChanged.connect(self._url_changed)
         self._view.titleChanged.connect(self._page_title)
         self._back.clicked.connect(self._view.back)
         self._back.setEnabled(False)
@@ -142,6 +148,9 @@ class GoogleSearchDialog(QDockWidget):
         self._escape = QShortcut(QKeySequence(QKeySequence.StandardKey.Cancel), self)
         self._escape.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self._escape.activated.connect(self.close)
+        self._address_shortcut = QShortcut(QKeySequence("Ctrl+L"), self)
+        self._address_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self._address_shortcut.activated.connect(self._focus_address)
         if isinstance(parent, QMainWindow):
             parent.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self)
         self.setFloating(True)
@@ -150,8 +159,29 @@ class GoogleSearchDialog(QDockWidget):
     def search(self, url: str) -> None:
         if _http_url(QUrl(url)):
             self._workspace_url = url
+            self._address.setText(url)
             self.setWindowTitle(QUrl(url).host() or t('selection_search_title'))
             self._view.load(QUrl(url))
+
+    def _focus_address(self) -> None:
+        self._address.setFocus()
+        self._address.selectAll()
+
+    def _submit_address(self) -> None:
+        try:
+            url = browser_address_url(self._address.text())
+        except ValueError:
+            self._status.setText(t("selection_search_invalid_address"))
+            return
+        if url:
+            self.search(url)
+
+    def _url_changed(self, url) -> None:
+        if _http_url(url):
+            self._workspace_url = url.toString(QUrl.ComponentFormattingOption.FullyEncoded)
+            if not self._address.isModified():
+                self._address.setText(self._workspace_url)
+        self._update_back()
 
     def _page_title(self, title):
         title = ' '.join(str(title).split())[:160]

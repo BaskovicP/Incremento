@@ -68,6 +68,7 @@ export function usePdfRender() {
   const renderSequenceRef  = useRef(0);
   const loadSequenceRef    = useRef(0);
   const loadingTaskRef     = useRef(null);
+  const loadMetadataRef    = useRef(null);
   const pageWindowRef      = useRef(null);
 
   const pendingRenderRef   = useRef(null);
@@ -247,6 +248,9 @@ export function usePdfRender() {
             if (containerRef.current) containerRef.current.style.height = viewport.height + 'px';
             renderTextLayer(pg, viewport);
             renderLinkAnnotations(pg, viewport, request.sequence, request.num);
+            const loadMetadata = loadMetadataRef.current;
+            loadMetadataRef.current = null;
+            loadMetadata?.();
           } catch (_error) {
             if (current()) setError(failure);
           } finally {
@@ -272,6 +276,8 @@ export function usePdfRender() {
     setContents([]);
     setContentsReady(false);
     setTotalPages(0);
+    setRenderInfo({scale: 1, tlLeft: 0, pageWidth: 0});
+    loadMetadataRef.current = null;
     retireRender();
     setError('');
     pdfDocRef.current = null;
@@ -315,22 +321,25 @@ export function usePdfRender() {
         setTotalPages(total);
         setPage(startPage);
         pageRef.current = startPage;
+        // Let the first visible page use the worker and byte ranges first.
+        const current = () => sequence === loadSequenceRef.current;
+        loadMetadataRef.current = () => {
+          loadPdfContents(doc, current).then(entries => {
+            if (current()) {
+              setContents(entries);
+              setContentsReady(true);
+            }
+          });
+          Promise.resolve().then(() => doc.getPageLabels()).then(labels => {
+            if (current()) {
+              const normalized = normalizePdfPageLabels(labels, total);
+              setPageLabels(normalized);
+              const message = pdfPageLabelsMessage(cardId, filename, normalized);
+              if (message && typeof window.pycmd === 'function') window.pycmd(message);
+            }
+          }).catch(() => {});
+        };
         renderPage(startPage);
-        loadPdfContents(doc, () => sequence === loadSequenceRef.current).then(entries => {
-          if (sequence === loadSequenceRef.current) {
-            setContents(entries);
-            setContentsReady(true);
-          }
-        });
-        // Metadata is optional and must not hold up the first page render.
-        Promise.resolve().then(() => doc.getPageLabels()).then(labels => {
-          if (sequence === loadSequenceRef.current) {
-            const normalized = normalizePdfPageLabels(labels, total);
-            setPageLabels(normalized);
-            const message = pdfPageLabelsMessage(cardId, filename, normalized);
-            if (message && typeof window.pycmd === 'function') window.pycmd(message);
-          }
-        }).catch(() => {});
       })
       .catch(() => {
         if (sequence === loadSequenceRef.current) setError('reader_load_error');
@@ -369,24 +378,34 @@ export function usePdfRender() {
     doStart();
   }, [doStart, retireRender]);
 
-  const nav = useCallback((delta) => {
+  const nav = useCallback((delta, {search = false} = {}) => {
     const doc = pdfDocRef.current;
     if (!doc) return;
     const next = pageRef.current + delta;
     if (next < 1 || next > doc.numPages) return;
     pageRef.current = next;
-    window.pycmd('incremento_pdf_nav:' + cardIdRef.current + ':' + next);
+    window.pycmd('incremento_pdf_nav:' + cardIdRef.current + ':' + next + (search ? ':find' : ''));
     renderPage(next);
   }, [renderPage]);
 
-  const adjustZoom = useCallback((dir) => {
-    if (!pdfDocRef.current) return;
-    const clamped = parseFloat(Math.max(ZOOM_MIN, Math.min(zoomRef.current + dir * ZOOM_STEP, ZOOM_MAX)).toFixed(2));
+  const applyZoom = useCallback(value => {
+    if (!pdfDocRef.current || !Number.isFinite(value)) return;
+    const clamped = Number(Math.max(ZOOM_MIN, Math.min(value, ZOOM_MAX)).toFixed(4));
+    if (clamped === zoomRef.current) return;
     zoomRef.current = clamped;
     setZoom(clamped);
     renderPage(pageRef.current);
     window.pycmd('incremento_pdf_zoom:' + cardIdRef.current + ':' + clamped);
   }, [renderPage]);
+
+  const adjustZoom = useCallback(dir => {
+    applyZoom(zoomRef.current + dir * ZOOM_STEP);
+  }, [applyZoom]);
+
+  const setZoomPercent = useCallback(value => {
+    const text = String(value).trim().replace(',', '.');
+    if (/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(text)) applyZoom(Number(text) / 100);
+  }, [applyZoom]);
 
   const fitWidth = useCallback(() => {
     if (!pdfDocRef.current) return;
@@ -462,6 +481,6 @@ export function usePdfRender() {
     // Refs read by PdfViewer for keyboard/snapshot/highlight logic
     pdfDocRef, busyRef, activeCvsRef, cardIdRef, pageRef, lastScaleRef,
     // Callbacks
-    startViewer, nav, adjustZoom, fitWidth, markRead, setReadProgress,
+    startViewer, nav, adjustZoom, setZoomPercent, fitWidth, markRead, setReadProgress,
   };
 }

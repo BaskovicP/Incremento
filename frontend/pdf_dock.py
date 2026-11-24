@@ -12,14 +12,17 @@ time so there is no practical issue.
 import json
 try:
     from ..backend.document_passages import normalize_passage
+    from ..backend.pdf_reader_state import maximum_reference_page
 except ImportError:
     from backend.document_passages import normalize_passage
+    from backend.pdf_reader_state import maximum_reference_page
 import os
 import re
 import secrets
 import time
 from html import escape, unescape
 from pathlib import Path
+from unicodedata import normalize
 
 from aqt import mw
 from aqt.qt import (
@@ -1407,22 +1410,8 @@ def _normalize_pdf_reference_excerpt(
     return raw[:max_chars].strip()
 
 
-def _pdf_search_snippet(text: str, query: str, max_len: int = 180) -> str:
-    plain = " ".join(str(text or "").split())
-    if not plain:
-        return ""
-    lowered = plain.lower()
-    needle = str(query or "").strip().lower()
-    idx = lowered.find(needle) if needle else -1
-    if idx < 0:
-        tokens = [tok for tok in re.findall(r"\w+", needle) if len(tok) >= 2]
-        for token in tokens:
-            idx = lowered.find(token)
-            if idx >= 0:
-                break
-    if idx < 0:
-        return plain[:max_len]
-    start = max(0, idx - (max_len // 3))
+def _pdf_search_snippet(plain: str, offset: int, max_len: int = 180) -> str:
+    start = max(0, offset - (max_len // 3))
     end = min(len(plain), start + max_len)
     snippet = plain[start:end]
     if start > 0:
@@ -1432,13 +1421,14 @@ def _pdf_search_snippet(text: str, query: str, max_len: int = 180) -> str:
     return snippet
 
 
-def current_card_pdf_search_hits(card_id: int, query: str, *, limit: int = 250, profile: str | None = None, cancel=None) -> list[dict]:
+def current_card_pdf_search_hits(card_id: int, query: str, *, limit: int = 250, profile: str | None = None,
+                                 cancel=None, max_page: int = 1_000_000) -> list[dict]:
     try:
         normalized_card_id = int(card_id or 0)
     except Exception:
         normalized_card_id = 0
-    normalized_query = str(query or "").strip()
-    if normalized_card_id <= 0 or not normalized_query:
+    normalized_query = " ".join(normalize("NFKC", str(query or "")[:200]).split())
+    if normalized_card_id <= 0 or not normalized_query or limit <= 0:
         return []
     if cancel is not None:
         try:
@@ -1451,16 +1441,22 @@ def current_card_pdf_search_hits(card_id: int, query: str, *, limit: int = 250, 
         profile or _active_profile(),
         normalized_card_id,
         normalized_query,
-        limit=limit,
+        limit=limit, max_page=max_page,
     )
-    return [
-        {
-            "page": int(page),
-            "snippet": _pdf_search_snippet(text or "", normalized_query),
-            "excerpt": _pdf_search_snippet(text or "", normalized_query, max_len=260),
-        }
-        for page, text in rows
-    ]
+    pattern = re.compile(re.escape(normalized_query.lower()))
+    hits = []
+    for page, text in sorted(rows):
+        if cancel is not None and cancel.is_set():
+            break
+        plain = " ".join(normalize("NFKC", text).split())
+        for occurrence, match in enumerate(pattern.finditer(plain.lower())):
+            offset = match.start()
+            hits.append({"page": page, "occurrence": occurrence,
+                         "snippet": _pdf_search_snippet(plain, offset),
+                         "excerpt": _pdf_search_snippet(plain, offset, max_len=260)})
+            if len(hits) >= limit:
+                return hits
+    return hits
 
 
 def current_pdf_search_context() -> dict | None:
@@ -1494,13 +1490,16 @@ def _sync_pdf_search_state(
         _current_pdf_search_hit_index = -1
 
 
-def _emit_pdf_search_state() -> None:
+def _emit_pdf_search_state(*, jump=False, pending=False, replace_query=False) -> None:
     if _pdf_dock is None:
         return
     payload = {
         "query": _current_pdf_search_query,
         "hits": _current_pdf_search_hits,
         "activeIndex": _current_pdf_search_hit_index,
+        "jump": jump,
+        "pending": pending,
+        "replaceQuery": replace_query,
     }
     js = (
         "window.incrementoReceivePdfSearchState && "
@@ -2677,32 +2676,26 @@ def _update_pdf_search(query: str, *, active_index: int = 0) -> None:
         from document_query import DocumentQuery
     card_id, input_query = current_pdf_card_id(), str(query or "")
     if _pdf_find_jobs is not None:
-        _pdf_find_jobs._queries.invalidate()
+        _pdf_find_jobs.cancel()
     _sync_pdf_search_state(input_query if card_id is not None else "", [], -1)
-    _emit_pdf_search_state()
+    _emit_pdf_search_state(pending=card_id is not None and bool(input_query.strip()))
     if card_id is None or not input_query.strip():
         return
+    maximum = maximum_reference_page(_current_pdf_limit_status(card_id))
     if _pdf_find_jobs is None:
         def read(profile, cid, text, cancel):
             return current_card_pdf_search_hits(cid, text.strip(), profile=profile, cancel=cancel)
         def publish(request, hits):
+            hits = [hit for hit in hits if hit["page"] <= request["max_page"]]
             index = max(0, min(request["active_index"], len(hits) - 1)) if hits else -1
             _sync_pdf_search_state(request["query"], hits, index)
-            _emit_pdf_search_state()
+            _emit_pdf_search_state(jump=index >= 0)
         _pdf_find_jobs = DocumentQuery(mw, read=read, publish=publish,
             current=lambda request: (_pdf_dock is not None and current_pdf_card_id() == request["card_id"]
-                and _active_profile() == request["profile"] and _current_pdf_search_query == request["query"]))
-    _pdf_find_jobs.submit(_active_profile(), card_id, input_query, active_index=int(active_index))
-
-
-def _jump_to_first_pdf_search_hit(query: str) -> None:
-    card_id = current_pdf_card_id()
-    normalized_query = str(query or "").strip()
-    if card_id is None or not normalized_query:
-        return
-    if not _current_pdf_search_hits:
-        return
-    _open_pdf_search_hit(0)
+                and _active_profile() == request["profile"] and _current_pdf_search_query == request["query"]
+                and _pdf_annotation_generation == request["generation"]))
+    _pdf_find_jobs.submit(_active_profile(), card_id, input_query, active_index=int(active_index),
+                          generation=_pdf_annotation_generation, max_page=maximum)
 
 
 def _open_pdf_search_hit(hit_index: int) -> None:
@@ -2710,21 +2703,8 @@ def _open_pdf_search_hit(hit_index: int) -> None:
     if card_id is None or not _current_pdf_search_hits:
         return
     resolved_index = max(0, min(int(hit_index), len(_current_pdf_search_hits) - 1))
-    hit = _current_pdf_search_hits[resolved_index]
     _sync_pdf_search_state(_current_pdf_search_query, _current_pdf_search_hits, resolved_index)
-    show_pdf_in_dock(
-        int(card_id),
-        str(_current_pdf_filename or ""),
-        int(hit.get("page", 1) or 1),
-        get_zoom(_ADDON_DIR, _active_profile(), int(card_id)),
-        read_page=get_read_page(_ADDON_DIR, _active_profile(), int(card_id)),
-        search_query=_current_pdf_search_query,
-        jump_excerpt=str(hit.get("excerpt") or hit.get("snippet") or ""),
-        search_hits=_current_pdf_search_hits,
-        active_search_hit_index=resolved_index,
-        preserve_history=True,
-        offer_due_review_prompt=False,
-    )
+    _emit_pdf_search_state(jump=True)
 
 
 def _add_pdf_bookmark(card_id: int, page: int) -> None:
@@ -3154,7 +3134,7 @@ def _handle_pdf_js_message(msg: str) -> None:
         _return_pdf_passage()
     elif msg.startswith(_MSG_NAV):
         parts = msg.split(":")
-        if len(parts) == 3:
+        if len(parts) == 3 or (len(parts) == 4 and parts[3] == "find"):
             try:
                 cid = int(parts[1])
                 pg = int(parts[2])
@@ -3174,8 +3154,9 @@ def _handle_pdf_js_message(msg: str) -> None:
                         _push_pdf_limit_status(status_before)
                         return
                     _close_pdf_page_links()
-                    _track_pdf_location(cid, page=pg, scroll_ratio=0, page_y=None)
-                    if not _pdf_via_link and not _pdf_preserve_history:
+                    _track_pdf_location(cid, page=pg, scroll_ratio=0, page_y=None,
+                                        find_transient=len(parts) == 4 and pg != current_pg)
+                    if len(parts) == 3 and not _pdf_via_link and not _pdf_preserve_history:
                         set_page(_ADDON_DIR, _active_profile(), cid, pg)
                     _timer_mod.record_pdf_page_read(cid, pg)
                     _push_pdf_limit_status(_current_pdf_limit_status(cid, current_page=pg))
@@ -3199,7 +3180,8 @@ def _handle_pdf_js_message(msg: str) -> None:
             ratio = normalize_reader_anchor_scroll_ratio(payload.get('scrollRatio'))
             if ratio is not None:
                 _track_pdf_location(cid, scroll_ratio=ratio, page_y=None)
-            if cid > 0 and not _pdf_preserve_history and not _pdf_via_link:
+            location = _live_pdf_location(cid)
+            if cid > 0 and not _pdf_preserve_history and not _pdf_via_link and not (location or {}).get('find_transient'):
                 set_scroll_ratio(
                     _ADDON_DIR,
                     _active_profile(),
@@ -3470,10 +3452,8 @@ def _handle_pdf_js_message(msg: str) -> None:
     elif msg.startswith(_MSG_FIND):
         try:
             payload = json.loads(msg[len(_MSG_FIND) :])
-            query = str(payload.get("query") or "")
+            query = str(payload.get("query") or "")[:200]
             _update_pdf_search(query)
-            if query.strip():
-                _jump_to_first_pdf_search_hit(query)
         except Exception:
             pass
     elif msg.startswith(_MSG_FIND_NAV):
@@ -4126,41 +4106,15 @@ def open_current_document_search_results() -> bool:
         return False
 
 
-def open_current_pdf_search_hit(hit: dict, index: int, query: str) -> bool:
-    card_id = current_pdf_card_id()
-    if card_id is None:
+def open_current_pdf_search_hit(hit: dict, index: int, query: str, *, hits: list[dict]) -> bool:
+    if current_pdf_card_id() is None:
         return False
-    page = int(hit.get("page", 1) or 1)
-    hits = current_card_pdf_search_hits(int(card_id), query) if str(query or "").strip() else []
-    resolved_index = int(index)
-    if hits:
-        matched = next(
-            (
-                idx
-                for idx, candidate in enumerate(hits)
-                if int(candidate.get("page", 0) or 0) == page
-                and str(candidate.get("excerpt") or candidate.get("snippet") or "")
-                == str(hit.get("excerpt") or hit.get("snippet") or "")
-            ),
-            -1,
-        )
-        if matched >= 0:
-            resolved_index = matched
-        elif resolved_index < 0 or resolved_index >= len(hits):
-            resolved_index = 0
-    show_pdf_in_dock(
-        int(card_id),
-        str(_current_pdf_filename or ""),
-        page,
-        get_zoom(_ADDON_DIR, _active_profile(), int(card_id)),
-        read_page=get_read_page(_ADDON_DIR, _active_profile(), int(card_id)),
-        search_query=str(query or ""),
-        jump_excerpt=str(hit.get("excerpt") or hit.get("snippet") or ""),
-        search_hits=hits,
-        active_search_hit_index=resolved_index,
-        preserve_history=True,
-        offer_due_review_prompt=False,
-    )
+    if not 0 <= index < len(hits) or hits[index] != hit:
+        return False
+    if _pdf_find_jobs is not None:
+        _pdf_find_jobs.cancel()
+    _sync_pdf_search_state(query, hits, index)
+    _emit_pdf_search_state(jump=True, replace_query=True)
     return True
 
 
@@ -4272,9 +4226,12 @@ def show_pdf_in_dock(
                 tooltip(sync_error_text(error))
                 return
             if (result.get('reader_path') != initial_result.get('reader_path')
-                    or result.get('reader_changed') or result.get('changed') or result.get('imported')
-                    or result.get('appearance_changed') or result.get('conflicts')):
+                    or result.get('reader_changed') or result.get('appearance_changed')
+                    or bool(result.get('native_highlights_visible')) != bool(initial_result.get('native_highlights_visible'))):
                 _reload_current_pdf_annotations(result)
+            elif result.get('changed') or result.get('imported') or result.get('conflicts'):
+                _push_pdf_highlights(normalized_card_id)
+                _refresh_reference_pdf_state(normalized_card_id, 'highlights')
         _annotation_queue.request(
             *key,
             callback=prepared,

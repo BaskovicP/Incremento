@@ -429,6 +429,28 @@ def test_side_context_copy_preserves_clicked_scroll_and_its_own_printed_label(wo
     assert 'v' in copied[0][1]
 
 
+def test_side_context_copy_preserves_a_long_unicode_passage(workspace, monkeypatch):
+    from pdf_reader_state import PdfReaderState
+    from reader_links import reader_anchor_command_from_html
+    module, copied = workspace.module, []
+    window = module.ReferenceWindow.__new__(module.ReferenceWindow)
+    window.state = PdfReaderState('A', 7, 'book.pdf', page=3)
+    monkeypatch.setattr(module, 'set_reader_anchor_clipboard', lambda *args: copied.append(args) or True)
+    monkeypatch.setattr(module, 'resolve_pdf_reference', lambda *args: {
+        'filename': 'book.pdf', 'path': '/unused/book.pdf', 'title': 'Side book'})
+    monkeypatch.setattr(module, 'get_pdf_daily_limit_status', lambda *a, **kw: {})
+    passage = {'quote': '讀' * 2000, 'prefix': '前' * 160, 'suffix': '後' * 160,
+               'rects': [[.112345678, .212345678, .112345678, .112345678]] * 64}
+    window.command('copy', {'cardId': 7, 'page': 2, 'scrollRatio': .7, 'passage': passage})
+    op = workspace.pending[0].options
+    op['success'](op['op'](object()))
+    command = reader_anchor_command_from_html(copied[0][0])
+    assert command is not None
+    assert json.loads(command.split(':', 1)[1]) == {
+        'card_id': 7, 'filename': 'book.pdf', 'page': 2, 'scroll_ratio': .7, 'passage': passage,
+    }
+
+
 def test_independent_pdf_requests_both_open_and_survive_later_previews(workspace, monkeypatch):
     module = workspace.module
     opened = []

@@ -4118,23 +4118,26 @@ def _open_current_document_search_results() -> bool:
     search_profile = _active_profile()
     pdf_context = _pdf_dock_mod.current_pdf_search_context()
     if pdf_context is not None:
-        _CurrentDocumentSearchDialog(
+        card_id = int(pdf_context.get("cardId") or 0)
+
+        def current():
+            return _active_profile() == search_profile and _pdf_dock_mod.current_pdf_card_id() == card_id
+
+        dialog = _CurrentDocumentSearchDialog(
             mw,
-            request_is_current=lambda: _pdf_dock_mod.current_pdf_card_id() == int(pdf_context.get("cardId") or 0),
+            request_is_current=current,
             document_kind="pdf",
             document_label=str(pdf_context.get("documentLabel") or "PDF"),
             initial_query=str(pdf_context.get("query") or ""),
             search_hits_fn=lambda query, cancel=None: _pdf_dock_mod.current_card_pdf_search_hits(
-                int(pdf_context.get("cardId") or 0),
+                card_id,
                 query, profile=search_profile, cancel=cancel,
             ),
-            open_hit_fn=lambda hit, index, query: _pdf_dock_mod.open_current_pdf_search_hit(
-                hit,
-                index,
-                query,
-            ),
+            open_hit_fn=lambda hit, index, query: current() and _pdf_dock_mod.open_current_pdf_search_hit(
+                hit, index, query, hits=dialog._hits),
             open_search_all_fn=_open_search_all,
-        ).exec()
+        )
+        dialog.exec()
         return True
 
     epub_context = _epub_dock_mod.current_epub_search_context()

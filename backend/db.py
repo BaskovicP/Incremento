@@ -56,6 +56,7 @@ import math
 import re
 import sqlite3
 import time
+from unicodedata import normalize
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -4007,38 +4008,27 @@ def search_pdf_text_index_for_card(
     card_id: int,
     query: str,
     limit: int = 120,
+    *,
+    max_page: int = 1_000_000,
 ) -> list[tuple[int, str]]:
-    query_terms = query.terms
-    if not query_terms:
+    """Return pages containing the literal Find query in document order."""
+    needle = " ".join(normalize("NFKC", query).lower().split())
+    if not needle or limit <= 0:
         return []
 
     conn = get_connection(addon_dir, profile)
-    candidate_limit = max(500, limit * 25)
-    if _fts_table_available(conn, "pdf_text_fts"):
-        rows = conn.execute(
-            "SELECT page, text FROM pdf_text_fts "
-            "WHERE pdf_text_fts MATCH ? AND card_id = ? "
-            "ORDER BY rank, page LIMIT ?",
-            (_fts_prefix_query(query_terms), int(card_id), candidate_limit),
-        )
-    else:
-        pre = query_terms[0]
-        rows = conn.execute(
-            "SELECT page, text FROM pdf_text_index "
-            "WHERE card_id = ? AND lower(text) LIKE lower(?) "
-            "ORDER BY page LIMIT ?",
-            (int(card_id), f"%{pre}%", candidate_limit),
-        )
-
-    rows = _bounded_search_rows(rows, query)
-    ranked = _BoundedSearchRanking(limit, key=lambda item: (item[0], item[1]))
-    for page, text in rows:
-        score = search_text_match_score(text or "", query)
-        if score is None:
-            continue
-        ranked.append((score, int(page), str(text or "")))
-
-    return [(page, text) for _, page, text in ranked[:limit]]
+    rows = conn.execute(
+        "SELECT page, text FROM pdf_text_index WHERE card_id = ? AND page <= ? ORDER BY page",
+        (int(card_id), int(max_page)),
+    )
+    matches = []
+    for page, text in _bounded_search_rows(rows, query):
+        plain = " ".join(normalize("NFKC", text).split())
+        if needle in plain.lower():
+            matches.append((int(page), plain))
+            if len(matches) >= limit:
+                break
+    return matches
 
 
 def replace_epub_text_index(

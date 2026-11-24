@@ -38,7 +38,10 @@ test('PDFs without labels and unlabelled cover pages show only the PDF position'
   const { tr } = createReaderLanguage('en');
   assert.equal(pdfPageLocation(579, 1453, null, tr), 'PDF 579 / 1453');
   assert.equal(pdfPageLocation(1, 3, normalizePdfPageLabels(['', 'i', '1'], 3), tr), 'PDF 1 / 3');
-  assert.equal(pdfPageLocation(1, 0, null, tr), 'PDF — / —');
+});
+
+test('the page control explains that the PDF is opening before its page count is known', () => {
+  assert.equal(pdfPageLocation(1, 0, null, createReaderLanguage('en').tr), 'Opening PDF…');
 });
 
 test('malformed label metadata cannot misidentify another PDF page', () => {

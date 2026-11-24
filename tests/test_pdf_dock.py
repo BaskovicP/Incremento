@@ -2285,7 +2285,15 @@ def test_show_pdf_in_dock_reloads_viewer_after_missing_screen(monkeypatch, reade
     assert 'appearanceMode: "night"' in js_calls[0]
     assert '"old-file.pdf"' not in js_calls[0]
 
-    sync_callbacks.pop()({'reader_path': '/tmp/cached-reader.pdf'}, None)
+    prepared = sync_callbacks.pop()
+    pushed = []
+    monkeypatch.setattr(pdf_dock, '_push_pdf_highlights', pushed.append)
+    monkeypatch.setattr(pdf_dock, '_refresh_reference_pdf_state', lambda *args: None)
+    prepared({'reader_path': '/tmp/new-file.pdf', 'native_highlights_visible': True, 'imported': 1}, None)
+    assert pushed == [77]
+    assert len(js_calls) == 1, 'Updating highlights alone must keep the PDF open'
+
+    prepared({'reader_path': '/tmp/cached-reader.pdf'}, None)
     assert len(load_calls) == 1
     assert len(js_calls) == 2
     assert '/tmp/cached-reader.pdf' in js_calls[1]
@@ -2297,7 +2305,7 @@ def test_current_card_pdf_search_hits_orders_pages_and_builds_snippets(monkeypat
     monkeypatch.setattr(
         pdf_dock,
         "search_pdf_text_index_for_card",
-        lambda addon_dir, profile, card_id, query, limit=250: [
+        lambda addon_dir, profile, card_id, query, **kwargs: [
             (2, "Second page mentions the target phrase"),
             (5, "Fifth page also mentions the target phrase"),
         ],
@@ -2338,6 +2346,7 @@ def test_pdf_find_preserves_trailing_space_while_searching_trimmed_query(monkeyp
     fake_dock = types.SimpleNamespace(_view=_View())
     monkeypatch.setattr(pdf_dock, "_pdf_dock", fake_dock)
     monkeypatch.setattr(pdf_dock, "current_pdf_card_id", lambda: 77)
+    monkeypatch.setattr(pdf_dock, "_current_pdf_limit_status", lambda _card: {})
     monkeypatch.setattr(
         pdf_dock,
         "current_card_pdf_search_hits",
@@ -2354,6 +2363,38 @@ def test_pdf_find_preserves_trailing_space_while_searching_trimmed_query(monkeyp
     assert scripts
     payload = json.loads(scripts[-1].split("(", 1)[1].rsplit(");", 1)[0])
     assert payload["query"] == "target "
+
+
+def test_pdf_find_lists_literal_matches_in_reading_order_up_to_the_page_limit(monkeypatch, tmp_path):
+    import db
+    monkeypatch.setattr(pdf_dock, '_ADDON_DIR', str(tmp_path))
+    db.replace_pdf_text_index(str(tmp_path), 'Synthetic', 77, [
+        'Ｆoo first. Foo\nbar again.', 'Baffled words.', 'Foo bar in a locked page.',
+    ])
+    try:
+        hits = pdf_dock.current_card_pdf_search_hits(77, 'oo', profile='Synthetic', max_page=2)
+        assert [(hit['page'], hit['occurrence']) for hit in hits] == [(1, 0), (1, 1)]
+        hits = pdf_dock.current_card_pdf_search_hits(77, 'foo bar', profile='Synthetic')
+        assert [(hit['page'], hit['occurrence']) for hit in hits] == [(1, 0), (3, 0)]
+        assert 'Foo bar again' in hits[0]['snippet']
+    finally:
+        db.close_connection()
+
+
+def test_next_pdf_match_sends_the_destination_without_reopening_the_document(monkeypatch):
+    scripts = []
+    page = types.SimpleNamespace(runJavaScript=scripts.append)
+    monkeypatch.setattr(pdf_dock, '_pdf_dock', types.SimpleNamespace(_view=types.SimpleNamespace(page=lambda: page)))
+    monkeypatch.setattr(pdf_dock, 'current_pdf_card_id', lambda: 77)
+    monkeypatch.setattr(pdf_dock, '_current_pdf_search_query', 'example')
+    hits = [{'page': 3, 'occurrence': 0}, {'page': 3, 'occurrence': 1}, {'page': 8, 'occurrence': 0}]
+    monkeypatch.setattr(pdf_dock, '_current_pdf_search_hits', hits)
+    monkeypatch.setattr(pdf_dock, '_current_pdf_search_hit_index', 0)
+    monkeypatch.setattr(pdf_dock, 'show_pdf_in_dock', lambda *a, **kw: pytest.fail('reopened the PDF'))
+    pdf_dock._handle_pdf_js_message('incremento_pdf_find_nav:{"direction":1}')
+    state = json.loads(scripts[-1].split('(', 1)[1].rsplit(');', 1)[0])
+    assert state['jump'] is True
+    assert state['hits'][state['activeIndex']] == hits[1]
 
 
 def test_current_pdf_search_context_uses_filename_label(monkeypatch):

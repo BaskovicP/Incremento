@@ -13,10 +13,9 @@ export function pdfPageLabelsMessage(cardId, filename, labels) {
 }
 
 export function pdfPageLocation(page, totalPages, labels, tr) {
-  const current = totalPages > 0 ? page : '\u2014';
-  const total = totalPages || '\u2014';
-  const label = totalPages > 0 ? labels?.[page - 1] : null;
+  if (!totalPages) return tr('reader_pdf_loading');
+  const label = labels?.[page - 1];
   return label
-    ? tr('reader_page_location_labeled', { label, current, total })
-    : tr('reader_page_location', { current, total });
+    ? tr('reader_page_location_labeled', { label, current: page, total: totalPages })
+    : tr('reader_page_location', { current: page, total: totalPages });
 }

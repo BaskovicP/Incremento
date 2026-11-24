@@ -3468,6 +3468,14 @@ msgstr "Loading…"
 msgid "selection_search_failed"
 msgstr "Could not load this page. Use Open in Browser to continue."
 
+#. Selected-text search popup
+msgid "selection_search_address"
+msgstr "Search or enter a URL"
+
+#. Selected-text search popup
+msgid "selection_search_invalid_address"
+msgstr "Enter a valid HTTP or HTTPS address."
+
 #. Embedded PDF image copy
 msgid "reader_pdf_copy_embedded_image"
 msgstr "Copy Embedded Image"

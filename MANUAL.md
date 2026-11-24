@@ -636,7 +636,7 @@ Use **Sort by** to order the shelf by **Title**, **Last added**, **Priority**, *
 Main controls include:
 
 - previous / next page
-- zoom out / zoom in
+- zoom out / zoom in. Click the zoom percentage, enter a value such as 72.5, and press Enter. The range is 25% to 400%.
 - **Fit Width** beside the zoom controls fills the reader width and returns to the top of the current page. Scroll vertically to read the rest. It is available in compact and expanded controls, including side PDF readers, and keeps your marked-read progress unchanged. Zoom at 100% follows the reader width when the pane is resized; its height and toolbar size do not shrink the page.
 - The Document Bookshelf loads without a modal progress window; duplicate analysis and cover decoding run in the background, and the grid fills progressively. Snapshot MathJax scans prepare PNG images in the background before recognition.
 - PDF text clicks reuse the current text-row geometry; scrolling, zooming, or replacing the text layer refreshes it. Entering and leaving Snapshot selection updates only the capture controls, without rebuilding saved highlights. Snapshot dragging updates only the selection frame, and PNG encoding runs asynchronously. A pending snapshot is discarded if its document or page changes.
@@ -648,7 +648,7 @@ Main controls include:
 - **Review All** for every available card linked to this PDF
 - **Links Off / On** to make PDF links clickable while you want them
 - **Jump Back** beside the link toggle to return to the page and reading position from before an internal PDF-link jump
-- **Find**, with **Return to p.N** after a search starts so you can go back to the page you were reading before the first result opened
+- **Find** searches the PDF’s indexed text. **Previous** and **Next** step through individual matches, including repeats on the same page. **Return to p.N** takes you back to the page where you started the search.
 - **Highlight when extracting**
 - **Mark this PDF as finished reading**
 
@@ -1172,7 +1172,7 @@ Managed-copy local files live under `user_files/<ProfileName>/files/`. Reference
 
 Select text in an Anki card or editor, a PDF/EPUB reader, a web/video reader, or the Writing editor/preview. Right-click and choose **Search Google** or **Search DuckDuckGo** to see results in a small, resizable window while keeping your reader open. Choose the provider in **Incremento → Settings → Review → Search engine for selected text**; Google is the default. Standard Copy and reader context-menu actions remain available. The search uses up to the first 1,000 characters of the selection and sends them to the selected provider only when you choose the action.
 
-You can edit the query on the results page to search again. Use **Back** to return from a result, **Open in Browser** to continue in your selected Companion browser, or **Close** (Escape) to return to studying. If a search or website login cannot load in the popup, use **Open in Browser**. Changing providers does not guarantee that CAPTCHA challenges disappear.
+Use the address bar to enter a website or type a new search, then press Enter. **Cmd/Ctrl+L** selects the address so you can replace it. Use **Back** to return from a result, **Open in Browser** to continue in your selected Companion browser, or **Close** (Escape) to return to studying. If a search or website login cannot load in the popup, use **Open in Browser**. Changing providers does not guarantee that CAPTCHA challenges disappear.
 
 **Remember website logins**, in the same Settings tab, applies only to this search popup and defaults off. With it off, closing the popup discards its temporary cookies and website storage. With it on, cookies (including session cookies) and website local storage are saved under `user_files/<ProfileName>/search_profile/` across popup closes and Anki restarts. Each Anki profile has separate storage, also separate from the main Web reader and your external browser. A website may still expire its own login or require an external browser.
 

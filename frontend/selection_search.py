@@ -61,6 +61,17 @@ def search_url(value: object, engine: str = "google") -> str | None:
     return base + urlencode({"q": text}) if text else None
 
 
+def browser_address_url(value: str) -> str | None:
+    text = value.strip()
+    if not text:
+        return None
+    if re.match(r"^(?:[\w-]+\.)+[a-z]{2,}(?::\d+)?(?:[/?#]|$)", text, re.I):
+        text = "https://" + text
+    if re.match(r"^[a-z][a-z0-9+.-]*:", text, re.I) or text.startswith(("/", "\\")):
+        return normalize_external_http_url(text)
+    return search_url(text, _search_engine)
+
+
 def _selected_text(view) -> str:
     try:
         if callable(getattr(view, "selectedText", None)):

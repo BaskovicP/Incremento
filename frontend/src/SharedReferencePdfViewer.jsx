@@ -29,10 +29,13 @@ export default function SharedReferencePdfViewer() {
   }, []);
   if (!config) return null;
   const tr = createReaderLanguage(config.locale, config.custom_language).tr;
-  const send = action => window.incrementoReferenceCommand?.({action});
-  return <PdfViewer key={generation} readingOnly referenceControls={({ready}) => <>
+  const send = (action, location) => window.incrementoReferenceCommand?.({action, ...location});
+  return <PdfViewer key={generation} readingOnly referenceControls={({ready, copyLocation}) => <>
     <button disabled={!ready} onMouseDown={event => event.preventDefault()}
-      onClick={() => send('copy')}>{tr('reader_copy_link_to_place')}</button>
+      onClick={() => {
+        const location = copyLocation();
+        if (location) send('copy', location);
+      }}>{tr('reader_copy_link_to_place')}</button>
     <button onClick={() => send('pin')}>{tr('reader_reference_pin')}</button>
     <button disabled={!ready} onClick={() => send('open')}>{tr('reader_reference_open')}</button>
     <button onClick={() => send('close')}>{tr('reader_close')}</button>

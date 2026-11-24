@@ -11,6 +11,7 @@ from PyQt6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineS
 from PyQt6.QtWebEngineWidgets import QWebEngineView
 
 try:
+    from ..backend.document_passages import normalize_passage
     from ..backend.i18n import get_custom_reader_payload, get_locale, t
     from ..backend.paths import get_active_profile
     from ..backend.pdf_reader_state import PdfReaderState, maximum_reference_page as _maximum_reference_page
@@ -18,6 +19,7 @@ try:
     from ..backend.pdf_manager import get_pdf_daily_limit_status
     from .reader_links import make_reader_anchor_html, set_reader_anchor_clipboard, show_reader_anchor_context_menu
 except ImportError:
+    from backend.document_passages import normalize_passage
     from backend.i18n import get_custom_reader_payload, get_locale, t
     from backend.paths import get_active_profile
     from backend.pdf_reader_state import PdfReaderState, maximum_reference_page as _maximum_reference_page
@@ -407,12 +409,16 @@ class ReferenceWindow(QDockWidget):
         data = {'card_id': location.card_id, 'filename': location.filename,
                 'page': location.page, 'scroll_ratio': location.scroll_ratio}
         if payload.get('passage'):
-            from ..backend.document_passages import normalize_passage
-            data['passage'] = normalize_passage(payload['passage'])
-        command = 'incremento_open_pdf_ref:' + json.dumps(data)
+            try:
+                data['passage'] = normalize_passage(payload['passage'])
+            except ValueError:
+                pass
+        command = 'incremento_open_pdf_ref:' + json.dumps(data, ensure_ascii=False, separators=(',', ':'))
         display_page = self.reader.citation_page(location.page) if hasattr(self, 'reader') else location.page
         label = t('reader_pdf_copied_label', title=snapshot['title'], page=display_page)
         citation = make_reader_anchor_html(command, label)
+        if not citation and data.pop('passage', None):
+            citation = make_reader_anchor_html('incremento_open_pdf_ref:' + json.dumps(data, ensure_ascii=False), label)
         if action == "open":
             from . import pdf_dock
             pdf_dock.show_pdf_in_dock(location.card_id, location.filename, location.page,
@@ -420,7 +426,8 @@ class ReferenceWindow(QDockWidget):
                                      scroll_ratio_override=location.scroll_ratio)
             self.close()
         elif action == "copy":
-            set_reader_anchor_clipboard(citation, label)
+            if set_reader_anchor_clipboard(citation, label):
+                tooltip(t('reader_pdf_link_copied'))
         elif action == "extract":
             from . import add_card_dock
             from ..backend.content_safety import external_plain_text_to_anki_html

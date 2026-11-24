@@ -7095,7 +7095,7 @@
     while (index >= 0) {
       const matches = (!prefix || text.slice(0, index).trimEnd().endsWith(prefix)) && (!suffix || text.slice(index + target.length).trimStart().startsWith(suffix));
       if (matches && occurrence-- <= 0) break;
-      index = text.indexOf(target, index + 1);
+      index = text.indexOf(target, index + (matches ? target.length : 1));
     }
     if (index < 0) return null;
     const start = points[index], end = points[index + target.length - 1];
@@ -7130,7 +7130,7 @@
     }).filter((rect) => rect[2] > 0 && rect[3] > 0) : [];
     return { quote, prefix: joined(before, true), suffix: joined(after).slice(0, 160), rects };
   }
-  function pdfExcerptRange(textLayer, quote) {
+  function pdfExcerptRange(textLayer, quote, searchOccurrence) {
     var _a, _b, _c;
     if (!textLayer) return null;
     const nodes = [];
@@ -7144,7 +7144,9 @@
     const page = (_a = textLayer.parentElement) == null ? void 0 : _a.getBoundingClientRect();
     const expected = typeof quote === "object" ? (_c = (_b = quote == null ? void 0 : quote.rects) == null ? void 0 : _b[0]) == null ? void 0 : _c[1] : null;
     let nearest = null, distance = Infinity;
-    for (let occurrence = 0; occurrence < 64; occurrence += 1) {
+    const first = searchOccurrence ?? 0;
+    const end = searchOccurrence == null ? 64 : first + 1;
+    for (let occurrence = first; occurrence < end; occurrence += 1) {
       const match = matchExcerpt(parts, quote, occurrence);
       if (!match) break;
       const range = document.createRange();
@@ -7161,7 +7163,7 @@
     return nearest;
   }
   function revealPdfExcerpt(textLayer, wrapper, quote, options) {
-    const range = pdfExcerptRange(textLayer, quote);
+    const range = pdfExcerptRange(textLayer, quote, options == null ? void 0 : options.searchOccurrence);
     const bounds = wrapper.getBoundingClientRect();
     const fallback = !(quote == null ? void 0 : quote.quote) && Array.isArray(quote == null ? void 0 : quote.rects) ? quote.rects.map(([x, y, w, h]) => ({
       left: bounds.left + x * bounds.width,
@@ -7188,7 +7190,8 @@
       return overlay;
     });
     if (!overlays.length) return null;
-    overlays[0].scrollIntoView({ block: "center", inline: "nearest", behavior: "smooth" });
+    overlays[0].scrollIntoView({ block: "center", inline: "nearest", behavior: (options == null ? void 0 : options.scrollBehavior) || "smooth" });
+    if ((options == null ? void 0 : options.duration) === null) return () => overlays.forEach((overlay) => overlay.remove());
     return dismissibleReveal(() => overlays.forEach((overlay) => overlay.remove()), options);
   }
   function dismissibleReveal(remove, { duration = 4e3, onDismiss = () => {
@@ -7800,10 +7803,9 @@
     return message.length <= 1e6 ? message : "";
   }
   function pdfPageLocation(page, totalPages, labels, tr) {
-    const current = totalPages > 0 ? page : "—";
-    const total = totalPages || "—";
-    const label = totalPages > 0 ? labels == null ? void 0 : labels[page - 1] : null;
-    return label ? tr("reader_page_location_labeled", { label, current, total }) : tr("reader_page_location", { current, total });
+    if (!totalPages) return tr("reader_pdf_loading");
+    const label = labels == null ? void 0 : labels[page - 1];
+    return label ? tr("reader_page_location_labeled", { label, current: page, total: totalPages }) : tr("reader_page_location", { current: page, total: totalPages });
   }
   function annotatePdfTextStyles(textDivs, textContent, commonObjs) {
     var _a, _b, _c, _d;
@@ -8350,6 +8352,7 @@
     const renderSequenceRef = reactExports.useRef(0);
     const loadSequenceRef = reactExports.useRef(0);
     const loadingTaskRef = reactExports.useRef(null);
+    const loadMetadataRef = reactExports.useRef(null);
     const pageWindowRef = reactExports.useRef(null);
     const pendingRenderRef = reactExports.useRef(null);
     const renderTaskRef = reactExports.useRef(null);
@@ -8543,6 +8546,9 @@
               if (containerRef.current) containerRef.current.style.height = viewport.height + "px";
               renderTextLayer(pg, viewport);
               renderLinkAnnotations(pg, viewport, request.sequence, request.num);
+              const loadMetadata = loadMetadataRef.current;
+              loadMetadataRef.current = null;
+              loadMetadata == null ? void 0 : loadMetadata();
             } catch (_error) {
               if (current()) setError(failure);
             } finally {
@@ -8566,6 +8572,8 @@
       setContents([]);
       setContentsReady(false);
       setTotalPages(0);
+      setRenderInfo({ scale: 1, tlLeft: 0, pageWidth: 0 });
+      loadMetadataRef.current = null;
       retireRender();
       setError("");
       pdfDocRef.current = null;
@@ -8619,22 +8627,25 @@
         setTotalPages(total);
         setPage(startPage);
         pageRef.current = startPage;
+        const current = () => sequence === loadSequenceRef.current;
+        loadMetadataRef.current = () => {
+          loadPdfContents(doc, current).then((entries) => {
+            if (current()) {
+              setContents(entries);
+              setContentsReady(true);
+            }
+          });
+          Promise.resolve().then(() => doc.getPageLabels()).then((labels) => {
+            if (current()) {
+              const normalized = normalizePdfPageLabels(labels, total);
+              setPageLabels(normalized);
+              const message = pdfPageLabelsMessage(cardId, filename, normalized);
+              if (message && typeof window.pycmd === "function") window.pycmd(message);
+            }
+          }).catch(() => {
+          });
+        };
         renderPage(startPage);
-        loadPdfContents(doc, () => sequence === loadSequenceRef.current).then((entries) => {
-          if (sequence === loadSequenceRef.current) {
-            setContents(entries);
-            setContentsReady(true);
-          }
-        });
-        Promise.resolve().then(() => doc.getPageLabels()).then((labels) => {
-          if (sequence === loadSequenceRef.current) {
-            const normalized = normalizePdfPageLabels(labels, total);
-            setPageLabels(normalized);
-            const message = pdfPageLabelsMessage(cardId, filename, normalized);
-            if (message && typeof window.pycmd === "function") window.pycmd(message);
-          }
-        }).catch(() => {
-        });
       }).catch(() => {
         if (sequence === loadSequenceRef.current) setError("reader_load_error");
       });
@@ -8671,23 +8682,31 @@
       }
       doStart();
     }, [doStart, retireRender]);
-    const nav = reactExports.useCallback((delta) => {
+    const nav = reactExports.useCallback((delta, { search = false } = {}) => {
       const doc = pdfDocRef.current;
       if (!doc) return;
       const next = pageRef.current + delta;
       if (next < 1 || next > doc.numPages) return;
       pageRef.current = next;
-      window.pycmd("incremento_pdf_nav:" + cardIdRef.current + ":" + next);
+      window.pycmd("incremento_pdf_nav:" + cardIdRef.current + ":" + next + (search ? ":find" : ""));
       renderPage(next);
     }, [renderPage]);
-    const adjustZoom = reactExports.useCallback((dir) => {
-      if (!pdfDocRef.current) return;
-      const clamped = parseFloat(Math.max(ZOOM_MIN, Math.min(zoomRef.current + dir * ZOOM_STEP, ZOOM_MAX)).toFixed(2));
+    const applyZoom = reactExports.useCallback((value) => {
+      if (!pdfDocRef.current || !Number.isFinite(value)) return;
+      const clamped = Number(Math.max(ZOOM_MIN, Math.min(value, ZOOM_MAX)).toFixed(4));
+      if (clamped === zoomRef.current) return;
       zoomRef.current = clamped;
       setZoom(clamped);
       renderPage(pageRef.current);
       window.pycmd("incremento_pdf_zoom:" + cardIdRef.current + ":" + clamped);
     }, [renderPage]);
+    const adjustZoom = reactExports.useCallback((dir) => {
+      applyZoom(zoomRef.current + dir * ZOOM_STEP);
+    }, [applyZoom]);
+    const setZoomPercent = reactExports.useCallback((value) => {
+      const text = String(value).trim().replace(",", ".");
+      if (/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(text)) applyZoom(Number(text) / 100);
+    }, [applyZoom]);
     const fitWidth = reactExports.useCallback(() => {
       if (!pdfDocRef.current) return;
       zoomRef.current = 1;
@@ -8777,6 +8796,7 @@
       startViewer,
       nav,
       adjustZoom,
+      setZoomPercent,
       fitWidth,
       markRead,
       setReadProgress
@@ -8877,6 +8897,7 @@
   const reader_prev_short$2 = "Prev";
   const reader_next_short$2 = "Next";
   const reader_page_location$2 = "PDF {current} / {total}";
+  const reader_pdf_loading$2 = "Opening PDF…";
   const reader_links_state$2 = "Links {state}";
   const reader_on$2 = "On";
   const reader_off$2 = "Off";
@@ -9125,6 +9146,7 @@
     reader_prev_short: reader_prev_short$2,
     reader_next_short: reader_next_short$2,
     reader_page_location: reader_page_location$2,
+    reader_pdf_loading: reader_pdf_loading$2,
     reader_links_state: reader_links_state$2,
     reader_on: reader_on$2,
     reader_off: reader_off$2,
@@ -9374,6 +9396,7 @@
   const reader_prev_short$1 = "Preth.";
   const reader_next_short$1 = "Sljed.";
   const reader_page_location$1 = "PDF {current} / {total}";
+  const reader_pdf_loading$1 = "Otvaranje PDF-a…";
   const reader_links_state$1 = "Poveznice {state}";
   const reader_on$1 = "uklj.";
   const reader_off$1 = "isklj.";
@@ -9624,6 +9647,7 @@
     reader_prev_short: reader_prev_short$1,
     reader_next_short: reader_next_short$1,
     reader_page_location: reader_page_location$1,
+    reader_pdf_loading: reader_pdf_loading$1,
     reader_links_state: reader_links_state$1,
     reader_on: reader_on$1,
     reader_off: reader_off$1,
@@ -9872,6 +9896,7 @@
   const reader_prev_short = "上一页";
   const reader_next_short = "下一页";
   const reader_page_location = "PDF {current} / {total}";
+  const reader_pdf_loading = "正在打开 PDF…";
   const reader_links_state = "链接{state}";
   const reader_on = "开启";
   const reader_off = "关闭";
@@ -10118,6 +10143,7 @@
     reader_prev_short,
     reader_next_short,
     reader_page_location,
+    reader_pdf_loading,
     reader_links_state,
     reader_on,
     reader_off,
@@ -12938,6 +12964,7 @@
       startViewer,
       nav: rawNav,
       adjustZoom,
+      setZoomPercent,
       fitWidth,
       setReadProgress: rawSetReadProgress
     } = usePdfRender();
@@ -12982,7 +13009,35 @@
         }));
       }
     });
-    const pageLocationText = pdfPageLocation(page, totalPages, pageLabels, tr);
+    const pageLocationText = error && !totalPages ? tr("reader_pdf_page") : pdfPageLocation(page, totalPages, pageLabels, tr);
+    const zoomPercent = String(Number((zoom * 100).toFixed(2)));
+    const zoomInput = /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "reader-control-cluster", style: { gap: 2 }, children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsx(
+        "input",
+        {
+          type: "text",
+          inputMode: "decimal",
+          "aria-label": tr("reader_zoom"),
+          defaultValue: zoomPercent,
+          disabled: !totalPages,
+          maxLength: 7,
+          style: { width: 48, minWidth: 0, textAlign: "right" },
+          onFocus: (event) => event.currentTarget.select(),
+          onBlur: (event) => {
+            setZoomPercent(event.currentTarget.value);
+            event.currentTarget.value = zoomPercent;
+          },
+          onKeyDown: (event) => {
+            if (event.key !== "Enter" && event.key !== "Escape") return;
+            event.preventDefault();
+            if (event.key === "Escape") event.currentTarget.value = zoomPercent;
+            event.currentTarget.blur();
+          }
+        },
+        zoomPercent
+      ),
+      "%"
+    ] });
     const pageLocationTitle = tr("reader_page_jump") + "\n" + tr(
       (pageLabels == null ? void 0 : pageLabels[page - 1]) ? "reader_page_numbering_hint" : "reader_printed_page_unavailable"
     );
@@ -13032,6 +13087,8 @@
     const [searchQuery, setSearchQuery] = reactExports.useState("");
     const [searchHits, setSearchHits] = reactExports.useState([]);
     const [activeSearchHitIndex, setActiveSearchHitIndex] = reactExports.useState(-1);
+    const [searchPending, setSearchPending] = reactExports.useState(false);
+    const searchQueryRef = reactExports.useRef("");
     const [findStartPage, setFindStartPage] = reactExports.useState(null);
     const [readAnchor, setReadAnchor] = reactExports.useState(null);
     const [limitStatus, setLimitStatus] = reactExports.useState(DEFAULT_LIMIT_STATUS);
@@ -13063,7 +13120,6 @@
     const pageJumpInputRef = reactExports.useRef(null);
     const findInputRef = reactExports.useRef(null);
     const suppressSearchSyncRef = reactExports.useRef(false);
-    const [searchJumpNonce, setSearchJumpNonce] = reactExports.useState(0);
     const [controlsCollapsed, setControlsCollapsed] = reactExports.useState(() => {
       var _a;
       return typeof ((_a = window._incPdfPending) == null ? void 0 : _a.controlsCollapsed) === "boolean" ? window._incPdfPending.controlsCollapsed : true;
@@ -13538,24 +13594,42 @@
     ]);
     reactExports.useEffect(() => {
       const tl = textLayerRef.current;
-      if (!tl) return;
-      let didScroll = false;
-      const renderSearchHits = () => {
-        const firstHit = applySearchHitStyles(tl, searchQuery);
-        if (!firstHit || didScroll) return;
-        didScroll = true;
-        clearPendingResumeScroll();
-        suppressScrollPersistence(900);
-        try {
-          firstHit.scrollIntoView({ block: "center", inline: "center", behavior: "smooth" });
-        } catch (_) {
+      if (!tl || !searchQuery || searchPending) return;
+      const hit = searchHits[activeSearchHitIndex];
+      if ((hit == null ? void 0 : hit.page) === pageRef.current && hit.page !== page) return;
+      if ((hit == null ? void 0 : hit.page) === page) {
+        if (!(renderInfo == null ? void 0 : renderInfo.textReady) || renderInfo.page !== page || pageRef.current !== page || renderInfo.cardId !== cardIdRef.current || !containerRef.current) return;
+        const clear = revealPdfExcerpt(
+          tl,
+          containerRef.current,
+          searchQuery,
+          { searchOccurrence: hit.occurrence ?? 0, duration: null, scrollBehavior: "instant" }
+        );
+        if (clear) {
+          clearPendingResumeScroll();
+          suppressScrollPersistence(900);
         }
-      };
+        return clear || void 0;
+      }
+      if (!searchHits.some((result) => result.page === page)) return;
       return observeSearchText(tl, {
-        render: renderSearchHits,
+        render: () => applySearchHitStyles(tl, searchQuery),
         clear: () => clearSearchHitStyles(tl)
       });
-    }, [searchQuery, page, renderInfo, textLayerRef, clearPendingResumeScroll, suppressScrollPersistence, searchJumpNonce]);
+    }, [
+      searchQuery,
+      searchPending,
+      searchHits,
+      activeSearchHitIndex,
+      page,
+      renderInfo,
+      cardIdRef,
+      pageRef,
+      containerRef,
+      textLayerRef,
+      clearPendingResumeScroll,
+      suppressScrollPersistence
+    ]);
     reactExports.useEffect(() => {
       if (String(searchQuery || "").trim()) {
         const currentPage = pageRef.current;
@@ -14062,16 +14136,17 @@
         }
       }
       clearPendingResumeScroll();
+      if (readingOnly && delta && !options.search) setSearchPending(false);
       pendingPageTopScrollRef.current = !!(scrollToTop && scrollToTopOnPageChangeRef.current);
       suppressScrollPersistence(600);
-      rawNav(delta);
+      rawNav(delta, { search: options.search });
       return true;
-    }, [canMoveToPage, clearPendingResumeScroll, pageRef, rawNav, suppressScrollPersistence]);
+    }, [canMoveToPage, clearPendingResumeScroll, pageRef, rawNav, readingOnly, suppressScrollPersistence]);
     const returnToFindStartPage = reactExports.useCallback(() => {
       const delta = pdfFindReturnDelta(findStartPage, pageRef.current);
       if (delta === null) return false;
       if (delta === 0) return true;
-      return limitAwareNav(delta, { scrollToTop: false });
+      return limitAwareNav(delta, { scrollToTop: false, search: true });
     }, [findStartPage, limitAwareNav, pageRef]);
     const capturePdfLinkLocation = reactExports.useCallback(() => {
       const currentPage = Number(pageRef.current || 0);
@@ -14080,6 +14155,14 @@
       const scrollRatio = !metrics || metrics.maxOffset <= 0 ? 0 : clampScrollRatio((window.scrollY - metrics.pageTop) / metrics.maxOffset);
       return { page: currentPage, scrollRatio };
     }, [containerRef, pageRef]);
+    const referenceToolbar = referenceControls == null ? void 0 : referenceControls({
+      ready: !error && renderInfo.cardId === cardIdRef.current && renderInfo.page === page && renderInfo.textReady === true && !busyRef.current,
+      copyLocation: () => {
+        if (busyRef.current || renderInfo.page !== pageRef.current || renderInfo.cardId !== cardIdRef.current) return null;
+        const location = capturePdfLinkLocation();
+        return location && { ...location, cardId: cardIdRef.current, passage: captureSourcePassage() };
+      }
+    });
     reactExports.useEffect(() => {
       window.incrementoPdfImagePointAtPoint = (x, y) => {
         if (!pdfDocRef.current || busyRef.current) return null;
@@ -14096,8 +14179,10 @@
         const wrapper = containerRef.current;
         const cardId = Number(cardIdRef.current || 0);
         const currentPage = Number(pageRef.current || 0);
+        const canvas = activeCvsRef.current === "a" ? canvasARef.current : canvasBRef.current;
         if (!wrapper || !Number.isInteger(cardId) || cardId <= 0) return null;
         if (!Number.isInteger(currentPage) || currentPage <= 0) return null;
+        if (!pdfDocRef.current || Number(canvas == null ? void 0 : canvas.dataset.pdfCard) !== cardId || Number(canvas == null ? void 0 : canvas.dataset.pdfPage) !== currentPage) return null;
         const x = Number(clientX);
         const y = Number(clientY);
         if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
@@ -14124,7 +14209,7 @@
       return () => {
         delete window.incrementoPdfAnchorAtPoint;
       };
-    }, [cardIdRef, containerRef, pageLabels, pageRef]);
+    }, [activeCvsRef, canvasARef, canvasBRef, cardIdRef, containerRef, pageLabels, pageRef, pdfDocRef, textLayerRef]);
     const jumpBackFromPdfLink = reactExports.useCallback(() => {
       var _a;
       const taken = takePdfLinkHistory(linkBackHistory);
@@ -14336,7 +14421,10 @@
         setBookmarks(Array.isArray(startBookmarks) ? startBookmarks : window._incPdfBookmarks || []);
         window._incPdfBookmarks = null;
         setFindOpen(!!startSearchQuery);
+        if (searchQueryRef.current !== (startSearchQuery || "")) suppressSearchSyncRef.current = true;
+        searchQueryRef.current = startSearchQuery || "";
         setSearchQuery(startSearchQuery || "");
+        setSearchPending(false);
         setSearchHits(Array.isArray(startSearchHits) ? startSearchHits : []);
         setActiveSearchHitIndex(Number.isInteger(startActiveSearchHitIndex) ? startActiveSearchHitIndex : -1);
         setReadAnchor(startReadAnchor && typeof startReadAnchor === "object" ? startReadAnchor : null);
@@ -14426,18 +14514,24 @@
       window.incrementoReceivePdfSearchState = (state) => {
         const payload = state && typeof state === "object" ? state : {};
         const query = String(payload.query || "");
-        setSearchQuery((current) => {
-          if (current !== query) suppressSearchSyncRef.current = true;
-          return query;
-        });
-        setSearchHits(Array.isArray(payload.hits) ? payload.hits : []);
+        if (query !== searchQueryRef.current) {
+          if (!payload.replaceQuery) return;
+          suppressSearchSyncRef.current = true;
+          searchQueryRef.current = query;
+          setSearchQuery(query);
+        }
+        const hits = Array.isArray(payload.hits) ? payload.hits : [];
+        const hit = hits[payload.activeIndex];
+        if (payload.jump && hit) {
+          const startPage = pageRef.current;
+          setFindStartPage((current) => capturePdfFindStartPage(current, startPage));
+          const delta = hit.page - startPage;
+          if (delta) limitAwareNav(delta, { scrollToTop: true, search: true });
+        }
+        setSearchPending(payload.pending === true);
+        setSearchHits(hits);
         setActiveSearchHitIndex(Number.isInteger(payload.activeIndex) ? payload.activeIndex : -1);
         if (query) setFindOpen(true);
-        const hit = Array.isArray(payload.hits) ? payload.hits[payload.activeIndex] : null;
-        if (hit && Number(hit.page || 0) === Number(pageRef.current || 0)) {
-          pendingExcerptJumpRef.current = String(hit.excerpt || hit.snippet || "");
-          setSearchJumpNonce((value) => value + 1);
-        }
       };
       const pending = window._incPdfPending;
       if (pending) {
@@ -14787,7 +14881,7 @@
                           "/ ",
                           totalPages
                         ] })
-                      ] }) : /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", onClick: openPageJump, title: pageLocationTitle, children: pageLocationText }),
+                      ] }) : /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", disabled: !totalPages, onClick: openPageJump, title: pageLocationTitle, children: pageLocationText }),
                       /* @__PURE__ */ jsxRuntimeExports.jsxs("button", { "aria-label": tr("reader_next_pdf_page"), onClick: () => limitAwareNav(1), children: [
                         tr("reader_next_short"),
                         " →"
@@ -14795,10 +14889,7 @@
                     ] }),
                     /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "reader-control-cluster reader-zoom", children: [
                       /* @__PURE__ */ jsxRuntimeExports.jsx("button", { "aria-label": tr("reader_zoom_out"), onClick: () => adjustZoom(-1), children: "−" }),
-                      /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { children: [
-                        Math.round(zoom * 100),
-                        "%"
-                      ] }),
+                      zoomInput,
                       /* @__PURE__ */ jsxRuntimeExports.jsx("button", { "aria-label": tr("reader_zoom_in"), onClick: () => adjustZoom(1), children: "+" }),
                       /* @__PURE__ */ jsxRuntimeExports.jsx(
                         "button",
@@ -14942,7 +15033,16 @@
                       ref: findInputRef,
                       type: "text",
                       value: searchQuery,
-                      onChange: (event) => setSearchQuery(event.target.value),
+                      maxLength: 200,
+                      onChange: (event) => {
+                        const value = event.target.value;
+                        suppressSearchSyncRef.current = false;
+                        searchQueryRef.current = value;
+                        setSearchQuery(value);
+                        setSearchHits([]);
+                        setActiveSearchHitIndex(-1);
+                        setSearchPending(!!value.trim());
+                      },
                       placeholder: tr("reader_search_pdf"),
                       style: {
                         width: 260,
@@ -14961,7 +15061,7 @@
                       role: "status",
                       "aria-live": "polite",
                       style: { minWidth: 64, textAlign: "center", color: "#a1a1aa", fontSize: 12 },
-                      children: searchQuery ? searchHits.length ? tr("reader_search_position", { current: Math.max(0, activeSearchHitIndex + 1), total: searchHits.length }) : tr("reader_zero_results") : ""
+                      children: searchPending ? tr("reader_reference_searching") : searchQuery.trim() ? searchHits.length ? tr("reader_search_position", { current: Math.max(0, activeSearchHitIndex + 1), total: searchHits.length }) : tr("reader_zero_results") : ""
                     }
                   ),
                   /* @__PURE__ */ jsxRuntimeExports.jsx(
@@ -14997,7 +15097,12 @@
                       type: "button",
                       onClick: () => {
                         setFindOpen(false);
+                        suppressSearchSyncRef.current = false;
+                        searchQueryRef.current = "";
                         setSearchQuery("");
+                        setSearchHits([]);
+                        setActiveSearchHitIndex(-1);
+                        setSearchPending(false);
                         setFindStartPage(null);
                       },
                       children: tr("reader_close")
@@ -15082,7 +15187,7 @@
                       }
                     ),
                     focusButton,
-                    referenceControls == null ? void 0 : referenceControls({ ready: !error && renderInfo.cardId === cardIdRef.current && renderInfo.page === page && renderInfo.textReady === true && !busyRef.current }),
+                    referenceToolbar,
                     /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", onClick: () => setShowControlChooser(true), children: tr("reader_customize_controls") }),
                     /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", onClick: limitAwareMarkReadAnchor, title: tr("reader_place_exact_marker"), children: tr("reader_exact_read_marker") }),
                     !readingOnly && /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
@@ -15093,7 +15198,7 @@
                   !controlsCollapsed && /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
                     /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { display: "flex", justifyContent: "flex-end", flexWrap: "wrap", gap: 6, marginBottom: 4 }, children: [
                       focusButton,
-                      referenceControls == null ? void 0 : referenceControls({ ready: !error && renderInfo.cardId === cardIdRef.current && renderInfo.page === page && renderInfo.textReady === true && !busyRef.current }),
+                      referenceToolbar,
                       /* @__PURE__ */ jsxRuntimeExports.jsx(
                         "button",
                         {
@@ -15195,6 +15300,7 @@
                               "button",
                               {
                                 type: "button",
+                                disabled: !totalPages,
                                 onClick: openPageJump,
                                 title: totalPages > 0 ? pageLocationTitle : void 0,
                                 style: {
@@ -15230,10 +15336,7 @@
                             /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: TOOLBAR_LABEL_STYLE, children: tr("reader_zoom") }),
                             /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { style: { display: "inline-flex", alignItems: "center", gap: 8 }, children: [
                               /* @__PURE__ */ jsxRuntimeExports.jsx("button", { "aria-label": tr("reader_zoom_out"), onClick: () => adjustZoom(-1), children: "−" }),
-                              /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { style: { minWidth: 54, textAlign: "center", fontSize: 15, fontWeight: 700 }, children: [
-                                Math.round(zoom * 100),
-                                "%"
-                              ] }),
+                              zoomInput,
                               /* @__PURE__ */ jsxRuntimeExports.jsx("button", { "aria-label": tr("reader_zoom_in"), onClick: () => adjustZoom(1), children: "+" }),
                               /* @__PURE__ */ jsxRuntimeExports.jsx(
                                 "button",
@@ -17152,17 +17255,20 @@
     }, []);
     if (!config) return null;
     const tr = createReaderLanguage(config.locale, config.custom_language).tr;
-    const send = (action) => {
+    const send = (action, location) => {
       var _a;
-      return (_a = window.incrementoReferenceCommand) == null ? void 0 : _a.call(window, { action });
+      return (_a = window.incrementoReferenceCommand) == null ? void 0 : _a.call(window, { action, ...location });
     };
-    return /* @__PURE__ */ jsxRuntimeExports.jsx(PdfViewer, { readingOnly: true, referenceControls: ({ ready }) => /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+    return /* @__PURE__ */ jsxRuntimeExports.jsx(PdfViewer, { readingOnly: true, referenceControls: ({ ready, copyLocation }) => /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
       /* @__PURE__ */ jsxRuntimeExports.jsx(
         "button",
         {
           disabled: !ready,
           onMouseDown: (event) => event.preventDefault(),
-          onClick: () => send("copy"),
+          onClick: () => {
+            const location = copyLocation();
+            if (location) send("copy", location);
+          },
           children: tr("reader_copy_link_to_place")
         }
       ),

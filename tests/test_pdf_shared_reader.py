@@ -186,9 +186,10 @@ def test_manual_navigation_retires_a_pending_side_search(reader, monkeypatch):
         def run_in_background(self): pending.append(self)
     monkeypatch.setitem(sys.modules, 'aqt.operations', SimpleNamespace(QueryOp=Query))
     send(reader, 'incremento_pdf_find', {'query': 'passage'})
+    assert len(reader.scripts) == 1 and '"pending": true' in reader.scripts[0]
     reader.bridge.handle('incremento_pdf_nav:7:9')
     pending[0].options['success']([{'page': 2, 'snippet': 'passage'}])
-    assert reader.scripts == []
+    assert len(reader.scripts) == 1
     assert reader.state.page == 9
 
 
@@ -203,8 +204,10 @@ def test_full_side_search_keeps_all_results_when_a_hit_is_chosen(reader, monkeyp
         def show(self): pass
     monkeypatch.setitem(sys.modules, 'current_document_search_dialog', SimpleNamespace(_CurrentDocumentSearchDialog=Dialog))
     reader.bridge.owner.windowTitle = lambda: 'Side book'
-    reader.service.search_pdf_text_index_for_card = lambda *a, **kw: [(2, 'first'), (5, 'second'), (20, 'locked')]
-    reader.service._pdf_search_snippet = lambda text, query, **kw: text
+    def search(card_id, query, *, profile, cancel, max_page):
+        assert (card_id, profile, max_page) == (7, 'A', 12)
+        return [{'page': 2, 'occurrence': 0}, {'page': 5, 'occurrence': 0}]
+    reader.service.current_card_pdf_search_hits = search
     retired = []
     reader.bridge.owner._search_dialog = SimpleNamespace(
         close=lambda: retired.append('close'), deleteLater=lambda: retired.append('delete'))
@@ -220,7 +223,9 @@ def test_full_side_search_keeps_all_results_when_a_hit_is_chosen(reader, monkeyp
     assert reader.bridge.search['activeIndex'] == 1
     send(reader, 'incremento_pdf_find_nav', {'direction': -1})
     assert reader.bridge.search['activeIndex'] == 0
-    assert 'incrementoPdfNav?.(-2)' in reader.scripts[-2]
+    payload = json.loads(reader.scripts[-1].split('?.(', 1)[1][:-2])
+    assert payload['jump'] is True
+    assert payload['hits'][payload['activeIndex']]['page'] == 2
 
 
 def test_side_reader_retains_its_own_printed_labels_for_citations(reader):
@@ -343,4 +348,4 @@ def test_late_inline_search_does_not_touch_a_retired_reader(reader, monkeypatch,
     else:
         reader.profile[0] = 'B'
     pending[0].options['success']([{'page': 2, 'snippet': 'word'}])
-    assert reader.scripts == []
+    assert len(reader.scripts) == 1 and '"pending": true' in reader.scripts[0]
