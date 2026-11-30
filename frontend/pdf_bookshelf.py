@@ -64,7 +64,13 @@ from aqt.qt import (
     qconnect,
 )
 from aqt.utils import askUser, tooltip
-from PyQt6.QtPdf import QPdfDocument
+try:
+    from PyQt6.QtPdf import QPdfDocument
+except ImportError:
+    try:
+        from ..backend.pdf_backend import QPdfDocument
+    except ImportError:
+        from backend.pdf_backend import QPdfDocument  # type: ignore
 try:
     from ..backend.i18n import t, tn
 except ImportError:

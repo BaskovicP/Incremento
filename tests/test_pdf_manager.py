@@ -1,7 +1,8 @@
 """Tests for backend/pdf_manager.py
 
-PyQt6 / PyQt6.QtPdf must be stubbed before importing pdf_manager because the
-module executes `from PyQt6.QtPdf import QPdfDocument` at import time.
+PyQt6 / PyQt6.QtPdf are stubbed before importing pdf_manager so these tests
+control the Qt path explicitly.  The module itself now tolerates a missing or
+ABI-incompatible QtPdf binding and falls back to backend/pdf_backend.py.
 """
 import importlib
 import os

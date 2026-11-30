@@ -40,8 +40,14 @@ def open_recording_action(operation, source, *, owner, is_current):
 
 
 def pdf_page_count(path):
-    """Read local PDF metadata in the caller's worker, using Anki's bundled Qt."""
-    from PyQt6.QtPdf import QPdfDocument
+    """Read local PDF metadata in the caller's worker through QtPdf or PyMuPDF."""
+    try:
+        from PyQt6.QtPdf import QPdfDocument
+    except ImportError:
+        try:
+            from ..backend.pdf_backend import QPdfDocument
+        except ImportError:
+            from backend.pdf_backend import QPdfDocument  # type: ignore
     document = QPdfDocument(None)
     try:
         document.load(path)
