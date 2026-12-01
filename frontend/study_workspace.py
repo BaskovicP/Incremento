@@ -1,7 +1,8 @@
 """A supplemental study visit over the still-active Anki review card."""
 from pathlib import Path
 from copy import deepcopy
-from html import escape
+from html import escape, unescape
+import re
 import secrets
 from threading import Event
 
@@ -108,6 +109,27 @@ def source_label(source):
     if source['kind'] == 'epub':
         return t('study_epub_section', section=source['section'] + 1)
     return t('study_card')
+
+
+def _document_snapshot(result, kind):
+    """Return the title-bearing snapshot from a document loader result.
+
+    PDF loaders return a snapshot dict. EPUB loaders return the
+    ``EpubReferenceWindow`` tuple ``(snapshot, status, highlights, scale,
+    anchor)``. Accept either shape so the shared workspace can render both.
+    """
+    if isinstance(result, tuple):
+        return result[0] if result and isinstance(result[0], dict) else {}
+    return result if isinstance(result, dict) else {}
+
+
+_HTML_TAG_RE = re.compile(r"<[^>]*>")
+
+
+def _display_title(value):
+    """Render an Anki HTML title as one plain-text label line."""
+    text = _HTML_TAG_RE.sub(" ", str(value or ""))
+    return " ".join(unescape(text).split())
 
 
 class StudyWorkspace(QDialog):
@@ -982,6 +1004,7 @@ class StudyWorkspace(QDialog):
             from .epub_reference_workspace import _load
             return _load(col, profile, source)
         def ready(result):
+            snapshot = _document_snapshot(result, source['kind'])
             reader = self._live_reader()
             if reader is not None:
                 reader.close()
@@ -1003,7 +1026,7 @@ class StudyWorkspace(QDialog):
             reader.destroyed.connect(lambda: self._retire_reader(reader))
             self._last_location = (source['card_id'], source.get('page', source.get('section')))
             self.book_layout.addWidget(self.reader, 1)
-            self.book_title.setText(result.get('title') or t('study_tab_textbook'))
+            self.book_title.setText(_display_title(snapshot.get('title')) or t('study_tab_textbook'))
             self.book_position.setText(source_label(source))
             self.reader.show()
             self.book_host.show()

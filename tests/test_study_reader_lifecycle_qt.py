@@ -116,3 +116,16 @@ def test_reader_recovery_callback_is_discarded_after_a_profile_switch():
         assert w.visit.closed and ui._window is None and w.reader is None
         assert web.isVisible() and web.isEnabled() and bottom.isEnabled()
     '''))
+
+
+def test_epub_document_title_reads_the_real_loader_result_tuple():
+    run_scene("kind = 'epub'\n" + dedent(READERS) + dedent('''
+        sys.modules['frontend.epub_reference_workspace']._load = (
+            lambda *a: (dict(title='Atlas &amp; Maps'), None, [], 1, None))
+        assert ui._display_title('Atlas &amp; Maps') == 'Atlas & Maps'
+        assert ui._display_title('<b>Atlas</b> &amp; Maps') == 'Atlas & Maps'
+        w.open_document(dict(saved_source, section=3)); drain()
+        assert w.book_title.text() == 'Atlas & Maps'
+        assert w.book_title.textFormat() == QtCore.Qt.TextFormat.PlainText
+        w.close()
+    '''))
