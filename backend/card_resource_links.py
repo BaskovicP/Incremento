@@ -15,6 +15,14 @@ except ImportError:
     from recording_links import add_recording_link, normalize_source, validate_segment, list_recording_links
     from study_resources import resolve_document, resolve_recording, note_field, file_signature
 
+try:
+    from PyQt6.QtPdf import QPdfDocument
+except ImportError:
+    try:
+        from .pdf_backend import QPdfDocument
+    except ImportError:
+        from pdf_backend import QPdfDocument  # type: ignore
+
 MAX_BATCH = 32
 MAX_LIBRARY = 500
 _RESTORE_COLUMNS = {
@@ -26,7 +34,6 @@ _RESTORE_COLUMNS = {
 
 
 def pdf_page_count(path):
-    from PyQt6.QtPdf import QPdfDocument
     document = QPdfDocument(None)
     try:
         document.load(path)

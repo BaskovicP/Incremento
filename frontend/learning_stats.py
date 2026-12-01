@@ -194,8 +194,11 @@ def build_daily_learning_html(outcomes: dict | None, *, loading: bool = False) -
 
 
 def _document_pdf_pages(path):
-    """Use Anki's bundled PDF engine; create/close it entirely in the worker."""
-    from PyQt6.QtPdf import QPdfDocument
+    """Read page counts in the worker through QtPdf or its PyMuPDF fallback."""
+    try:
+        from ..backend.pdf_backend import QPdfDocument
+    except ImportError:
+        from backend.pdf_backend import QPdfDocument  # type: ignore
     document = QPdfDocument(None)
     try:
         document.load(str(path))

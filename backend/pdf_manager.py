@@ -14,7 +14,13 @@ from pathlib import Path
 from dataclasses import dataclass
 from contextlib import closing
 
-from PyQt6.QtPdf import QPdfDocument
+try:
+    from PyQt6.QtPdf import QPdfDocument
+except ImportError:
+    try:
+        from .pdf_backend import QPdfDocument
+    except ImportError:
+        from pdf_backend import QPdfDocument  # type: ignore
 
 try:
     from .i18n import t

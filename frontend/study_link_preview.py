@@ -12,7 +12,13 @@ except ImportError:
 
 def render_link_page(snapshot, page):
     """Run in the task worker; render one validated page without persisting a cover."""
-    from PyQt6.QtPdf import QPdfDocument
+    try:
+        from PyQt6.QtPdf import QPdfDocument
+    except ImportError:
+        try:
+            from ..backend.pdf_backend import QPdfDocument
+        except ImportError:
+            from backend.pdf_backend import QPdfDocument  # type: ignore
     document = QPdfDocument(None)
     try:
         document.load(snapshot['path'])
