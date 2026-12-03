@@ -122,8 +122,8 @@ def test_epub_document_title_reads_the_real_loader_result_tuple():
     run_scene("kind = 'epub'\n" + dedent(READERS) + dedent('''
         sys.modules['frontend.epub_reference_workspace']._load = (
             lambda *a: (dict(title='Atlas &amp; Maps'), None, [], 1, None))
-        assert ui._display_title('Atlas &amp; Maps') == 'Atlas & Maps'
-        assert ui._display_title('<b>Atlas</b> &amp; Maps') == 'Atlas & Maps'
+        assert ui.display_resource_title('Atlas &amp; Maps') == 'Atlas & Maps'
+        assert ui.display_resource_title('<b>Atlas</b> &amp; Maps') == 'Atlas & Maps'
         w.open_document(dict(saved_source, section=3)); drain()
         assert w.book_title.text() == 'Atlas & Maps'
         assert w.book_title.textFormat() == QtCore.Qt.TextFormat.PlainText

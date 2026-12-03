@@ -31,6 +31,44 @@ def test_compact_workspace_has_one_two_line_picker_with_actions_inside_its_list(
     ''')
 
 
+def test_compact_picker_and_other_resources_use_plain_titles_for_anki_html():
+    run_scene('''
+        linked=dict(document,title='Atlas &amp; Maps')
+        ui.load_card_resources=lambda *a: dict(documents=[linked],recordings=[])
+        ui.show_resources();w=ui._window;drain();click(w,'book');drain();app.processEvents()
+        picker=w.resource_picker
+        assert picker.title.text()=='Atlas & Maps'
+        assert 'Atlas &amp; Maps' not in picker.currentText()
+        assert w.resources.item(0).text().startswith('Atlas & Maps')
+        assert 'Atlas &amp; Maps' in picker.title.toolTip()
+        picker.toggle_button.click();app.processEvents()
+        title=picker.resource_buttons[0].findChild(QtWidgets.QLabel,'study-picker-title')
+        assert title.text()=='Atlas & Maps'
+        assert 'Atlas &amp; Maps' in picker.resource_buttons[0].toolTip()
+        w.close()
+    ''')
+
+
+def test_open_book_without_a_picker_row_escapes_literal_angle_brackets_in_tooltips():
+    run_scene('''
+        from frontend.study_resource_widgets import tooltip_html
+        assert tooltip_html('A <b> & C\\nD')=='<qt>A &lt;b&gt; &amp; C<br>D</qt>'
+        ui.load_card_resources=lambda *a: dict(documents=[],recordings=[])
+        ui.resolve_document=lambda *a: dict(path='synthetic.pdf',
+            title='Physics &lt;b&gt;Review&lt;/b&gt; &amp; Notes',max_page=20)
+        ui.show_resources();w=ui._window;drain()
+        w.open_document(dict(source));drain();app.processEvents()
+        picker=w.resource_picker
+        assert picker.title.text()=='Physics <b>Review</b> & Notes'
+        assert picker.title.toolTip().startswith('<qt>Physics &lt;b&gt;Review&lt;/b&gt; &amp; Notes')
+        assert picker.toggle_button.toolTip().startswith('<qt>Physics &lt;b&gt;Review&lt;/b&gt; &amp; Notes')
+        picker.toggle_button.click();app.processEvents()
+        assert picker.resource_buttons
+        assert picker.resource_buttons[0].toolTip().startswith('<qt>Physics &lt;b&gt;Review&lt;/b&gt; &amp; Notes')
+        w.close()
+    ''')
+
+
 def test_each_checked_library_file_exposes_its_own_location_fields():
     run_scene('''
         from frontend import card_resource_dialog as dialogs

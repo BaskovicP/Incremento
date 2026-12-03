@@ -1,8 +1,7 @@
 """A supplemental study visit over the still-active Anki review card."""
 from pathlib import Path
 from copy import deepcopy
-from html import escape, unescape
-import re
+from html import escape
 import secrets
 from threading import Event
 
@@ -26,8 +25,8 @@ try:
     from .study_surface import StudySurface
     from .study_availability import card_availability, resource_availability
     from .study_focus import StudyFocus
-    from .study_resource_widgets import ResourcePicker, StageButton, ElidedLabel, resource_styles
-    from .study_resource_titles import display_resource_title
+    from .study_resource_widgets import ResourcePicker, StageButton, ElidedLabel, resource_styles, tooltip_html
+    from .study_resource_titles import display_resource_title, display_title
 except ImportError:
     from backend.config_service import load_addon_config, save_addon_config, configured_study_workspace_enabled
     from backend.anki_compat import pause_reviewer_auto_advance
@@ -41,8 +40,8 @@ except ImportError:
     from frontend.study_surface import StudySurface
     from frontend.study_availability import card_availability, resource_availability
     from frontend.study_focus import StudyFocus
-    from frontend.study_resource_widgets import ResourcePicker, StageButton, ElidedLabel, resource_styles
-    from frontend.study_resource_titles import display_resource_title
+    from frontend.study_resource_widgets import ResourcePicker, StageButton, ElidedLabel, resource_styles, tooltip_html
+    from frontend.study_resource_titles import display_resource_title, display_title
 
 _ADDON_DIR = str(Path(__file__).resolve().parent.parent)
 _ADDON_PKG = __name__.split('.')[0]
@@ -121,15 +120,6 @@ def _document_snapshot(result, kind):
     if isinstance(result, tuple):
         return result[0] if result and isinstance(result[0], dict) else {}
     return result if isinstance(result, dict) else {}
-
-
-_HTML_TAG_RE = re.compile(r"<[^>]*>")
-
-
-def _display_title(value):
-    """Render an Anki HTML title as one plain-text label line."""
-    text = _HTML_TAG_RE.sub(" ", str(value or ""))
-    return " ".join(unescape(text).split())
 
 
 class StudyWorkspace(QDialog):
@@ -911,7 +901,6 @@ class StudyWorkspace(QDialog):
             if result.get('card_title'):
                 self._card_title = result['card_title']
                 self.context_title.setText(display_resource_title(self._card_title))
-                self.context_title.setToolTip(self._card_title)
             if self.visit.card_id or source['kind'] == 'card':
                 self._documents = result['documents']
             self._recordings = result['recordings']
@@ -933,11 +922,12 @@ class StudyWorkspace(QDialog):
         self.submit(load, ready)
 
     def _append_document(self, item):
-        self._add_item('document', item, (item['title'] or t('study_tab_textbook')) + '\n' + source_label(item['location']) +
+        title = display_resource_title(item['title'] or t('study_tab_textbook'))
+        self._add_item('document', item, title + '\n' + source_label(item['location']) +
                        (' · ' + item['label'] if item.get('label') else ''))
 
     def _append_recording(self, item):
-        title = item['label'] or (item['recording'] or {}).get('title', '')
+        title = display_resource_title(item['label'] or (item['recording'] or {}).get('title', ''))
         text = (title or t('study_tab_video')) + '\n' + timestamp(item['start'])
         if item['end'] is not None:
             text += '–' + timestamp(item['end'])
@@ -947,7 +937,7 @@ class StudyWorkspace(QDialog):
         if not item['available']:
             text += ' · ' + t('study_missing')
         row = QListWidgetItem(text)
-        row.setToolTip(text)
+        row.setToolTip(tooltip_html(text))
         row.setIcon(self.stage_buttons['book' if kind == 'document' else 'video'].icon())
         row.setSizeHint(QSize(160, self.resources.fontMetrics().height() * 2 + 32))
         self.resources.addItem(row)
@@ -1026,7 +1016,7 @@ class StudyWorkspace(QDialog):
             reader.destroyed.connect(lambda: self._retire_reader(reader))
             self._last_location = (source['card_id'], source.get('page', source.get('section')))
             self.book_layout.addWidget(self.reader, 1)
-            self.book_title.setText(_display_title(snapshot.get('title')) or t('study_tab_textbook'))
+            self.book_title.setText(display_resource_title(snapshot.get('title')) or t('study_tab_textbook'))
             self.book_position.setText(source_label(source))
             self.reader.show()
             self.book_host.show()
@@ -1158,7 +1148,8 @@ class StudyWorkspace(QDialog):
         self._picker_items = list(self._documents if stage == 'book' else self._recordings)
         if stage == 'book' and self.reader is not None and not any(
                 self._document_key(row['location']) == self._selected_document for row in self._picker_items):
-            self._picker_items.append(dict(title=self.book_title.text(), location=dict(self.source), available=True))
+            self._picker_items.append(dict(title=self.book_title.text(), location=dict(self.source),
+                                           available=True, plain_title=True))
         groups = {}
         for row in self._picker_items:
             identity = (row['location']['kind'], row['location']['card_id']) if stage == 'book' else row['recording_card_id']
@@ -1167,19 +1158,22 @@ class StudyWorkspace(QDialog):
         entries, selected = [], -1
         for index, row in enumerate(self._picker_items):
             if stage == 'book':
-                title = row['title'] or t('study_unavailable')
+                raw_title = row['title'] or t('study_unavailable')
+                title = raw_title if row.get('plain_title') else display_resource_title(raw_title)
                 location = row['location']
                 detail = t('study_picker_page', page=location['page']) if location['kind'] == 'pdf' else source_label(location)
                 active = self._document_key(location) == self._selected_document
             else:
-                title = (row.get('recording') or {}).get('title') or row.get('label') or t('study_unavailable')
+                raw_title = (row.get('recording') or {}).get('title') or row.get('label') or t('study_unavailable')
+                title = display_resource_title(raw_title)
                 detail = timestamp(row['start']) + ('–' + timestamp(row['end']) if row['end'] is not None else '')
                 active = self._recording_key(row) == self._selected_recording
             if row.get('label'):
                 detail += ' · ' + row['label']
             if not row['available']:
                 detail += ' · ' + t('study_missing')
-            entries.append(dict(title=display_resource_title(title), full_title=title, detail=detail, available=row['available'],
+            entries.append(dict(title=title, full_title=(title if row.get('plain_title') else display_title(raw_title, collapse=False)),
+                                detail=detail, available=row['available'],
                                 icon=self.stage_buttons['book' if stage == 'book' else 'video'].icon()))
             if active:
                 selected = index

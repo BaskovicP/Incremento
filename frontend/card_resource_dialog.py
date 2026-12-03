@@ -19,7 +19,7 @@ try:
     from .recording_link_dialog import parse_timestamp
     from .recording_player import timestamp
     from .study_navigation import NAVIGATION_COLORS
-    from .study_resource_widgets import LibraryResourceRow, ElidedLabel, ResourceButton, resource_styles
+    from .study_resource_widgets import LibraryResourceRow, ElidedLabel, ResourceButton, resource_styles, tooltip_html
     from .study_resource_titles import display_resource_title
     from .study_link_preview import LinkPreviewPanel, render_link_page
 except ImportError:
@@ -33,7 +33,7 @@ except ImportError:
     from frontend.recording_link_dialog import parse_timestamp
     from frontend.recording_player import timestamp
     from frontend.study_navigation import NAVIGATION_COLORS
-    from frontend.study_resource_widgets import LibraryResourceRow, ElidedLabel, ResourceButton, resource_styles
+    from frontend.study_resource_widgets import LibraryResourceRow, ElidedLabel, ResourceButton, resource_styles, tooltip_html
     from frontend.study_resource_titles import display_resource_title
     from frontend.study_link_preview import LinkPreviewPanel, render_link_page
 
@@ -264,7 +264,7 @@ class CardResourceDialog(QDialog):
         def ready(result):
             summary, (self.rows, limited), resources = result
             self.summary.setText(display_resource_title(summary))
-            self.summary.setToolTip(summary)
+            self.summary.setToolTip(tooltip_html(display_resource_title(summary)))
             self.status.setText(t('study_resource_library_limited') if limited else '')
             self._render_library()
             if resources is not None:
@@ -292,8 +292,7 @@ class CardResourceDialog(QDialog):
             else:
                 widget.row = dict(row)
                 widget.title.setText(display_resource_title(row['title']))
-                widget.title.setToolTip(row['title'])
-                widget.check_box.setAccessibleName(row['title'])
+                widget.check_box.setAccessibleName(display_resource_title(row['title']))
             widget.check_box.setEnabled(row['available'] or key in self._drafts)
             self.library_layout.removeWidget(widget)
             self.library_layout.insertWidget(index, widget)
@@ -637,8 +636,8 @@ class CardResourceDialog(QDialog):
             frame.title_button = ResourceButton(frame)
             frame.title_button.setObjectName('study-quiet-action')
             frame.title_button.setAutoDefault(False)
-            frame.title_button.setAccessibleName(t('study_edit') + ' · ' + title)
-            frame.title_button.setToolTip(t('study_edit') + '\n' + title)
+            frame.title_button.setAccessibleName(t('study_edit') + ' · ' + display_resource_title(title))
+            frame.title_button.setToolTip(tooltip_html(t('study_edit') + '\n' + display_resource_title(title)))
             copy = QVBoxLayout(frame.title_button)
             copy.setContentsMargins(10, 7, 10, 7)
             copy.setSpacing(4)
