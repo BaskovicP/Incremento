@@ -184,3 +184,143 @@ def test_compact_video_view_shows_only_the_selected_media_and_retains_the_pdf_fo
         assert w.player.paused and w.player.pos==12
         w.close()
     ''')
+
+
+def test_plain_card_title_and_summary_keep_literal_angle_brackets_and_entities():
+    run_scene('''
+        from frontend import card_resource_dialog as dialogs
+        ui.load_card_resources=lambda *a: dict(documents=[document],recordings=[],card_title='Choose <draft> &amp; notes')
+        ui.show_resources();w=ui._window;drain()
+        assert w.context_title.text()=='Choose <draft> &amp; notes'
+        assert w.context_title.toolTip()=='<qt>Choose &lt;draft&gt; &amp;amp; notes</qt>'
+        w.close()
+        dialogs.get_active_profile=lambda:profile[0]
+        dialogs.card_summary=lambda *a:'Choose <draft> for editing'
+        dialogs.load_resource_library=lambda *a:([],False)
+        d=dialogs.CardResourceDialog(41);drain()
+        assert d.summary.text()=='Choose <draft> for editing'
+        assert d.summary.toolTip()=='<qt>Choose &lt;draft&gt; for editing</qt>'
+        d.reject()
+    ''')
+
+
+def test_library_search_matches_decoded_display_titles_and_raw_html_titles():
+    run_scene('''
+        from frontend import card_resource_dialog as dialogs
+        dialogs.get_active_profile=lambda:profile[0]
+        dialogs.card_summary=lambda *a:'Original question'
+        dialogs.load_resource_library=lambda *a:([
+            dict(kind='pdf',card_id=12,title='Atlas &amp; Maps',available=True),
+            dict(kind='pdf',card_id=13,title='[DAMA] Guide {A}{B} libgen.li',available=True)],False)
+        d=dialogs.CardResourceDialog(41);drain()
+        row_atlas=d.resource_rows[('pdf',12)]
+        row_dama=d.resource_rows[('pdf',13)]
+        d.search.setText('Atlas & Maps')
+        assert not row_atlas.isHidden() and row_dama.isHidden()
+        d.search.setText('Atlas &amp; Maps')
+        assert not row_atlas.isHidden() and row_dama.isHidden()
+        d.search.setText('[DAMA]')
+        assert row_atlas.isHidden() and not row_dama.isHidden()
+        d.reject()
+    ''')
+
+
+def test_recording_titles_and_labels_respect_html_versus_plain_text_provenance():
+    run_scene('''
+        rec_with_label=dict(row,available=True,label='Review <draft> clip',recording=dict(title='Atlas &amp; Maps',kind='video'))
+        rec_blank_label=dict(row,start=20.,end=30.,available=True,label='',recording=dict(title='Atlas &amp; Maps',kind='video'))
+        rec_missing=dict(row,start=40.,end=50.,available=False,label='Review <draft> clip',recording=None)
+        ui.load_card_resources=lambda *a: dict(documents=[document],recordings=[rec_with_label,rec_blank_label])
+        ui.resolve_recording=lambda *a: dict(title='Atlas &amp; Maps',kind='video')
+        ui.show_resources();w=ui._window;drain();click(w,'video');drain();app.processEvents()
+        assert w.resources.item(1).text().startswith('Review <draft> clip\\n')
+        assert w.resources.item(1).toolTip().startswith('<qt>Review &lt;draft&gt; clip<br>')
+        assert w.resources.item(2).text().startswith('Atlas & Maps\\n')
+        picker=w.resource_picker
+        assert picker.title.text()=='Atlas & Maps'
+        assert 'Atlas &amp; Maps' in picker.title.toolTip()
+        assert w.player_title.text()=='Atlas & Maps'
+        ui.load_card_resources=lambda *a: dict(documents=[],recordings=[rec_missing])
+        ui.resolve_link_rows=lambda *a: []
+        w.refresh();drain();app.processEvents()
+        assert picker.title.text()=='Review <draft> clip'
+        assert picker.title.toolTip()=='<qt>Review &lt;draft&gt; clip</qt>'
+        assert picker.toggle_button.toolTip().startswith('<qt>Review &lt;draft&gt; clip<br>')
+        w.close()
+    ''')
+
+
+def test_preview_accessible_name_and_media_detail_plain_text_format():
+    run_scene('''
+        from frontend import card_resource_dialog as dialogs
+        dialogs.get_active_profile=lambda:profile[0]
+        dialogs.card_summary=lambda *a:'Original question'
+        dialogs.load_resource_library=lambda *a:([dict(kind='pdf',card_id=12,title='Atlas &amp; Maps',available=True)],False)
+        dialogs.resolve_document=lambda *a:dict(path='synthetic.pdf',max_page=8)
+        dialogs.file_signature=lambda *a:(1,2)
+        image=QtGui.QImage(20,20,QtGui.QImage.Format.Format_RGB32)
+        dialogs.render_link_page=lambda *a:dict(image=image,maximum=8)
+        d=dialogs.CardResourceDialog(41);drain()
+        assert d.preview_panel.media_detail.textFormat()==QtCore.Qt.TextFormat.PlainText
+        d.resource_rows[('pdf',12)].check_box.setChecked(True)
+        d.preview(('pdf',12));drain()
+        accessible=d.preview_panel.page_image.accessibleName()
+        assert 'Atlas & Maps' in accessible and '&amp;' not in accessible
+        d.reject()
+    ''')
+
+
+def test_recording_link_dialog_and_player_decode_stored_html_titles():
+    run_scene('''
+        from frontend import recording_link_dialog as link_dialog
+        from frontend import recording_player
+        class DummyPlayer(QtWidgets.QWidget):
+            def __init__(self,parent,**kw):super().__init__(parent);self.ready=True
+            def load(self,*a,**kw):pass
+            def pause(self):pass
+            def dispose(self):pass
+        link_dialog.RecordingPlayer=DummyPlayer
+        link_dialog.get_active_profile=lambda:profile[0]
+        link_dialog.list_recordings=lambda *a:([dict(card_id=23,title='Atlas &amp; Maps',available=True)],False)
+        link_dialog.resolve_document=lambda *a:dict(path='synthetic.pdf',title='Book &amp; Notes')
+        link_dialog.file_signature=lambda *a:(1,2)
+        link_dialog.resolve_recording=lambda *a:dict(card_id=23,kind='video',title='Atlas &amp; Maps',path='synthetic.mp4',signature=(1,2))
+        mw.col=types.SimpleNamespace(get_card=lambda cid:None)
+        d=link_dialog.RecordingLinkDialog(dict(kind='pdf',card_id=12,page=3))
+        drain()
+        assert 'Book & Notes' in d.summary.text() and '&amp;' not in d.summary.text()
+        assert d.list.item(0).text()=='Atlas & Maps'
+        d.search.setText('Atlas & Maps')
+        assert d.list.count()==1
+        d.choose();drain()
+        assert d.label.text()=='Atlas & Maps'
+        d.reject()
+
+        class Signal:
+            def __init__(self):self._fns=[]
+            def connect(self,fn):self._fns.append(fn)
+        class FakeMedia:
+            def __init__(self,*a):
+                self.mediaStatusChanged=Signal()
+                self.durationChanged=Signal()
+                self.positionChanged=Signal()
+                self.playbackStateChanged=Signal()
+                self.errorOccurred=Signal()
+            def setAudioOutput(self,*a):pass
+            def setVideoOutput(self,*a):pass
+            def setSource(self,*a):pass
+            def setPosition(self,*a):pass
+            def setPlaybackRate(self,*a):pass
+            def play(self):pass
+            def pause(self):pass
+            def stop(self):pass
+        recording_player.file_signature=lambda p:(1,2)
+        player=recording_player.RecordingPlayer(media_factory=FakeMedia)
+        if player.media is None:
+            raise RuntimeError('QtMultimedia unavailable')
+        player.ready=True
+        player.recording=dict(path='synthetic.mp4',signature=(1,2),title='Atlas &amp; Maps')
+        player._play()
+        assert player.status.text()=='Atlas & Maps'
+        player.dispose()
+    ''')

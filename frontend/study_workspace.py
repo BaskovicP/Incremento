@@ -900,7 +900,7 @@ class StudyWorkspace(QDialog):
             self._hierarchy = result.get('hierarchy', [])
             if result.get('card_title'):
                 self._card_title = result['card_title']
-                self.context_title.setText(display_resource_title(self._card_title))
+                self.context_title.setText(self._card_title)
             if self.visit.card_id or source['kind'] == 'card':
                 self._documents = result['documents']
             self._recordings = result['recordings']
@@ -922,12 +922,12 @@ class StudyWorkspace(QDialog):
         self.submit(load, ready)
 
     def _append_document(self, item):
-        title = display_resource_title(item['title'] or t('study_tab_textbook'))
+        title = display_resource_title(item['title']) or t('study_tab_textbook')
         self._add_item('document', item, title + '\n' + source_label(item['location']) +
                        (' · ' + item['label'] if item.get('label') else ''))
 
     def _append_recording(self, item):
-        title = display_resource_title(item['label'] or (item['recording'] or {}).get('title', ''))
+        title = item['label'] or display_resource_title((item['recording'] or {}).get('title', ''))
         text = (title or t('study_tab_video')) + '\n' + timestamp(item['start'])
         if item['end'] is not None:
             text += '–' + timestamp(item['end'])
@@ -1044,7 +1044,7 @@ class StudyWorkspace(QDialog):
                 position = item['start']
             self.player.load(recording, start=position, end=item['end'])
             self._selected_recording = key
-            self.player_title.setText(recording.get('title') or t('study_tab_video'))
+            self.player_title.setText(display_resource_title(recording.get('title')) or t('study_tab_video'))
             segment = timestamp(item['start'])
             if item['end'] is not None:
                 segment += '–' + timestamp(item['end'])
@@ -1158,21 +1158,30 @@ class StudyWorkspace(QDialog):
         entries, selected = [], -1
         for index, row in enumerate(self._picker_items):
             if stage == 'book':
-                raw_title = row['title'] or t('study_unavailable')
-                title = raw_title if row.get('plain_title') else display_resource_title(raw_title)
+                if row.get('plain_title'):
+                    title = full_title = row['title'] or t('study_unavailable')
+                elif row['title']:
+                    title = display_resource_title(row['title']) or t('study_unavailable')
+                    full_title = display_title(row['title'], collapse=False) or title
+                else:
+                    title = full_title = t('study_unavailable')
                 location = row['location']
                 detail = t('study_picker_page', page=location['page']) if location['kind'] == 'pdf' else source_label(location)
                 active = self._document_key(location) == self._selected_document
             else:
-                raw_title = (row.get('recording') or {}).get('title') or row.get('label') or t('study_unavailable')
-                title = display_resource_title(raw_title)
+                recording_title = (row.get('recording') or {}).get('title')
+                if recording_title:
+                    title = display_resource_title(recording_title) or t('study_unavailable')
+                    full_title = display_title(recording_title, collapse=False) or title
+                else:
+                    title = full_title = row.get('label') or t('study_unavailable')
                 detail = timestamp(row['start']) + ('–' + timestamp(row['end']) if row['end'] is not None else '')
                 active = self._recording_key(row) == self._selected_recording
             if row.get('label'):
                 detail += ' · ' + row['label']
             if not row['available']:
                 detail += ' · ' + t('study_missing')
-            entries.append(dict(title=title, full_title=(title if row.get('plain_title') else display_title(raw_title, collapse=False)),
+            entries.append(dict(title=title, full_title=full_title,
                                 detail=detail, available=row['available'],
                                 icon=self.stage_buttons['book' if stage == 'book' else 'video'].icon()))
             if active:
@@ -1448,10 +1457,10 @@ def refresh_reviewer_navigation():
     available_documents = [item for item in (documents or []) if item['available']]
     if available_documents:
         item = available_documents[0]
-        book.update(title=item['title'] or book['title'], detail=source_label(item['location']))
+        book.update(title=display_resource_title(item['title']) or book['title'], detail=source_label(item['location']))
     if available_recordings:
         item = available_recordings[0]
-        video.update(title=item['label'] or (item.get('recording') or {}).get('title') or video['title'],
+        video.update(title=item['label'] or display_resource_title((item.get('recording') or {}).get('title')) or video['title'],
                      detail=timestamp(item['start']))
     if _window is not None and _window.current():
         if available_documents and _window.reader is not None:

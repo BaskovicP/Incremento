@@ -20,7 +20,7 @@ try:
     from .recording_player import timestamp
     from .study_navigation import NAVIGATION_COLORS
     from .study_resource_widgets import LibraryResourceRow, ElidedLabel, ResourceButton, resource_styles, tooltip_html
-    from .study_resource_titles import display_resource_title
+    from .study_resource_titles import display_resource_title, display_title
     from .study_link_preview import LinkPreviewPanel, render_link_page
 except ImportError:
     from backend.card_resource_links import (card_summary, load_resource_library, save_card_resource_links,
@@ -34,7 +34,7 @@ except ImportError:
     from frontend.recording_player import timestamp
     from frontend.study_navigation import NAVIGATION_COLORS
     from frontend.study_resource_widgets import LibraryResourceRow, ElidedLabel, ResourceButton, resource_styles, tooltip_html
-    from frontend.study_resource_titles import display_resource_title
+    from frontend.study_resource_titles import display_resource_title, display_title
     from frontend.study_link_preview import LinkPreviewPanel, render_link_page
 
 _ADDON_DIR = str(Path(__file__).resolve().parent.parent)
@@ -263,8 +263,8 @@ class CardResourceDialog(QDialog):
                     load_card_resources(_ADDON_DIR, profile, col, card_id) if self.manage_mode else None)
         def ready(result):
             summary, (self.rows, limited), resources = result
-            self.summary.setText(display_resource_title(summary))
-            self.summary.setToolTip(tooltip_html(display_resource_title(summary)))
+            self.summary.setText(summary)
+            self.summary.setToolTip(tooltip_html(summary))
             self.status.setText(t('study_resource_library_limited') if limited else '')
             self._render_library()
             if resources is not None:
@@ -305,7 +305,13 @@ class CardResourceDialog(QDialog):
         query = self.search.text().strip().casefold()
         for key, widget in self.resource_rows.items():
             family = not self._editing or (widget.row['kind'] == 'pdf') == (self._editing['kind'] == 'pdf')
-            widget.setVisible(family and (query in widget.row['title'].casefold() or key in self._drafts))
+            raw_title = widget.row['title']
+            matched = (
+                query in raw_title.casefold()
+                or query in display_title(raw_title).casefold()
+                or query in display_resource_title(raw_title).casefold()
+            )
+            widget.setVisible(family and (matched or key in self._drafts))
 
     def check_resource(self, key, checked):
         widget = self.resource_rows[key]
@@ -529,7 +535,7 @@ class CardResourceDialog(QDialog):
                 else:
                     self.preview_panel.show_page(rendered['image'])
                     self.preview_panel.page_image.setAccessibleName(t('study_preview_pdf_named',
-                        title=self.resource_rows[key].row['title'], page=draft['page']))
+                        title=display_resource_title(self.resource_rows[key].row['title']), page=draft['page']))
             else:
                 from .recording_player import RecordingPlayer
                 self.preview_panel.media_message.hide()
@@ -632,16 +638,17 @@ class CardResourceDialog(QDialog):
             frame.editable = self._editable(row)
             body = QHBoxLayout(frame)
             body.setContentsMargins(0, 10, 0, 10)
-            title = row.get('title') or (row.get('recording') or {}).get('title') or t('study_unavailable')
+            raw_title = row.get('title') or (row.get('recording') or {}).get('title') or ''
+            title = display_resource_title(raw_title) or t('study_unavailable')
             frame.title_button = ResourceButton(frame)
             frame.title_button.setObjectName('study-quiet-action')
             frame.title_button.setAutoDefault(False)
-            frame.title_button.setAccessibleName(t('study_edit') + ' · ' + display_resource_title(title))
-            frame.title_button.setToolTip(tooltip_html(t('study_edit') + '\n' + display_resource_title(title)))
+            frame.title_button.setAccessibleName(t('study_edit') + ' · ' + title)
+            frame.title_button.setToolTip(tooltip_html(t('study_edit') + '\n' + title))
             copy = QVBoxLayout(frame.title_button)
             copy.setContentsMargins(10, 7, 10, 7)
             copy.setSpacing(4)
-            name = ElidedLabel(display_resource_title(title), frame.title_button)
+            name = ElidedLabel(title, frame.title_button)
             name.setObjectName('study-picker-title')
             draft = resource_draft(row) if 'location' not in row or row['location']['kind'] == 'pdf' else None
             detail = self._detail(draft) if draft else t('study_tab_textbook')
