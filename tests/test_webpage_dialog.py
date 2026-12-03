@@ -591,19 +591,22 @@ def test_browser_fallback_guidance_fits_in_all_bundled_languages(tmp_path):
         failures = []
         for language in ('en', 'hr', 'zh-Hans'):
             i18n.initialize_language(language)
-            for font_size in (13, 18):
+            for font_size in (13, 18, 24):
                 app.setFont(QFont('Arial', font_size))
-                dialog = module.WebpageToPdfDialog(addon_dir=sys.argv[1])
-                dialog._status_lbl.setText(i18n.t('imports_webpage_access_blocked', status=429))
-                dialog.show()
-                for _ in range(3):
-                    app.processEvents()
-                for label in dialog.findChildren(QLabel):
-                    if label.isVisible() and label.wordWrap() and label.text():
-                        required = label.heightForWidth(label.width())
-                        if label.height() < required:
-                            failures.append((language, font_size, label.text(), label.height(), required))
-                dialog.close()
+                for width in (None, 760):
+                    dialog = module.WebpageToPdfDialog(addon_dir=sys.argv[1])
+                    dialog._status_lbl.setText(i18n.t('imports_webpage_access_blocked', status=429))
+                    if width is not None:
+                        dialog.resize(width, dialog.sizeHint().height())
+                    dialog.show()
+                    for _ in range(3):
+                        app.processEvents()
+                    for label in dialog.findChildren(QLabel):
+                        if label.isVisible() and label.wordWrap() and label.text():
+                            required = label.heightForWidth(label.width())
+                            if label.height() < required:
+                                failures.append((language, font_size, width, label.text(), label.height(), required))
+                    dialog.close()
         assert not failures, failures
     ''')
     result = subprocess.run(

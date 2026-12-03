@@ -506,15 +506,18 @@ class WebpageToPdfDialog(QDialog):
         self._busy = False
         self._editing_item = None
 
-        content = QHBoxLayout(self)
+        content = QVBoxLayout(self)
+        content.setSpacing(8)
+        columns = QHBoxLayout()
+        content.addLayout(columns)
         layout = QVBoxLayout()
-        content.addLayout(layout, 1)
+        columns.addLayout(layout, 1)
         layout.setSpacing(8)
         from .document_details import BookDetailsEditor
         self._book_details = BookDetailsEditor(addon_dir, self._profile, self, allow_list_pin=True)
         self._book_details._pin_lists.setChecked(True)
         self._book_details.setMinimumWidth(270)
-        content.addWidget(self._book_details, 1, Qt.AlignmentFlag.AlignTop)
+        columns.addWidget(self._book_details, 1, Qt.AlignmentFlag.AlignTop)
 
         # URL
         layout.addWidget(QLabel(_t("imports_url_label")))
@@ -576,17 +579,18 @@ class WebpageToPdfDialog(QDialog):
         self._queue.currentItemChanged.connect(self._load_queued)
         layout.addWidget(self._queue)
 
-        # Status / progress
+        # Give wrapped guidance the full dialog width so Qt sizes it at the
+        # same width it will draw, even when the details column grows.
         self._status_lbl = QLabel("")
         self._status_lbl.setTextFormat(Qt.TextFormat.PlainText)
         self._status_lbl.setWordWrap(True)
         self._status_lbl.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
-        layout.addWidget(self._status_lbl)
+        content.addWidget(self._status_lbl)
 
         browser_help = QLabel(_t("imports_webpage_browser_help"))
         browser_help.setWordWrap(True)
         browser_help.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
-        layout.addWidget(browser_help)
+        content.addWidget(browser_help)
         browser_row = QHBoxLayout()
         self._open_browser_btn = QPushButton(_t("imports_webpage_open_browser"))
         self._open_browser_btn.clicked.connect(self._open_in_browser)
@@ -595,12 +599,12 @@ class WebpageToPdfDialog(QDialog):
         self._saved_pdf_btn.clicked.connect(self._on_saved_pdf)
         browser_row.addWidget(self._open_browser_btn)
         browser_row.addWidget(self._saved_pdf_btn)
-        layout.addLayout(browser_row)
+        content.addLayout(browser_row)
 
         self._progress = QProgressBar()
         self._progress.setRange(0, 0)  # indeterminate spinner
         self._progress.setVisible(False)
-        layout.addWidget(self._progress)
+        content.addWidget(self._progress)
 
         # Buttons
         btn_row = QHBoxLayout()
@@ -610,7 +614,7 @@ class WebpageToPdfDialog(QDialog):
         btn_row.addStretch()
         btn_row.addWidget(self._import_btn)
         btn_row.addWidget(self._cancel_btn)
-        layout.addLayout(btn_row)
+        content.addLayout(btn_row)
 
         self._import_btn.clicked.connect(self._on_import)
         self._cancel_btn.clicked.connect(self._cancel_or_close)
