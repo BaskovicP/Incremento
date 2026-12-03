@@ -34,7 +34,7 @@ from PyQt6.QtWebEngineCore import (
     QWebEngineSettings,
     QWebEngineUrlRequestInterceptor,
 )
-from PyQt6.QtCore import QUrl, QEventLoop, QMarginsF
+from PyQt6.QtCore import QEvent, QUrl, QEventLoop, QMarginsF
 from PyQt6.QtGui import QPageLayout, QPageSize
 
 try:
@@ -484,6 +484,29 @@ class WebpagePdfResultDialog(QDialog):
         self.accept()
 
 
+class _BrowserVerificationHelp(QLabel):
+    def __init__(self):
+        super().__init__(_t("imports_webpage_browser_help"))
+        self.setWordWrap(True)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
+
+    def resizeEvent(self, event):  # noqa: N802 - Qt API
+        super().resizeEvent(event)
+        self._reserve_height()
+
+    def changeEvent(self, event):  # noqa: N802 - Qt API
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self._reserve_height()
+
+    def _reserve_height(self):
+        # Qt can use the size hint's line count as the minimum even when
+        # the assigned width needs another line.
+        height = max(0, self.heightForWidth(self.width()))
+        if height != self.minimumHeight():
+            self.setMinimumHeight(height)
+
+
 class WebpageToPdfDialog(QDialog):
     """Capture a public URL as an offline PDF for import."""
 
@@ -587,10 +610,7 @@ class WebpageToPdfDialog(QDialog):
         self._status_lbl.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
         content.addWidget(self._status_lbl)
 
-        browser_help = QLabel(_t("imports_webpage_browser_help"))
-        browser_help.setWordWrap(True)
-        browser_help.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
-        content.addWidget(browser_help)
+        content.addWidget(_BrowserVerificationHelp())
         browser_row = QHBoxLayout()
         self._open_browser_btn = QPushButton(_t("imports_webpage_open_browser"))
         self._open_browser_btn.clicked.connect(self._open_in_browser)
