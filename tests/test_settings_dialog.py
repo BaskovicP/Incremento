@@ -557,6 +557,7 @@ def test_settings_cutoff_changes_only_on_ok_and_preserves_presets(accepted, save
         saved['pdf_controls_collapsed_by_profile'] = {'A': {'main': False, 'side': True}}
         saved['epub_controls_collapsed_by_profile'] = {'A': {'main': False}}
         saved['bookshelf_caption_fields'] = ['reason']
+        saved['bookshelf_sort_by_profile'] = {'A': {'mode': 'priority', 'reverse': True, 'random_seed': 0}}
         saved['reader_default_highlight_color_by_profile']['A'] = '#abcdef'
         saved['pdf_link_preview_size_by_profile'] = {'A': {'width': 760, 'height': 500}}
         saved['study_layout_by_profile'] = {'A': {'book': {'focus': True, 'horizontal': .65}}}
@@ -610,6 +611,7 @@ def test_settings_cutoff_changes_only_on_ok_and_preserves_presets(accepted, save
 
     assert saved == {**original, 'pdf_controls_collapsed_by_profile': {'A': {'main': False, 'side': True}},
                      'bookshelf_caption_fields': ['reason'],
+                     'bookshelf_sort_by_profile': {'A': {'mode': 'priority', 'reverse': True, 'random_seed': 0}},
                      'pdf_link_preview_size_by_profile': {'A': {'width': 760, 'height': 500}},
                      'reader_default_highlight_color_by_profile': {'A': '#abcdef', 'B': 'purple'},
                      'epub_controls_collapsed_by_profile': {'A': {'main': False}},
@@ -626,6 +628,7 @@ def test_settings_cutoff_changes_only_on_ok_and_preserves_presets(accepted, save
         assert stored["epub_focus_mode"] is False
         assert stored['bookshelf_caption_fields'] == (
             ['read_progress', 'cards_created', 'page_count'] if edit_bookshelf_display else ['reason'])
+        assert stored['bookshelf_sort_by_profile'] == saved['bookshelf_sort_by_profile']
         assert stored['study_workspace_enabled'] is True
         namespace['_study_workspace_mod'].apply_settings.assert_called_once_with(stored)
         assert stored['reader_default_highlight_color_by_profile'] == {

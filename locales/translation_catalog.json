@@ -11496,6 +11496,14 @@
     },
     {
       "component": "addon",
+      "key": "reader_bookshelf_delete_failed",
+      "form": "",
+      "source": "Anki could not delete the selected documents. Refresh the bookshelf and try again.",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
       "key": "reader_bookshelf_delete_other_duplicates",
       "form": "",
       "source": "Delete other possible duplicates…",
@@ -11564,10 +11572,451 @@
     },
     {
       "component": "addon",
+      "key": "reader_bookshelf_delete_pdf_sources",
+      "form": "",
+      "source": "Delete documents and source PDFs…",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_pdf_sources_confirm",
+      "form": "few",
+      "source": "Remove the selected documents from Anki and permanently delete {count} source PDF files ({size})?\n\nAnki Undo restores the notes and cards only. You need a backup to restore the deleted PDFs. Shared or unavailable files are excluded from the total.",
+      "tokens": [
+        "{count}",
+        "{size}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_pdf_sources_confirm",
+      "form": "many",
+      "source": "Remove the selected documents from Anki and permanently delete {count} source PDF files ({size})?\n\nAnki Undo restores the notes and cards only. You need a backup to restore the deleted PDFs. Shared or unavailable files are excluded from the total.",
+      "tokens": [
+        "{count}",
+        "{size}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_pdf_sources_confirm",
+      "form": "one",
+      "source": "Remove the selected documents from Anki and permanently delete {count} source PDF file ({size})?\n\nAnki Undo restores the notes and cards only. You need a backup to restore the deleted PDF. Shared or unavailable files are excluded from the total.",
+      "tokens": [
+        "{count}",
+        "{size}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_pdf_sources_confirm",
+      "form": "other",
+      "source": "Remove the selected documents from Anki and permanently delete {count} source PDF files ({size})?\n\nAnki Undo restores the notes and cards only. You need a backup to restore the deleted PDFs. Shared or unavailable files are excluded from the total.",
+      "tokens": [
+        "{count}",
+        "{size}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_pdf_sources_confirm",
+      "form": "two",
+      "source": "Remove the selected documents from Anki and permanently delete {count} source PDF files ({size})?\n\nAnki Undo restores the notes and cards only. You need a backup to restore the deleted PDFs. Shared or unavailable files are excluded from the total.",
+      "tokens": [
+        "{count}",
+        "{size}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_pdf_sources_confirm",
+      "form": "zero",
+      "source": "Remove the selected documents from Anki and permanently delete {count} source PDF files ({size})?\n\nAnki Undo restores the notes and cards only. You need a backup to restore the deleted PDFs. Shared or unavailable files are excluded from the total.",
+      "tokens": [
+        "{count}",
+        "{size}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_pdf_sources_done",
+      "form": "",
+      "source": "Documents removed from Anki: {documents}. Source PDFs permanently deleted: {files}.",
+      "tokens": [
+        "{documents}",
+        "{files}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_pdf_sources_failed",
+      "form": "",
+      "source": "The requested documents and PDFs could not be deleted. Refresh the Bookshelf and try again.",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_pdf_sources_partial",
+      "form": "few",
+      "source": "{count} approved PDFs could not be deleted. Use Undo to restore their documents and retry.",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_pdf_sources_partial",
+      "form": "many",
+      "source": "{count} approved PDFs could not be deleted. Use Undo to restore their documents and retry.",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_pdf_sources_partial",
+      "form": "one",
+      "source": "{count} approved PDF could not be deleted. Use Undo to restore its document and retry.",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_pdf_sources_partial",
+      "form": "other",
+      "source": "{count} approved PDFs could not be deleted. Use Undo to restore their documents and retry.",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_pdf_sources_partial",
+      "form": "two",
+      "source": "{count} approved PDFs could not be deleted. Use Undo to restore their documents and retry.",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_pdf_sources_partial",
+      "form": "zero",
+      "source": "{count} approved PDFs could not be deleted. Use Undo to restore their documents and retry.",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_pdf_sources_unavailable",
+      "form": "",
+      "source": "No source PDFs are eligible for permanent deletion. Choose the regular delete action to remove just the documents from Anki.",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
       "key": "reader_bookshelf_delete_profile_changed",
       "form": "",
       "source": "The active profile changed while attached cards were being checked. Nothing was deleted.",
       "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_review_action",
+      "form": "few",
+      "source": "Delete {count} entries",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_review_action",
+      "form": "many",
+      "source": "Delete {count} entries",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_review_action",
+      "form": "one",
+      "source": "Delete {count} entry",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_review_action",
+      "form": "other",
+      "source": "Delete {count} entries",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_review_action",
+      "form": "two",
+      "source": "Delete {count} entries",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_review_action",
+      "form": "zero",
+      "source": "Delete {count} entries",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_review_card_count",
+      "form": "few",
+      "source": "{count} attached cards",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_review_card_count",
+      "form": "many",
+      "source": "{count} attached cards",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_review_card_count",
+      "form": "one",
+      "source": "{count} attached card",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_review_card_count",
+      "form": "other",
+      "source": "{count} attached cards",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_review_card_count",
+      "form": "two",
+      "source": "{count} attached cards",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_review_card_count",
+      "form": "zero",
+      "source": "{count} attached cards",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_review_document_card",
+      "form": "",
+      "source": "Document or card",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_review_permanent_action",
+      "form": "few",
+      "source": "Permanently delete {count} PDF files",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_review_permanent_action",
+      "form": "many",
+      "source": "Permanently delete {count} PDF files",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_review_permanent_action",
+      "form": "one",
+      "source": "Permanently delete {count} PDF file",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_review_permanent_action",
+      "form": "other",
+      "source": "Permanently delete {count} PDF files",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_review_permanent_action",
+      "form": "two",
+      "source": "Permanently delete {count} PDF files",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_review_permanent_action",
+      "form": "zero",
+      "source": "Permanently delete {count} PDF files",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_review_selected_card",
+      "form": "",
+      "source": "Selected for deletion",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_review_selected_warning",
+      "form": "",
+      "source": "Cards marked Selected for deletion belong to the selected document entries. Other attached cards stay in Anki, and their links to deleted documents may stop working.",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_review_shared",
+      "form": "",
+      "source": "Shared",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_review_title",
+      "form": "",
+      "source": "Review document deletion",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_selected_confirm",
+      "form": "few",
+      "source": "Delete {count} documents from Anki?\n\nTheir notes and cards will be deleted. The managed source files will be kept for Anki Undo.",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_selected_confirm",
+      "form": "many",
+      "source": "Delete {count} documents from Anki?\n\nTheir notes and cards will be deleted. The managed source files will be kept for Anki Undo.",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_selected_confirm",
+      "form": "one",
+      "source": "Delete {count} document from Anki?\n\nIts note and cards will be deleted. The managed source file will be kept for Anki Undo.",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_selected_confirm",
+      "form": "other",
+      "source": "Delete {count} documents from Anki?\n\nTheir notes and cards will be deleted. The managed source files will be kept for Anki Undo.",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_selected_confirm",
+      "form": "two",
+      "source": "Delete {count} documents from Anki?\n\nTheir notes and cards will be deleted. The managed source files will be kept for Anki Undo.",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_selected_confirm",
+      "form": "zero",
+      "source": "Delete {count} documents from Anki?\n\nTheir notes and cards will be deleted. The managed source files will be kept for Anki Undo.",
+      "tokens": [
+        "{count}"
+      ],
       "markup": []
     },
     {
@@ -28537,6 +28986,14 @@
       "key": "selection_search_address",
       "form": "",
       "source": "Search or enter a URL",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "selection_search_bookmarks",
+      "form": "",
+      "source": "Bookmarks",
       "tokens": [],
       "markup": []
     },

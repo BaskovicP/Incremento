@@ -75,3 +75,31 @@ def build_reviewer_button_visibility_js(visibility: Mapping[str, bool]) -> str:
   }
   style.textContent = css;
 })();""" % (json.dumps(_STYLE_ID), json.dumps(css))
+
+
+def build_topic_postpone_button_js(command: str | None, due: str = "") -> str:
+    """Place Postpone beside the native question or answer controls."""
+    return """(() => {
+  const command = %s;
+  const cellId = "incremento-topic-postpone-cell";
+  document.getElementById(cellId)?.remove();
+  if (!command) return;
+  const row = document.querySelector("#middle :is(#ansbut, button[data-ease])")?.closest("tr");
+  if (!row) return;
+
+  const cell = document.createElement("td");
+  cell.id = cellId;
+  cell.className = "stat2";
+  cell.setAttribute("align", "center");
+  const button = document.createElement("button");
+  button.id = "incremento-postpone-but";
+  button.type = "button";
+  button.textContent = %s;
+  button.onclick = () => pycmd(command);
+  const duration = document.createElement("span");
+  duration.className = "stattxt";
+  duration.textContent = %s;
+  button.appendChild(duration);
+  cell.appendChild(button);
+  row.insertBefore(cell, row.querySelector("#incremento-reviewer-extract-cell"));
+})();""" % (json.dumps(command), json.dumps(t("settings_postpone")), json.dumps(due))

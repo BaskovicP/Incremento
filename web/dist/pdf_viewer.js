@@ -7773,7 +7773,9 @@
       }
     );
   }
-  function pdfCanvasPlan(viewport, pixelRatio) {
+  const PDF_IMAGE_CANVAS_BYTES = 64 * 1024 * 1024;
+  const PDF_SNAPSHOT_MAX_PIXELS = 2e6;
+  function pdfCanvasPlan(viewport, pixelRatio, maxPixels = 8e6) {
     const { width, height } = viewport;
     if (![width, height].every((value) => Number.isFinite(value) && value > 0)) {
       throw new RangeError("Invalid PDF page geometry");
@@ -7783,7 +7785,7 @@
       density,
       8192 / width,
       8192 / height,
-      Math.sqrt((8e6 - 32768) / (width * height))
+      Math.sqrt((maxPixels - 32768) / (width * height))
     );
     return {
       pixels,
@@ -8356,9 +8358,10 @@
     const pageWindowRef = reactExports.useRef(null);
     const pendingRenderRef = reactExports.useRef(null);
     const renderTaskRef = reactExports.useRef(null);
+    const snapshotTaskRef = reactExports.useRef(null);
     const workerPollRef = reactExports.useRef(null);
     const retireRender = reactExports.useCallback(() => {
-      var _a, _b, _c;
+      var _a, _b, _c, _d;
       ++renderSequenceRef.current;
       pendingRenderRef.current = null;
       (_a = pageWindowRef.current) == null ? void 0 : _a.pause();
@@ -8366,7 +8369,8 @@
         (_b = renderTaskRef.current) == null ? void 0 : _b.cancel();
       } catch (_) {
       }
-      if ((_c = textLayerRef.current) == null ? void 0 : _c._cancelTextLayer) {
+      (_c = snapshotTaskRef.current) == null ? void 0 : _c.cancel();
+      if ((_d = textLayerRef.current) == null ? void 0 : _d._cancelTextLayer) {
         textLayerRef.current._cancelTextLayer();
         textLayerRef.current._cancelTextLayer = null;
       }
@@ -8468,11 +8472,12 @@
       }
     }, []);
     const renderPage = reactExports.useCallback((num) => {
-      var _a, _b, _c;
+      var _a, _b, _c, _d;
       const doc = pdfDocRef.current;
       if (!doc) return;
       (_a = pageWindowRef.current) == null ? void 0 : _a.pause();
       const sequence = ++renderSequenceRef.current;
+      (_b = snapshotTaskRef.current) == null ? void 0 : _b.cancel();
       pendingRenderRef.current = {
         doc,
         num,
@@ -8481,13 +8486,13 @@
         cardId: cardIdRef.current
       };
       setLinkAnnotations([]);
-      if ((_b = textLayerRef.current) == null ? void 0 : _b._cancelTextLayer) {
+      if ((_c = textLayerRef.current) == null ? void 0 : _c._cancelTextLayer) {
         textLayerRef.current._cancelTextLayer();
         textLayerRef.current._cancelTextLayer = null;
       }
       if (busyRef.current) {
         try {
-          (_c = renderTaskRef.current) == null ? void 0 : _c.cancel();
+          (_d = renderTaskRef.current) == null ? void 0 : _d.cancel();
         } catch (_) {
         }
         return;
@@ -8563,6 +8568,48 @@
       };
       void drain();
     }, [readerWidth, renderLinkAnnotations, renderTextLayer]);
+    const renderSnapshot = reactExports.useCallback(async (rect, createCanvas) => {
+      const doc = pdfDocRef.current;
+      const pageNumber = pageRef.current;
+      const shown = (activeCvsRef.current === "a" ? canvasARef : canvasBRef).current;
+      if (!doc || busyRef.current || snapshotTaskRef.current || Number(shown == null ? void 0 : shown.dataset.pdfCard) !== cardIdRef.current || Number(shown == null ? void 0 : shown.dataset.pdfPage) !== pageNumber) return null;
+      const density = Math.max(2, window.devicePixelRatio || 1);
+      const plan = pdfCanvasPlan({ width: rect.w, height: rect.h }, density, PDF_SNAPSHOT_MAX_PIXELS);
+      const scale = lastScaleRef.current;
+      const sequence = renderSequenceRef.current;
+      const current = () => sequence === renderSequenceRef.current && doc === pdfDocRef.current;
+      if (plan.pixels <= shown.width / shown.getBoundingClientRect().width) {
+        return cropPdfSnapshot(shown, rect, createCanvas);
+      }
+      const owner = {};
+      let page2, task, cancelled = false;
+      snapshotTaskRef.current = { cancel() {
+        cancelled = true;
+        task == null ? void 0 : task.cancel();
+      } };
+      try {
+        page2 = await doc.getPage(pageNumber);
+        retainPdfPage(page2, owner);
+        if (cancelled || !current()) return null;
+        const output = createCanvas();
+        output.width = plan.canvasWidth;
+        output.height = plan.canvasHeight;
+        const { pixels } = plan;
+        task = page2.render({
+          canvasContext: output.getContext("2d"),
+          viewport: page2.getViewport({ scale }),
+          transform: [pixels, 0, 0, pixels, -rect.x * pixels, -rect.y * pixels]
+        });
+        await task.promise;
+        return !cancelled && current() ? output : null;
+      } catch (error2) {
+        if (cancelled || !current()) return null;
+        throw error2;
+      } finally {
+        if (page2) releasePdfPage(page2, owner);
+        snapshotTaskRef.current = null;
+      }
+    }, []);
     const doStart = reactExports.useCallback(() => {
       var _a, _b, _c;
       const sequence = ++loadSequenceRef.current;
@@ -8606,7 +8653,7 @@
         // Imported PDFs are untrusted input. Incremento does not need the PDF.js
         // dynamic-code path, so keep it disabled even if a document requests it.
         isEvalSupported: false,
-        canvasMaxAreaInBytes: 32 * 1024 * 1024
+        canvasMaxAreaInBytes: PDF_IMAGE_CANVAS_BYTES
       });
       loadingTaskRef.current = task;
       task.promise.then((doc) => {
@@ -8799,7 +8846,8 @@
       setZoomPercent,
       fitWidth,
       markRead,
-      setReadProgress
+      setReadProgress,
+      renderSnapshot
     };
   }
   const reader_pdf_focus_mode_hint$2 = "Hide the left Anki pane and show the PDF across the full available width. Works on Decks, Overview, and during review. Answer controls stay visible and your choice is saved.";
@@ -12966,7 +13014,8 @@
       adjustZoom,
       setZoomPercent,
       fitWidth,
-      setReadProgress: rawSetReadProgress
+      setReadProgress: rawSetReadProgress,
+      renderSnapshot
     } = usePdfRender();
     const sourceSelection = reactExports.useRef(null);
     const sourceSelectionKey = `${pageLinksDocument.cardId}:${pageLinksDocument.generation}:${page}`;
@@ -13771,26 +13820,26 @@
       const cw = cx2 - cx;
       const ch = cy2 - cy;
       if (cw < 5 || ch < 5) return;
-      makeSnapshotHighlight({ x: cx, y: cy, w: cw, h: ch });
-      const tmp = cropPdfSnapshot(
-        cvs,
-        { x: cx, y: cy, w: cw, h: ch },
-        () => document.createElement("canvas")
-      );
-      if (!tmp) return;
+      const selection = { x: cx, y: cy, w: cw, h: ch };
       const cardId = cardIdRef.current;
       const page2 = pageRef.current;
+      const scale = lastScaleRef.current;
       const generation = contentsGenerationRef.current;
       const isCurrent = () => {
         var _a;
-        return !!((_a = containerRef.current) == null ? void 0 : _a.isConnected) && cardId === cardIdRef.current && page2 === pageRef.current && generation === contentsGenerationRef.current;
+        return !!((_a = containerRef.current) == null ? void 0 : _a.isConnected) && cardId === cardIdRef.current && page2 === pageRef.current && scale === lastScaleRef.current && generation === contentsGenerationRef.current;
       };
-      encodePdfSnapshot(tmp, isCurrent).then((image) => {
-        if (image) window.pycmd("incremento_pdf_snapshot:" + JSON.stringify({ cardId, page: page2, image }));
+      renderSnapshot(selection, () => document.createElement("canvas")).then((canvas) => {
+        if (!canvas || !isCurrent()) return null;
+        return encodePdfSnapshot(canvas, isCurrent);
+      }).then((image) => {
+        if (!image || !isCurrent()) return;
+        makeSnapshotHighlight(selection);
+        window.pycmd("incremento_pdf_snapshot:" + JSON.stringify({ cardId, page: page2, image }));
       }).catch(() => {
-        console.warn("PDF snapshot encoding failed");
+        console.warn("PDF snapshot capture failed");
       });
-    }, [activeCvsRef, canvasARef, canvasBRef, cardIdRef, makeSnapshotHighlight, pageRef, snapshotMode]);
+    }, [activeCvsRef, canvasARef, canvasBRef, cardIdRef, containerRef, lastScaleRef, makeSnapshotHighlight, pageRef, renderSnapshot, snapshotMode]);
     const deleteHighlight = reactExports.useCallback((id) => {
       var _a;
       setHighlights((prev) => prev.filter((h) => h.id !== id));
@@ -16842,7 +16891,7 @@
             disableStream: true
           } : { url },
           isEvalSupported: false,
-          canvasMaxAreaInBytes: 32 * 1024 * 1024
+          canvasMaxAreaInBytes: PDF_IMAGE_CANVAS_BYTES
         });
         try {
           const loaded = await task.promise;

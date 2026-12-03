@@ -89,6 +89,32 @@ def test_asset_redirects_rebase_css_and_repeated_images_are_fetched_once(assets)
     assert assets.calls.count("https://cdn.test/assets/photo.png") == 1
 
 
+@pytest.mark.parametrize("style", ["print", "website", "article"])
+def test_wayback_snapshot_embeds_relative_root_relative_and_replayed_images(assets, style):
+    from webpage_export import prepare_export_html
+
+    replay = "https://web.archive.org/web/20041122060700"
+    original = "http://math.example.test/articles/lemmas.html"
+    source = f"{replay}/{original}"
+    image_urls = {
+        f"{replay}/http://math.example.test/articles/diagrams/lemmas.gif",
+        f"{replay}/http://math.example.test/figures/triangle.gif",
+        f"{replay}im_/http://math.example.test/archive/figure.gif",
+    }
+    assets.files.update(dict.fromkeys(image_urls, ("application/octet-stream", PNG)))
+    html = '''<article><p>Follow the lemmas.</p><img src="diagrams/lemmas.gif">
+    <img src="/figures/triangle.gif">
+    <img src="/web/20041122060700im_/http://math.example.test/archive/figure.gif"></article>'''
+
+    prepared = prepare_export_html(html, source, style=style)
+    soup = BeautifulSoup(webpage_resources.build_offline_webpage_html(prepared, source), "html.parser")
+
+    assert set(assets.calls) == image_urls
+    assert [img.get("src") for img in soup.find_all("img")] == [
+        "data:image/png;base64," + base64.b64encode(PNG).decode()
+    ] * 3
+
+
 def test_snapshot_removes_active_content_and_never_fetches_private_or_local_assets(assets):
     html = '''<base href="http://127.0.0.1/"><meta http-equiv="refresh" content="0;url=file:///secret">
     <script src="https://example.test/run.js"></script><iframe src="https://example.test/frame"></iframe>

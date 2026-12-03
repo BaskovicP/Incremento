@@ -105,6 +105,17 @@ def test_snapshot_zap_controls_remove_undo_and_serialize_without_enabling_site_s
         assert QTest.qWaitForWindowExposed(view,8000)
         world=int(QWebEngineScript.ScriptWorldId.ApplicationWorld.value)
         def js(code):return wait(lambda done:view.page().runJavaScript(code,world,done))
+        def wait_for_js(predicate):
+            def start(done):
+                def check():
+                    view.page().runJavaScript(predicate, world, checked)
+                def checked(result):
+                    if result:
+                        done(result)
+                    else:
+                        QTimer.singleShot(20, check)
+                check()
+            return wait(start)
         assert not view.page().settings().testAttribute(QWebEngineSettings.WebAttribute.JavascriptEnabled)
         assert js('document.querySelector("h1").textContent')=='Keep article'
         view.zap_button.setChecked(True)
@@ -121,7 +132,7 @@ def test_snapshot_zap_controls_remove_undo_and_serialize_without_enabling_site_s
         QApplication.sendEvent(canvas,QMouseEvent(QEvent.Type.MouseMove,QPointF(point),
             QPointF(canvas.mapToGlobal(point)),Qt.MouseButton.NoButton,Qt.MouseButton.NoButton,Qt.KeyboardModifier.NoModifier))
         QTest.keyPress(canvas,Qt.Key.Key_Shift)
-        assert js('document.querySelector("[data-incremento-zap-overlay]").getBoundingClientRect().width')==240
+        assert wait_for_js('document.querySelector("[data-incremento-zap-overlay]").getBoundingClientRect().width===240')
         QTest.mouseClick(canvas,Qt.MouseButton.LeftButton,Qt.KeyboardModifier.ShiftModifier,pos=point)
         QTest.keyRelease(canvas,Qt.Key.Key_Shift)
         js('true')

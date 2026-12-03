@@ -12,6 +12,7 @@ import random
 import re
 from collections import defaultdict, deque
 from collections.abc import Callable, Iterable, Mapping
+from concurrent.futures import CancelledError
 from dataclasses import dataclass
 from html import unescape
 
@@ -307,6 +308,8 @@ def _legacy_source_rows(
     profile: str,
     media_kind: str,
     source_card_id: int,
+    *,
+    strict: bool = False,
 ) -> list[dict]:
     try:
         if media_kind == MEDIA_KIND_PDF:
@@ -328,16 +331,19 @@ def _legacy_source_rows(
                 or []
             )
     except Exception:
-        return []
+        if strict:
+            raise
     return []
 
 
-def _metadata_child_note_ids(col, source_card_id: int) -> list[int]:
+def _metadata_child_note_ids(col, source_card_id: int, *, strict: bool = False) -> list[int]:
     """Return direct children whose canonical parent metadata matches exactly."""
     query = f"{INCREMENTO_PARENT_CARD_ID_FIELD}:{int(source_card_id)}"
     try:
         candidates = _positive_unique(col.find_notes(query))
     except Exception:
+        if strict:
+            raise
         return []
 
     matching: list[int] = []
@@ -346,7 +352,11 @@ def _metadata_child_note_ids(col, source_card_id: int) -> list[int]:
         try:
             note = col.get_note(int(note_id))
             parent_value = str(note[INCREMENTO_PARENT_CARD_ID_FIELD] or "").strip()
+        except KeyError:
+            continue
         except Exception:
+            if strict:
+                raise
             continue
         if parent_value == expected:
             matching.append(int(note_id))
@@ -367,11 +377,15 @@ class MediaReviewTreeSnapshot:
 def load_media_review_tree_snapshot(
     addon_dir: str,
     profile: str,
+    *,
+    strict: bool = False,
 ) -> MediaReviewTreeSnapshot:
     """Read and group a profile's tree once for a multi-document inspection."""
     try:
         rows = list(get_knowledge_tree_nodes(addon_dir, profile) or [])
     except Exception:
+        if strict:
+            raise
         rows = []
 
     row_by_card_id: dict[int, dict] = {}
@@ -467,7 +481,7 @@ def _knowledge_tree_descendant_links(
     return descendants
 
 
-def _card_ids_for_note_ids(col, note_ids: list[int]) -> list[int]:
+def _card_ids_for_note_ids(col, note_ids: list[int], *, strict: bool = False) -> list[int]:
     card_ids: list[int] = []
     seen: set[int] = set()
     for start in range(0, len(note_ids), _SEARCH_NOTE_CHUNK_SIZE):
@@ -478,6 +492,8 @@ def _card_ids_for_note_ids(col, note_ids: list[int]) -> list[int]:
         try:
             found = list(col.find_cards(query) or [])
         except Exception:
+            if strict:
+                raise
             found = []
         for raw_card_id in found:
             try:
@@ -644,6 +660,8 @@ def inspect_linked_media_review_rows(
     include_tree_descendants: bool = True,
     target_deck_name: str = "",
     topic_classifier=None,
+    attachment_preview: bool = False,
+    tree_snapshot: MediaReviewTreeSnapshot | None = None,
 ) -> list[dict]:
     """Inspect every linked card, retaining exclusion data for the preview UI."""
     source_card_id = int(source_card_id)
@@ -658,6 +676,7 @@ def inspect_linked_media_review_rows(
             profile,
             normalized_media_kind,
             source_card_id,
+            strict=attachment_preview,
         )
     )
 
@@ -696,7 +715,7 @@ def inspect_linked_media_review_rows(
         )
     for note_id in _positive_unique(linked_note_ids):
         _append_note(note_id)
-    for note_id in _metadata_child_note_ids(col, source_card_id):
+    for note_id in _metadata_child_note_ids(col, source_card_id, strict=attachment_preview):
         _append_note(note_id)
 
     note_ids = list(note_info)
@@ -704,9 +723,10 @@ def inspect_linked_media_review_rows(
         note_id: int(info.get("attached_rank", index) or index)
         for index, (note_id, info) in enumerate(note_info.items())
     }
-    note_card_ids = _card_ids_for_note_ids(col, note_ids)
+    note_card_ids = _card_ids_for_note_ids(col, note_ids, strict=attachment_preview)
     if supports_projection(col):
         col = ReadCollection(col)
+    if isinstance(col, ReadCollection):
         col.load(note_card_ids)
     note_cards: list[tuple[int, int, int]] = []
     for card_id in note_card_ids:
@@ -714,6 +734,8 @@ def inspect_linked_media_review_rows(
             card = col.get_card(int(card_id))
             note_id = int(getattr(card, "nid", 0) or 0)
         except Exception:
+            if attachment_preview:
+                raise
             continue
         note_cards.append((note_rank.get(note_id, len(note_rank)), note_id, int(card_id)))
     note_cards.sort(key=lambda item: (item[0], item[2]))
@@ -785,6 +807,7 @@ def inspect_linked_media_review_rows(
             profile,
             source_card_id,
             directly_linked_card_ids=tuple(candidate_info),
+            tree_snapshot=tree_snapshot,
         )
         if include_tree_descendants
         else []
@@ -805,6 +828,8 @@ def inspect_linked_media_review_rows(
         try:
             card = col.get_card(int(card_id))
         except Exception:
+            if attachment_preview:
+                raise
             continue
         if card is None:
             continue
@@ -817,7 +842,8 @@ def inspect_linked_media_review_rows(
             try:
                 notes[note_id] = col.get_note(note_id)
             except Exception:
-                pass
+                if attachment_preview:
+                    raise
         if info.get("media_position") is None:
             note = notes.get(note_id)
             if note is not None:
@@ -846,8 +872,8 @@ def inspect_linked_media_review_rows(
             position_by_card_id[card_id] = position_by_card_id.get(parent_card_id)
             info["media_position"] = position_by_card_id.get(card_id)
 
-    due_ids = _due_card_ids(col, candidate_info)
-    target_deck_id = _target_filtered_deck_id(col, target_deck_name)
+    due_ids = set() if attachment_preview else _due_card_ids(col, candidate_info)
+    target_deck_id = None if attachment_preview else _target_filtered_deck_id(col, target_deck_name)
     try:
         classifier = topic_classifier or resolve_topic_card_classifier()
     except Exception:
@@ -857,6 +883,8 @@ def inspect_linked_media_review_rows(
     for card_id, info in candidate_info.items():
         card = cards.get(card_id)
         if card is None:
+            if attachment_preview:
+                continue
             rows.append(
                 {
                     "card_id": int(card_id),
@@ -882,18 +910,6 @@ def inspect_linked_media_review_rows(
         except Exception:
             note_id = 0
         try:
-            queue = int(getattr(card, "queue", 0) or 0)
-        except Exception:
-            queue = 0
-        try:
-            due = int(getattr(card, "due", 0) or 0)
-        except Exception:
-            due = 0
-        try:
-            interval = max(0, int(getattr(card, "ivl", 0) or 0))
-        except Exception:
-            interval = 0
-        try:
             if classifier is None:
                 raise RuntimeError("topic classifier unavailable")
             topic = bool(
@@ -905,6 +921,29 @@ def inspect_linked_media_review_rows(
             )
         except Exception:
             topic = str(info.get("tree_kind") or "") == "topic"
+        row = {
+            "card_id": int(card_id),
+            "note_id": note_id,
+            "media_position": _normalized_position(info.get("media_position")),
+            "source_depth": int(info.get("source_depth", 0) or 0),
+            "is_topic": topic,
+            "card_label": _card_display_label(notes.get(note_id), int(card_id)),
+        }
+        if attachment_preview:
+            rows.append(row)
+            continue
+        try:
+            queue = int(getattr(card, "queue", 0) or 0)
+        except Exception:
+            queue = 0
+        try:
+            due = int(getattr(card, "due", 0) or 0)
+        except Exception:
+            due = 0
+        try:
+            interval = max(0, int(getattr(card, "ivl", 0) or 0))
+        except Exception:
+            interval = 0
         availability = _card_availability(
             card,
             target_deck_id=target_deck_id,
@@ -918,10 +957,8 @@ def inspect_linked_media_review_rows(
             if availability == MEDIA_REVIEW_AVAILABILITY_FILTERED
             else 0
         )
-        rows.append(
+        row.update(
             {
-                "card_id": int(card_id),
-                "note_id": note_id,
                 "queue": queue,
                 "due": due,
                 "interval": interval,
@@ -929,17 +966,34 @@ def inspect_linked_media_review_rows(
                 # Anki card ids are time-based and provide a stable creation
                 # ordering even for legacy notes without imported-at metadata.
                 "created_at": int(card_id),
-                "media_position": _normalized_position(info.get("media_position")),
-                "source_depth": int(info.get("source_depth", 0) or 0),
-                "is_topic": topic,
                 "is_due": int(card_id) in due_ids,
-                "card_label": _card_display_label(notes.get(note_id), int(card_id)),
                 "filtered_deck_id": filtered_deck_id,
                 "filtered_deck_name": _deck_display_name(col, filtered_deck_id),
                 "availability": availability,
             }
         )
+        rows.append(row)
     return rows
+
+
+def inspect_document_attachments(
+    addon_dir: str, profile: str, documents: Iterable[tuple[int, str]], *, col, topic_classifier, cancelled,
+) -> dict[int, list[dict]]:
+    """Resolve live attachments with labels and positions for one deletion preview."""
+    if cancelled.is_set():
+        raise CancelledError()
+    tree = load_media_review_tree_snapshot(addon_dir, profile, strict=True)
+    if supports_projection(col):
+        col = ReadCollection(col, cancel=cancelled)
+    result = {}
+    for card_id, kind in documents:
+        if cancelled.is_set():
+            raise CancelledError()
+        result[card_id] = inspect_linked_media_review_rows(
+            addon_dir, profile, card_id, col=col, media_kind=kind,
+            topic_classifier=topic_classifier, tree_snapshot=tree, attachment_preview=True,
+        )
+    return result
 
 
 def resolve_linked_media_review_rows(

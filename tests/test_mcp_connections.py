@@ -177,6 +177,50 @@ def test_timed_out_request_cannot_execute_when_qt_eventually_drains(tmp_path):
     queued[0]()  # No QueryOp should be launched after its request timed out.
 
 
+@pytest.mark.parametrize(("tool", "args"), [
+    pytest.param("get_context", {}, id="read"),
+    pytest.param("update_tags", {"context_id": "generation", "note_ids": ["1"], "add": ["topic"],
+                                "expected_revisions": {"1": "0" * 64}}, id="collection-write"),
+])
+def test_completed_operation_replies_when_deferred_ui_effect_raises(tmp_path, monkeypatch, tool, args):
+    def run_on_main(callback):
+        with pytest.raises(RuntimeError, match="Native refresh failed"):
+            callback()
+
+    def failed_refresh():
+        raise RuntimeError("Native refresh failed")
+
+    col = object()
+    mw = SimpleNamespace(col=col, taskman=SimpleNamespace(run_on_main=run_on_main))
+    controller = McpController(mw, str(tmp_path), lambda: {}, lambda cfg: None)
+    controller.collection, controller.profile = col, "A"
+    controller.server = SimpleNamespace(closed=threading.Event(), context_id="generation", allow_writes=True)
+    controller.runtime.effects.append(failed_refresh)
+
+    class Operation:
+        def __init__(self, *, parent, op, success=None):
+            self.work, self.on_success = op, success
+
+        def success(self, callback):
+            self.on_success = callback
+            return self
+
+        def failure(self, _callback):
+            return self
+
+        def run_in_background(self):
+            self.on_success(self.work(col))
+
+    def complete_work(service, _col, name, _args):
+        service.changes = object()
+        return {"tool": name}
+
+    monkeypatch.setitem(sys.modules, "aqt.operations", SimpleNamespace(CollectionOp=Operation, QueryOp=Operation))
+    monkeypatch.setattr("mcp_connections.McpService.call", complete_work)
+
+    assert controller.dispatch(tool, args, threading.Event(), timeout=0) == {"tool": tool}
+
+
 def test_profile_close_revokes_the_server_before_any_late_callback(tmp_path):
     mw = SimpleNamespace(col=object())
     stopped = []

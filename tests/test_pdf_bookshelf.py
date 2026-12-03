@@ -392,7 +392,7 @@ def test_bookshelf_sort_controls_apply_background_results_and_ignore_stale_callb
         old.options['success']({1: 100})
         assert ids() == [1, 3]  # Superseded callback must not apply.
         pending[-1].failed(RuntimeError('synthetic failure'))
-        assert dialog._sort_combo.currentData() == 'title'
+        assert dialog._sort_combo.currentData() == 'annotations'  # Failed scans preserve the user's sort choice.
         choose('reviews')
         profile[0] = 'Other'
         pending[-1].options['success']({3: 100})
@@ -424,6 +424,26 @@ def test_large_exact_origin_duplicate_group_is_compact_and_peers_stay_direct():
     assert len(matches[1]) == 799
     assert matches[1][0].card_id == 2
     assert matches.stored_reference_count < 5_000
+
+
+def test_deleting_duplicates_removes_only_matches_to_deleted_cards():
+    entries = [
+        pdf_bookshelf._BookshelfEntry(title, card_id, "PDF", source_filename=filename)
+        for card_id, title, filename in (
+            (1, "Lemmas and geometry", "lemmas.pdf"),
+            (2, "Lemmas and geometry", "lemmas.pdf"),
+            (3, "Lemmas and proofs", "other-lemmas.pdf"),
+            (4, "Lemmas and proofs", "other-lemmas.pdf"),
+        )
+    ]
+    original = pdf_bookshelf._bookshelf_duplicate_matches(entries)
+    assert {entry.card_id for entry in original[1]} == {2}
+
+    surviving = original.without_cards({2, 99})
+
+    assert set(surviving) == {3, 4}
+    assert surviving[3] == (entries[3],)
+    assert set(original) == {1, 2, 3, 4}
 
 
 def test_bookshelf_reference_choice_accepts_dialog_with_a_distinct_open_mode(monkeypatch):
@@ -1134,7 +1154,7 @@ def test_bookshelf_delete_targets_distinct_live_note_ids_only():
     assert pdf_bookshelf._without_bookshelf_notes(entries, (11,)) == entries[2:]
 
 
-def test_bookshelf_delete_attachment_check_uses_lightweight_media_resolver(monkeypatch):
+def test_bookshelf_duplicate_attachment_checks_use_lightweight_media_resolver(monkeypatch):
     calls = []
     snapshot = object()
     monkeypatch.setattr(pdf_bookshelf, "load_media_review_tree_snapshot", lambda *_args: snapshot)
@@ -1156,12 +1176,12 @@ def test_bookshelf_delete_attachment_check_uses_lightweight_media_resolver(monke
     ]
     collection = object()
 
-    assert pdf_bookshelf._bookshelf_attached_card_ids(
+    assert pdf_bookshelf._bookshelf_attachment_card_ids_by_document(
         "/addon",
         "Captured",
         entries,
         col=collection,
-    ) == (10, 20, 40)
+    ) == {1: (10, 20), 2: (10, 40)}
     assert [call[2] for call in calls] == [1, 2]
     assert [call[3]["media_kind"] for call in calls] == ["pdf", "epub"]
     assert all(call[3]["col"] is collection for call in calls)
@@ -1209,22 +1229,18 @@ def test_bookshelf_attachment_counts_are_per_document_and_drive_duplicate_badge(
     ) is False
 
 
-def test_bookshelf_delete_confirmation_warns_about_attached_cards():
-    without_attachments = pdf_bookshelf._bookshelf_delete_confirmation(
+def test_bookshelf_delete_confirmation_explains_undo_and_which_duplicate_is_kept():
+    single = pdf_bookshelf._bookshelf_delete_confirmation(
         document_count=1,
-        attached_card_count=0,
         keep_one=False,
     )
-    with_attachments = pdf_bookshelf._bookshelf_delete_confirmation(
+    other_duplicates = pdf_bookshelf._bookshelf_delete_confirmation(
         document_count=1,
-        attached_card_count=3,
-        keep_one=False,
+        keep_one=True,
     )
 
-    assert "attached" not in without_attachments.casefold()
-    assert "3 attached cards" in with_attachments
-    assert "will remain in Anki" in with_attachments
-    assert "may no longer work" in with_attachments
+    assert "Anki Undo" in single and "Anki Undo" in other_duplicates
+    assert "the selected document will remain" in other_duplicates
 
 
 def test_bookshelf_tag_query_normalizes_separators_case_and_duplicates():
@@ -1374,11 +1390,11 @@ def test_bookshelf_dialog_exposes_duplicate_filter_and_safe_delete_context_menu(
     assert "self._list.customContextMenuRequested" in source
     assert "def _show_context_menu" in source
     assert "remove_notes(" in source
-    assert "askUser(" in source
+    assert "review.open()" in source
     assert "_load_pdf_metadata_titles(" in source
     assert "uses_collection=False" in source
     assert '"reader_bookshelf_pdf_metadata_title"' in source
-    assert "_bookshelf_attached_card_ids(" in source
+    assert "inspect_document_attachments(" in source
     assert "QueryOp(" in source
     assert 't("reader_bookshelf_attachment_check_failed")' in source
     assert "class _BookshelfItemDelegate" in source

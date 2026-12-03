@@ -197,7 +197,10 @@ def test_bookshelf_groups_a_selection_without_replacing_notes_or_other_lists(tmp
             dialog._show_context_menu(dialog._list.visualItemRect(items[1]).center())
             assert selected() == {1, 3}
             actions = {action.text(): action for action in menus[0].actions()}
-            assert set(actions) == {shelf.t('reader_library_add_selected_to_list'), shelf.t('imports_priority_title') + '…'}
+            delete_label = shelf.t('reader_delete_selected')
+            assert set(actions) == {shelf.t('reader_library_add_selected_to_list'),
+                                    shelf.t('imports_priority_title') + '…', delete_label}
+            assert not actions[delete_label].isEnabled()  # Fixture entries have no Anki notes.
             actions[shelf.t('reader_library_add_selected_to_list')].trigger()
         assert len(pending) == 1
         assert library.load_document_library(root, 'Captured') == before

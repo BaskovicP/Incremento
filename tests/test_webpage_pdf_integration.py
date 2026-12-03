@@ -8,9 +8,12 @@ from textwrap import dedent
 import pytest
 
 
-@pytest.mark.parametrize("style", ["print", "website"])
-@pytest.mark.parametrize("opened_page", [False, True])
-def test_real_renderer_keeps_styles_images_and_large_html_without_browser_network(tmp_path, style, opened_page):
+@pytest.mark.parametrize("style, opened_page, wayback", [
+    ("print", False, False), ("print", True, False),
+    ("website", False, False), ("website", True, False),
+    ("website", True, True),
+], ids=["print", "print-opened", "website", "website-opened", "wayback-opened"])
+def test_real_renderer_keeps_styles_images_and_large_html_without_browser_network(tmp_path, style, opened_page, wayback):
     script = dedent(r'''
         import importlib
         import faulthandler
@@ -45,8 +48,12 @@ def test_real_renderer_keeps_styles_images_and_large_html_without_browser_networ
         QTimer.singleShot(5000, ready.quit)
         ready.exec()
         assert ready_result == [True], 'The main browser did not initialize.'
-        root, output_dir, style, opened_page_arg = sys.argv[1:]
+        root, output_dir, style, opened_page_arg, wayback_arg = sys.argv[1:]
         opened_page = opened_page_arg == '1'
+        wayback_prefix = 'https://web.archive.org/web/20041122060700/' if wayback_arg == '1' else ''
+        origin = wayback_prefix + 'https://example.test'
+        asset_path = 'diagrams/photo.png' if wayback_prefix else '/photo.png'
+        expected_photo = origin + ('/articles/diagrams/photo.png' if wayback_prefix else '/photo.png')
         package = ModuleType('snapshot_fixture_addon')
         package.__path__ = [root]
         sys.modules[package.__name__] = package
@@ -82,8 +89,8 @@ def test_real_renderer_keeps_styles_images_and_large_html_without_browser_networ
             assert threading.current_thread() is not threading.main_thread()
             calls.append(request.full_url)
             mime, data = {
-                'https://example.test/site.css': ('text/css', b'h1 {color: #123456} .hidden {display: none} img {width: 120px; height: 80px} @media print { .screen-only {display: none} }'),
-                'https://example.test/photo.png': ('image/png', png),
+                origin + '/site.css': ('text/css', b'h1 {color: #123456} .hidden {display: none} img {width: 120px; height: 80px} @media print { .screen-only {display: none} }'),
+                expected_photo: ('image/png', png),
             }[request.full_url]
             response = io.BytesIO(data)
             response.headers = {'Content-Type': mime}
@@ -101,12 +108,12 @@ def test_real_renderer_keeps_styles_images_and_large_html_without_browser_networ
         html = ('<html><head><link rel="stylesheet" href="/site.css"></head><body>'
                 '<h1>Styled article heading</h1><p>Preserved article text</p>'
                 '<p class="screen-only">SCREEN MEDIA TEXT</p>'
-                '<p class="hidden">HIDDEN NAVIGATION</p><img src="/photo.png">'
+                f'<p class="hidden">HIDDEN NAVIGATION</p><img src="{asset_path}">'
                 '<script>document.body.textContent="SCRIPT EXECUTED"</script></body></html>')
         errors = []
         def render():
             try:
-                frontend.render_webpage_to_pdf(output, url='https://example.test/article', html=html, wait_ms=0, timeout_ms=15000,
+                frontend.render_webpage_to_pdf(output, url=origin + '/articles/lemmas.html', html=html, wait_ms=0, timeout_ms=15000,
                                               style=style, dynamic=opened_page, prefer_snapshot=opened_page)
             except Exception as exc:
                 errors.append(exc)
@@ -120,7 +127,7 @@ def test_real_renderer_keeps_styles_images_and_large_html_without_browser_networ
         assert not opened_page or not official_calls, 'Opened-page capture requested a replacement PDF.'
         assert len(temporary_documents) == 1
         assert all(not os.path.exists(path) for path in temporary_documents)
-        assert sorted(calls) == ['https://example.test/photo.png', 'https://example.test/site.css']
+        assert sorted(calls) == sorted([expected_photo, origin + '/site.css'])
         # The page may load only its own generated document as a main frame.
         from PyQt6.QtCore import QUrl
         from PyQt6.QtWebEngineCore import QWebEngineProfile
@@ -142,7 +149,7 @@ def test_real_renderer_keeps_styles_images_and_large_html_without_browser_networ
     # Keep real rendering checks offscreen so they cannot take desktop focus.
     env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QTWEBENGINE_CHROMIUM_FLAGS="--disable-gpu")
     result = subprocess.run(
-        [sys.executable, "-c", script, str(Path(__file__).resolve().parents[1]), str(tmp_path), style, "1" if opened_page else "0"],
+        [sys.executable, "-c", script, str(Path(__file__).resolve().parents[1]), str(tmp_path), style, str(int(opened_page)), str(int(wayback))],
         env=env, capture_output=True, text=True, timeout=45,
     )
 

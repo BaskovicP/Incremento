@@ -31,10 +31,24 @@ _CSS_RESOURCE = re.compile(
     re.IGNORECASE,
 )
 _CSS_ESCAPE = re.compile(r"\\([0-9a-fA-F]{1,6}\s?|\r\n|[\n\r\f]|.)", re.DOTALL)
+_WAYBACK_REPLAY = re.compile(r"(https?://web\.archive\.org/web/[0-9]{1,14})(?:[a-z]+_)?/(https?://.+)", re.IGNORECASE)
 _CSP = (
     "default-src 'none'; img-src data:; style-src 'unsafe-inline' data:; "
     "font-src data:; base-uri 'none'; form-action 'none'; frame-src 'none'"
 )
+
+
+def resolve_webpage_reference(reference: str, base_url: str) -> str:
+    """Resolve relative URLs against a normal page or a Wayback replay."""
+    reference = reference.strip()
+    replay = _WAYBACK_REPLAY.fullmatch(base_url)
+    if (replay and reference and not reference.startswith(("//", "#", "/web/", "/_static/"))
+            and not urlsplit(reference).scheme):
+        # Resolve the relative path inside the archived site. Joining against
+        # the outer URL can drop the replay prefix or collapse the inner ://.
+        prefix, original = replay.groups()
+        return f"{prefix}/{urljoin(original, reference)}"
+    return urljoin(base_url, reference)
 
 
 def _css_target(token: str) -> str:
@@ -103,7 +117,7 @@ class _Resources:
     @staticmethod
     def absolute(reference: str, base_url: str) -> str:
         try:
-            candidate = urljoin(base_url, str(reference or "").strip())
+            candidate = resolve_webpage_reference(str(reference or ""), base_url)
             return candidate if urlsplit(candidate).scheme.casefold() in {"http", "https"} else ""
         except ValueError:
             return ""

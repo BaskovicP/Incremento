@@ -111,6 +111,8 @@ When **Webpage to PDF → Import** in Anki encounters HTTP 403/429 or a recogniz
 
 Alternatively, start directly in your normal browser, finish verification, then press **Alt+Shift+P** (**Option+Shift+P** on macOS), or choose **Capture opened page as PDF** in the popup. The opened-page action always uses the current tab's rendered HTML, even if **Load content added by JavaScript** is selected for ordinary exports. It does not change that saved preference or require Incremento's separate browser component. Anki must be open. The captured document does not require Anki to resolve or download its source address again, so a rejected DNS answer for that address does not discard the article. Scripts and embedded frames are removed, and each optional image, stylesheet, or font download still passes the public-network checks. Blocked or unavailable resources are omitted while the article text is retained; resources requiring sign-in may also be missing.
 
+When capturing a Wayback Machine page, Incremento resolves relative image and stylesheet URLs at the requested archive capture date.
+
 ## Capture text into any Anki note type
 
 Text capture creates a normal Anki note using field mappings that you choose.

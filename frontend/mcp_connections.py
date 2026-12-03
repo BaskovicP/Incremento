@@ -162,6 +162,12 @@ class McpController:
                 result["value"] = value
             done.set()
 
+        def finish_after_effects(value):
+            try:
+                self.runtime.flush()
+            finally:
+                finish(value)
+
         def launch():
             if not current():
                 finish(error=ToolError("Connection closed or profile changed."))
@@ -228,8 +234,7 @@ class McpController:
             if collection_write:
 
                 def completed(_):
-                    self.runtime.flush()
-                    finish(payload["value"])
+                    finish_after_effects(payload["value"])
 
                 if session_start:
                     try:
@@ -242,12 +247,7 @@ class McpController:
                     return
                 op = CollectionOp(parent=self.mw, op=work).success(completed)
             else:
-
-                def queried(value):
-                    self.runtime.flush()
-                    finish(value)
-
-                op = QueryOp(parent=self.mw, op=work, success=queried)
+                op = QueryOp(parent=self.mw, op=work, success=finish_after_effects)
             op.failure(lambda error: finish(error=error)).run_in_background()
 
         self.mw.taskman.run_on_main(launch)

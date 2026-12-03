@@ -1,5 +1,6 @@
 import re
 import types
+from threading import Event
 
 import media_review
 import pytest
@@ -217,6 +218,20 @@ def test_live_attachment_ids_skip_review_classification_and_missing_cards(monkey
         media_kind="pdf",
     ) == (1000, 1100, 2000)
     assert not any(query.startswith("cid:") for query in col.card_queries)
+
+
+def test_deletion_attachment_preview_propagates_source_read_failures(monkeypatch):
+    def unreadable(*_args):
+        raise OSError("Attachment store is unavailable")
+
+    monkeypatch.setattr(media_review, "get_knowledge_tree_nodes", lambda *_args: [])
+    monkeypatch.setattr(media_review, "get_pdf_document_source_rows", unreadable)
+
+    with pytest.raises(OSError, match="Attachment store is unavailable"):
+        media_review.inspect_document_attachments(
+            "/unused", "Profile", [(500, "pdf")], col=_FakeCollection(),
+            topic_classifier=object(), cancelled=Event(),
+        )
 
 
 @pytest.mark.parametrize("addon,profile", [("/other", "A"), ("/unused", "B")])

@@ -710,6 +710,9 @@ class _FakeValueWidget:
     def setValue(self, value):
         self._value = value
 
+    def blockSignals(self, _blocked):
+        return None
+
     def setEnabled(self, enabled):
         self.enabled = bool(enabled)
 
@@ -1222,15 +1225,20 @@ class TestSchedulerConfigDialogProfiles:
         assert dialog._profile_combo.currentText() == "Focus"
         assert write_calls == [stored_config, stored_config]
 
-    def test_current_settings_selection_keeps_save_disabled(self):
+    def test_switching_to_current_settings_keeps_values_and_disables_save(self):
         dialog = _build_dialog_for_profile_tests(
             {"Focus": {"session_card_count": 20}},
-            selected_name=None,
+            selected_name="Focus",
         )
+        dialog._count_spin = _FakeValueWidget(42)
 
         dialog._refresh_profile_combo()
+        dialog._profile_combo.setCurrentIndex(0)
+        dialog._on_profile_combo_changed(0)
 
         assert dialog._profile_combo.currentText() == SchedulerConfigDialog._CURRENT_SETTINGS_LABEL
+        assert dialog.selected_dialog_profile_name() is None
+        assert dialog._count_spin.value() == 42
         assert dialog._profile_save_btn.enabled is False
 
 
@@ -1632,7 +1640,8 @@ class TestSchedulerConfigDialogState:
         assert dialog._live_preview_cache["picker_snapshot"].ordered_priority_picked == {"tag:writing": 1}
         assert cached["picker_snapshot"].selected_ids == [1]
 
-    def test_load_profile_dict_restores_auto_refill_checkbox_state(self):
+    @pytest.mark.parametrize("load_via", ["load_button", "advanced", "basic"])
+    def test_loading_preset_restores_values_in_both_views(self, monkeypatch, load_via):
         dialog = SchedulerConfigDialog.__new__(SchedulerConfigDialog)
         dialog._count_spin = _FakeValueWidget()
         dialog._topics_slider = _FakeValueWidget()
@@ -1683,15 +1692,58 @@ class TestSchedulerConfigDialogState:
         dialog._schedule_live_preview_refresh = lambda: None
         dialog._remove_row = lambda row, allow_other=False: None
 
-        dialog._load_profile_dict({
+        preset = {
+            "session_card_count": 75,
+            "topics_slider": 40,
+            "pdf_slider": 80,
+            "document_mix_version": _MOD.DOCUMENT_MIX_VERSION,
             "auto_refill_session": True,
             "allow_content_tag_fallback": True,
             "use_live_preview": True,
-        })
+        }
+        stored_config = {"scheduler_presets": {"Focus": preset, "Spare": {"session_card_count": 99}}}
+        writes = []
+        monkeypatch.setattr(_MOD, "mw", SimpleNamespace(addonManager=SimpleNamespace(
+            getConfig=lambda _name: stored_config,
+            writeConfig=lambda _name, config: writes.append(config),
+        )))
+        dialog._profiles = stored_config["scheduler_presets"]
+        dialog._selected_profile_name = None
+        dialog._profile_combo = _FakeComboBox()
+        dialog._basic_profile_combo = _FakeComboBox()
+        for name in ("load", "save", "rename", "delete"):
+            setattr(dialog, f"_profile_{name}_btn", _FakeButton())
+        for name in ("count_spin", "topics_slider", "docs_slider"):
+            setattr(dialog, f"_basic_{name}", _FakeValueWidget())
+        for name in ("topics_left", "topics_right", "docs_left", "docs_right", "summary"):
+            setattr(dialog, f"_basic_{name}_label", _FakeLineEdit())
+        dialog._refresh_profile_combo()
 
+        if load_via == "basic":
+            index = dialog._basic_profile_combo.findText("Focus")
+            dialog._basic_profile_combo.setCurrentIndex(index)
+            dialog._on_basic_profile_changed(index)
+        else:
+            index = dialog._profile_combo.findText("Focus")
+            dialog._profile_combo.setCurrentIndex(index)
+            if load_via == "load_button":
+                dialog._selected_profile_name = "Focus"
+                dialog._load_profile()
+            else:
+                dialog._on_profile_combo_changed(index)
+
+        assert dialog._count_spin.value() == dialog._basic_count_spin.value() == 75
+        assert dialog._topics_slider.value() == dialog._basic_topics_slider.value() == 40
+        assert dialog._pdf_slider.value() == dialog._basic_docs_slider.value() == 80
+        assert "75 cards" in dialog._basic_summary_label.text()
+        assert "Preset: Focus" in dialog._basic_summary_label.text()
         assert dialog._auto_refill_session_cb.isChecked() is True
         assert dialog._allow_content_tag_fallback_cb.isChecked() is True
         assert dialog._live_preview_dialog.synced is True
+        assert stored_config["dialog"]["session_card_count"] == 75
+        assert stored_config["dialog"]["selected_profile"] == "Focus"
+        assert stored_config["scheduler_presets"] == {"Focus": preset, "Spare": {"session_card_count": 99}}
+        assert len(writes) == 1
 
     def test_named_profile_save_load_preserves_auto_refill_session(self, monkeypatch):
         stored_config = {"dialog": {}, "profiles": {"Focus": {"session_card_count": 20}}}

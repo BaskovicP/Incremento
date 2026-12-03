@@ -156,7 +156,7 @@ def _normalized_options(options: dict | None) -> dict:
     }
 
 
-def _media_position_label(media_kind: str, value) -> str:
+def media_position_label(media_kind: str, value) -> str:
     try:
         position = max(0.0, float(value))
     except Exception:
@@ -211,7 +211,7 @@ def media_review_result_cells(row: Mapping, *, media_kind: str) -> tuple[str, st
         t("reader_card_number", number=card_id) if card_id > 0 else t("reader_media_unknown_card")
     )
     card_type = t("reader_topic") if bool(row.get("is_topic")) else t("reader_item")
-    position = _media_position_label(media_kind, row.get("media_position")) or "—"
+    position = media_position_label(media_kind, row.get("media_position")) or "—"
     reason = str(row.get("exclusion_reason") or "").strip().lower()
     if reason:
         message_id = _EXCLUSION_REASON_LABELS.get(reason)
@@ -334,7 +334,7 @@ class MediaAttachedReviewDialog(QDialog):
         for value, option_label in MEDIA_REVIEW_RANGE_OPTIONS:
             self._range_combo.addItem(_option_label("media_range", value, option_label), value)
         _set_combo_value(self._range_combo, options["media_range"])
-        current_label = _media_position_label(self._media_kind, current_position)
+        current_label = media_position_label(self._media_kind, current_position)
         if current_label:
             self._range_combo.setToolTip(
                 t("reader_media_current_position_hint", media=label, position=current_label)

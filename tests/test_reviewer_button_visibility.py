@@ -11,12 +11,76 @@ import pytest
 
 from backend import i18n
 from backend.config_service import configured_reviewer_button_visibility
+from backend.topic_postpone import configured_topic_postpone_enabled, topic_postpone_due_label
 
+from frontend import reviewer_button_visibility
 from frontend.reviewer_button_visibility import (
     add_reviewer_button_visibility_menu,
     build_reviewer_button_visibility_js,
     effective_reviewer_button_visibility,
 )
+
+
+@pytest.fixture
+def postpone_reviewer():
+    source = Path(__file__).resolve().parents[1] / "__init__.py"
+    names = {
+        "_add_reviewer_button_visibility_menu", "_sync_reviewer_button_visibility",
+        "_reviewer_topic_postpone_enabled", "_incremento_link_handler",
+    }
+    nodes = [
+        node for node in ast.parse(source.read_text()).body
+        if isinstance(node, ast.FunctionDef) and node.name in names
+    ]
+    scripts, postponed = [], []
+    reviewer = SimpleNamespace(
+        card=SimpleNamespace(id=42, topic=True), state="answer",
+        bottom=SimpleNamespace(web=SimpleNamespace(eval=scripts.append)),
+    )
+    mw = SimpleNamespace(state="review", reviewer=reviewer, addonManager=object())
+    config = {"topic_postpone_mode": "timed", "topic_postpone_minutes": 45}
+
+    def save(_manager, _name, value):
+        config.clear()
+        config.update(value)
+
+    namespace = {
+        **vars(reviewer_button_visibility),
+        "__name__": "incremento",
+        "mw": mw,
+        "_active_profile": lambda: "TestProfile",
+        "_load_addon_config": lambda *_: copy.deepcopy(config),
+        "_save_addon_config": save,
+        "_configured_topic_postpone_enabled": lambda cfg=None: configured_topic_postpone_enabled(
+            config if cfg is None else cfg
+        ),
+        "_topic_postpone_due_label": lambda cfg=None: topic_postpone_due_label(
+            config if cfg is None else cfg
+        ),
+        "_reviewer_topic_card": lambda card: card is not None and card.topic,
+        "_t": i18n.t,
+        "_perform_topic_postpone": lambda _reviewer, card: postponed.append(card.id),
+        "_topic_review_actions": SimpleNamespace(handle_command=lambda *_: False),
+        "_ORIGINAL_REVIEWER_LINK_HANDLER": lambda *_: None,
+        "configured_reviewer_button_visibility": configured_reviewer_button_visibility,
+        "configured_reviewer_button_group_visible": lambda cfg: cfg.get("reviewer_button_group_visible", True),
+    }
+    exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), "exec"), namespace)
+
+    def show_postpone_action():
+        menu = _Menu()
+        namespace["_add_reviewer_button_visibility_menu"](reviewer, menu)
+        return next(
+            action for action in menu.submenus[0].actions
+            if isinstance(action, _Action) and action.title == i18n.t("reviewer_visibility_show_postpone")
+        )
+
+    return SimpleNamespace(
+        reviewer=reviewer, config=config, scripts=scripts, postponed=postponed,
+        show_postpone_action=show_postpone_action,
+        sync=lambda: namespace["_sync_reviewer_button_visibility"](reviewer),
+        click=lambda command: namespace["_incremento_link_handler"](reviewer, command),
+    )
 
 
 class _Action:
@@ -104,6 +168,91 @@ def test_more_menu_offers_independent_checked_buttons_and_saves_one_choice():
     ]
     submenu.actions[1].callback(True)
     assert changes == [("postpone", True)]
+
+
+def test_show_postpone_in_more_can_enable_postponement_when_disabled(postpone_reviewer):
+    action = postpone_reviewer.show_postpone_action()
+    assert action.checked is False
+
+    action.callback(True)
+
+    assert postpone_reviewer.show_postpone_action().checked is True
+    assert configured_topic_postpone_enabled(postpone_reviewer.config) is True
+    assert topic_postpone_due_label(postpone_reviewer.config) == "45m"
+
+    postpone_reviewer.show_postpone_action().callback(False)
+    assert postpone_reviewer.show_postpone_action().checked is False
+    assert configured_topic_postpone_enabled(postpone_reviewer.config) is True
+
+
+@pytest.mark.parametrize(("side", "locale", "label"), [
+    ("question", "hr", "Odgodi"), ("answer", "zh-Hans", "推迟"),
+])
+def test_topic_postpone_renders_and_runs_without_grading_either_side(
+    postpone_reviewer, monkeypatch, side, locale, label,
+):
+    monkeypatch.setattr(i18n, "_translator", i18n.Translator(locale))
+    postpone_reviewer.reviewer.state = side
+    postpone_reviewer.show_postpone_action().callback(True)
+    postpone_reviewer.sync()
+    on_topic = postpone_reviewer.scripts[:]
+    postpone_reviewer.scripts.clear()
+    postpone_reviewer.reviewer.card.topic = False
+    postpone_reviewer.sync()
+
+    harness = r"""
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const [side, label, onTopic, onItem] = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+const cells = [];
+const answer = {id: side === 'question' ? 'ansbut' : 'defease'};
+const row = {
+  querySelector: selector => cells.find(cell => '#' + cell.id === selector) || null,
+  appendChild: cell => cells.push(cell),
+  insertBefore(cell, reference) {
+    if (reference) cells.splice(cells.indexOf(reference), 0, cell);
+    else this.appendChild(cell);
+  },
+};
+answer.closest = tag => tag === 'tr' ? row : null;
+const document = {
+  getElementById: id => cells.find(cell => cell.id === id),
+  querySelector: selector => selector.includes(side === 'question' ? '#ansbut' : 'button[data-ease]') ? answer : null,
+  createElement: tag => ({
+    tag, children: [], setAttribute(name, value) { this[name] = value; },
+    appendChild(child) { this.children.push(child); },
+    remove() { cells.splice(cells.indexOf(this), 1); },
+  }),
+};
+let command;
+const context = vm.createContext({document, pycmd: value => { command = value; }});
+onTopic.forEach(script => vm.runInContext(script, context));
+assert.deepEqual(cells.map(cell => cell.id), ['incremento-topic-postpone-cell']);
+const [button] = cells[0].children;
+assert.equal(button.tag, 'button');
+assert.equal(button['data-ease'], undefined);
+assert.equal(button.textContent, label);
+assert.equal(button.children[0].textContent, '45m');
+button.onclick();
+onItem.forEach(script => vm.runInContext(script, context));
+assert.equal(cells.length, 0);
+process.stdout.write(command);
+"""
+    result = subprocess.run(
+        ["node", "-e", harness],
+        input=json.dumps([side, label, on_topic, postpone_reviewer.scripts]),
+        text=True, capture_output=True, timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+
+    postpone_reviewer.click(result.stdout)
+    assert postpone_reviewer.postponed == []
+    postpone_reviewer.reviewer.card.topic = True
+    postpone_reviewer.click(result.stdout)
+    assert postpone_reviewer.postponed == [42]
+    postpone_reviewer.reviewer.card.id = 43
+    postpone_reviewer.click(result.stdout)
+    assert postpone_reviewer.postponed == [42]
 
 
 def test_hidden_button_slots_reappear_immediately_without_rebuilding_card():
@@ -215,9 +364,8 @@ def test_reviewer_shortcut_toggles_only_group_for_current_profile():
     assert len(writes) == 2
 
 
-def test_more_menu_hook_syncs_visibility_and_postpone_slot_has_stable_id():
+def test_more_menu_hook_syncs_visibility():
     source = (Path(__file__).resolve().parents[1] / "__init__.py").read_text()
-    assert 'id="incremento-topic-postpone-cell"' in source
     assert "gui_hooks.reviewer_will_show_context_menu.append(_add_reviewer_button_visibility_menu)" in source
     assert "build_reviewer_button_visibility_js(" in source
     assert "effective_reviewer_button_visibility(" in source
@@ -257,6 +405,7 @@ def test_more_menu_saves_only_selected_button_and_ignores_stale_profile():
         "_save_addon_config": save,
         "configured_reviewer_button_visibility": configured_reviewer_button_visibility,
         "configured_reviewer_button_group_visible": lambda cfg: cfg.get("reviewer_button_group_visible", True),
+        "_configured_topic_postpone_enabled": configured_topic_postpone_enabled,
         "add_reviewer_button_visibility_menu": add_reviewer_button_visibility_menu,
         "_sync_reviewer_button_visibility": updates.append,
         "__name__": "incremento",

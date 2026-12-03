@@ -1,4 +1,5 @@
-import {pdfCanvasPlan} from './pdfRenderBudget.mjs';
+import {PDF_IMAGE_CANVAS_BYTES, PDF_SNAPSHOT_MAX_PIXELS, pdfCanvasPlan} from './pdfRenderBudget.mjs';
+import {cropPdfSnapshot} from './pdfSnapshot.mjs';
 /**
  * usePdfRender — custom hook encapsulating the PDF.js rendering pipeline.
  *
@@ -73,6 +74,7 @@ export function usePdfRender() {
 
   const pendingRenderRef   = useRef(null);
   const renderTaskRef      = useRef(null);
+  const snapshotTaskRef    = useRef(null);
   const workerPollRef      = useRef(null);
 
   // Refs track the requested destination; React state describes the last
@@ -82,6 +84,7 @@ export function usePdfRender() {
     pendingRenderRef.current = null;
     pageWindowRef.current?.pause();
     try { renderTaskRef.current?.cancel(); } catch (_) {}
+    snapshotTaskRef.current?.cancel();
     if (textLayerRef.current?._cancelTextLayer) {
       textLayerRef.current._cancelTextLayer();
       textLayerRef.current._cancelTextLayer = null;
@@ -183,6 +186,7 @@ export function usePdfRender() {
     if (!doc) return;
     pageWindowRef.current?.pause();
     const sequence = ++renderSequenceRef.current;
+    snapshotTaskRef.current?.cancel();
     pendingRenderRef.current = {doc, num, zoom: zoomRef.current, sequence,
       cardId: cardIdRef.current};
     setLinkAnnotations([]);
@@ -267,6 +271,49 @@ export function usePdfRender() {
     void drain();
   }, [readerWidth, renderLinkAnnotations, renderTextLayer]);
 
+  const renderSnapshot = useCallback(async (rect, createCanvas) => {
+    const doc = pdfDocRef.current;
+    const pageNumber = pageRef.current;
+    const shown = (activeCvsRef.current === 'a' ? canvasARef : canvasBRef).current;
+    if (!doc || busyRef.current || snapshotTaskRef.current
+        || Number(shown?.dataset.pdfCard) !== cardIdRef.current
+        || Number(shown?.dataset.pdfPage) !== pageNumber) return null;
+
+    const density = Math.max(2, window.devicePixelRatio || 1);
+    const plan = pdfCanvasPlan({width: rect.w, height: rect.h}, density, PDF_SNAPSHOT_MAX_PIXELS);
+    const scale = lastScaleRef.current;
+    const sequence = renderSequenceRef.current;
+    const current = () => sequence === renderSequenceRef.current && doc === pdfDocRef.current;
+    if (plan.pixels <= shown.width / shown.getBoundingClientRect().width) {
+      return cropPdfSnapshot(shown, rect, createCanvas);
+    }
+
+    const owner = {};
+    let page, task, cancelled = false;
+    snapshotTaskRef.current = {cancel() { cancelled = true; task?.cancel(); }};
+    try {
+      page = await doc.getPage(pageNumber);
+      retainPdfPage(page, owner);
+      if (cancelled || !current()) return null;
+      const output = createCanvas();
+      output.width = plan.canvasWidth;
+      output.height = plan.canvasHeight;
+      const {pixels} = plan;
+      // Paint page coordinates into a crop-sized canvas so zoomed snapshots
+      // never inherit the whole-page canvas's reduced backing resolution.
+      task = page.render({canvasContext: output.getContext('2d'), viewport: page.getViewport({scale}),
+        transform: [pixels, 0, 0, pixels, -rect.x * pixels, -rect.y * pixels]});
+      await task.promise;
+      return !cancelled && current() ? output : null;
+    } catch (error) {
+      if (cancelled || !current()) return null;
+      throw error;
+    } finally {
+      if (page) releasePdfPage(page, owner);
+      snapshotTaskRef.current = null;
+    }
+  }, []);
+
   /* ── PDF loading ──────────────────────────────────────────────────────────── */
   const doStart = useCallback(() => {
     const sequence = ++loadSequenceRef.current;
@@ -302,7 +349,7 @@ export function usePdfRender() {
       // Imported PDFs are untrusted input. Incremento does not need the PDF.js
       // dynamic-code path, so keep it disabled even if a document requests it.
       isEvalSupported: false,
-      canvasMaxAreaInBytes: 32 * 1024 * 1024,
+      canvasMaxAreaInBytes: PDF_IMAGE_CANVAS_BYTES,
     });
     loadingTaskRef.current = task;
     task.promise
@@ -481,6 +528,6 @@ export function usePdfRender() {
     // Refs read by PdfViewer for keyboard/snapshot/highlight logic
     pdfDocRef, busyRef, activeCvsRef, cardIdRef, pageRef, lastScaleRef,
     // Callbacks
-    startViewer, nav, adjustZoom, setZoomPercent, fitWidth, markRead, setReadProgress,
+    startViewer, nav, adjustZoom, setZoomPercent, fitWidth, markRead, setReadProgress, renderSnapshot,
   };
 }

@@ -2418,6 +2418,72 @@ msgstr "Izbriši dokument…"
 msgid "reader_bookshelf_delete_other_duplicates"
 msgstr "Izbriši ostale moguće duplikate…"
 
+msgid "reader_bookshelf_delete_review_title"
+msgstr "Pregled dokumenata za brisanje"
+
+msgid "reader_bookshelf_delete_review_document_card"
+msgstr "Dokument ili kartica"
+
+msgid "reader_bookshelf_delete_review_card_count"
+msgid_plural "reader_bookshelf_delete_review_card_count_plural"
+msgstr[0] "{count} priložena kartica"
+msgstr[1] "{count} priložene kartice"
+msgstr[2] "{count} priloženih kartica"
+
+msgid "reader_bookshelf_delete_review_shared"
+msgstr "Dijeljena"
+
+msgid "reader_bookshelf_delete_review_selected_card"
+msgstr "Odabrana za brisanje"
+
+msgid "reader_bookshelf_delete_review_selected_warning"
+msgstr "Kartice označene za brisanje pripadaju odabranim dokumentima. Ostale priložene kartice ostaju u Ankiju, a njihove poveznice na izbrisane dokumente možda više neće raditi."
+
+msgid "reader_bookshelf_delete_review_action"
+msgid_plural "reader_bookshelf_delete_review_action_plural"
+msgstr[0] "Izbriši {count} zapis"
+msgstr[1] "Izbriši {count} zapisa"
+msgstr[2] "Izbriši {count} zapisa"
+
+msgid "reader_bookshelf_delete_review_permanent_action"
+msgid_plural "reader_bookshelf_delete_review_permanent_action_plural"
+msgstr[0] "Trajno izbriši {count} PDF datoteku"
+msgstr[1] "Trajno izbriši {count} PDF datoteke"
+msgstr[2] "Trajno izbriši {count} PDF datoteka"
+
+msgid "reader_bookshelf_delete_pdf_sources"
+msgstr "Izbriši dokumente i izvorne PDF-ove…"
+
+msgid "reader_bookshelf_delete_pdf_sources_confirm"
+msgid_plural "reader_bookshelf_delete_pdf_sources_confirm_plural"
+msgstr[0] "Ukloniti odabrane dokumente iz Ankija i trajno izbrisati {count} izvornu PDF datoteku ({size})?\n\nAnkijeva naredba Poništi vraća samo bilješke i kartice. Za vraćanje PDF-ova potrebna je sigurnosna kopija. Dijeljene i nedostupne datoteke nisu uračunate."
+msgstr[1] "Ukloniti odabrane dokumente iz Ankija i trajno izbrisati {count} izvorne PDF datoteke ({size})?\n\nAnkijeva naredba Poništi vraća samo bilješke i kartice. Za vraćanje PDF-ova potrebna je sigurnosna kopija. Dijeljene i nedostupne datoteke nisu uračunate."
+msgstr[2] "Ukloniti odabrane dokumente iz Ankija i trajno izbrisati {count} izvornih PDF datoteka ({size})?\n\nAnkijeva naredba Poništi vraća samo bilješke i kartice. Za vraćanje PDF-ova potrebna je sigurnosna kopija. Dijeljene i nedostupne datoteke nisu uračunate."
+
+msgid "reader_bookshelf_delete_pdf_sources_unavailable"
+msgstr "Nijedan izvorni PDF nije dostupan za trajno brisanje. Obična naredba za brisanje uklanja samo dokumente iz Ankija."
+
+msgid "reader_bookshelf_delete_pdf_sources_failed"
+msgstr "Dokumenti i PDF-ovi nisu mogli biti izbrisani. Osvježite policu i pokušajte ponovno."
+
+msgid "reader_bookshelf_delete_pdf_sources_done"
+msgstr "Uklonjeno dokumenata iz Ankija: {documents}. Trajno izbrisano izvornih PDF-ova: {files}."
+
+msgid "reader_bookshelf_delete_pdf_sources_partial"
+msgid_plural "reader_bookshelf_delete_pdf_sources_partial_plural"
+msgstr[0] "Nije izbrisano PDF-ova: {count}. Vratite dokumente naredbom Poništi i pokušajte ponovno."
+msgstr[1] "Nije izbrisano PDF-ova: {count}. Vratite dokumente naredbom Poništi i pokušajte ponovno."
+msgstr[2] "Nije izbrisano PDF-ova: {count}. Vratite dokumente naredbom Poništi i pokušajte ponovno."
+
+msgid "reader_bookshelf_delete_selected_confirm"
+msgid_plural "reader_bookshelf_delete_selected_confirm_plural"
+msgstr[0] "Izbrisati {count} dokument iz Ankija?\n\nPripadajuće bilješke i kartice bit će izbrisane. Izvorne datoteke ostat će sačuvane za Anki Poništi."
+msgstr[1] "Izbrisati {count} dokumenta iz Ankija?\n\nPripadajuće bilješke i kartice bit će izbrisane. Izvorne datoteke ostat će sačuvane za Anki Poništi."
+msgstr[2] "Izbrisati {count} dokumenata iz Ankija?\n\nPripadajuće bilješke i kartice bit će izbrisane. Izvorne datoteke ostat će sačuvane za Anki Poništi."
+
+msgid "reader_bookshelf_delete_failed"
+msgstr "Anki nije mogao izbrisati odabrane dokumente. Osvježite policu i pokušajte ponovno."
+
 msgid "reader_bookshelf_delete_others_confirm"
 msgid_plural "reader_bookshelf_delete_others_confirm_plural"
 msgstr[0] "Izbrisati {count} drugi mogući duplikat iz Ankija?\n\nNjegova bilješka i kartica bit će izbrisane; odabrani dokument ostat će sačuvan. Upravljana izvorna datoteka ostat će sačuvana kako bi Anki Poništi mogao sigurno vratiti dokument."
@@ -3513,6 +3579,10 @@ msgstr "Pretražite ili unesite URL"
 #. Selected-text search popup
 msgid "selection_search_invalid_address"
 msgstr "Unesite valjanu HTTP ili HTTPS adresu."
+
+#. Selected-text search popup
+msgid "selection_search_bookmarks"
+msgstr "Knjižne oznake"
 
 #. Embedded PDF image copy
 msgid "reader_pdf_copy_embedded_image"

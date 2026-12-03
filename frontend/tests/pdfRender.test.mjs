@@ -7,7 +7,8 @@ import { normalizePdfPageLabels } from '../src/pdfPageLabels.mjs';
 import * as pageLabelModule from '../src/pdfPageLabels.mjs';
 import { annotatePdfTextStyles } from '../src/pdfTextSelection.mjs';
 import { loadPdfContents } from '../src/pdfContents.mjs';
-import { pdfCanvasPlan } from '../src/pdfRenderBudget.mjs';
+import { PDF_IMAGE_CANVAS_BYTES, PDF_SNAPSHOT_MAX_PIXELS, pdfCanvasPlan } from '../src/pdfRenderBudget.mjs';
+import { cropPdfSnapshot } from '../src/pdfSnapshot.mjs';
 import { createPdfByteRangeTransport } from '../src/pdfByteRanges.mjs';
 import { createPdfPageWindow } from '../src/pdfPageWindow.mjs';
 import { pdfPageTextSource } from '../src/pdfTextCache.mjs';
@@ -102,6 +103,7 @@ function loader() {
     cardIdRef: { current: 55 },
     loadSequenceRef: { current: 0 }, loadingTaskRef: { current: null },
     pageWindowRef: {current: null}, loadMetadataRef: {current: null}, createPdfPageWindow,
+    PDF_IMAGE_CANVAS_BYTES,
     setTimeout, clearTimeout,
     renderSequenceRef: { current: 0 }, busyRef: { current: false },
     setRenderInfo() {}, setTotalPages() {},
@@ -267,7 +269,7 @@ function renderHarness({pixelRatio = 2, width = 600, height = 920, toolbarHeight
     if (!(index in slots)) slots[index] = initial;
     return [slots[index], value => { slots[index] = typeof value === 'function' ? value(slots[index]) : value; }];
   };
-  const documents = [];
+  const documents = [], loadOptions = [];
   const timers = [];
   let resize;
   const scope = {
@@ -275,7 +277,8 @@ function renderHarness({pixelRatio = 2, width = 600, height = 920, toolbarHeight
     useCallback: callback => callback, useEffect: callback => effects.push(callback),
     resolvePdfAnnotationLink: async annotation => annotation,
     normalizePdfPageLabels, pdfPageLabelsMessage: pageLabelModule.pdfPageLabelsMessage,
-    annotatePdfTextStyles, loadPdfContents, pdfCanvasPlan, createPdfPageWindow, pdfPageTextSource, retainPdfPage, releasePdfPage,
+    annotatePdfTextStyles, loadPdfContents, PDF_IMAGE_CANVAS_BYTES, PDF_SNAPSHOT_MAX_PIXELS,
+    pdfCanvasPlan, cropPdfSnapshot, createPdfPageWindow, pdfPageTextSource, retainPdfPage, releasePdfPage,
     setTimeout: callback => {timers.push(callback); return timers.length;}, clearTimeout() {},
     setInterval() {}, clearInterval() {},
     ResizeObserver: class { constructor(callback) { resize = callback; } observe() {} disconnect() {} },
@@ -289,7 +292,10 @@ function renderHarness({pixelRatio = 2, width = 600, height = 920, toolbarHeight
           render() { textPages.push(this.page); return Promise.resolve(); }
           cancel() {}
         },
-        getDocument: () => ({promise: Promise.resolve(documents.shift()), destroy: async () => {}}),
+        getDocument: options => {
+          loadOptions.push(options);
+          return {promise: Promise.resolve(documents.shift()), destroy: async () => {}};
+        },
       }},
     URL,
   };
@@ -297,7 +303,8 @@ function renderHarness({pixelRatio = 2, width = 600, height = 920, toolbarHeight
   function state() { cursor = 0; return scope.hook(); }
   const api = state();
   for (const ref of [api.canvasARef, api.canvasBRef]) {
-    ref.current = {style: {}, dataset: {}, getContext: () => ({canvas: ref.current})};
+    ref.current = {style: {}, dataset: {}, getContext: () => ({canvas: ref.current}),
+      getBoundingClientRect: () => ({width: parseFloat(ref.current.style.width), height: parseFloat(ref.current.style.height)})};
   }
   api.containerRef.current = {offsetWidth: width, style: {}};
   api.textLayerRef.current = {style: {setProperty() {}}, addEventListener() {}, removeEventListener() {}};
@@ -325,7 +332,7 @@ function renderHarness({pixelRatio = 2, width = 600, height = 920, toolbarHeight
     documents.push(doc);
     return {doc, pages};
   }
-  return {api, state, document, renders, commands, textPages, scrolls,
+  return {api, state, document, renders, commands, textPages, scrolls, loadOptions,
     resize: width => {api.containerRef.current.offsetWidth = width; resize([{contentRect: {width}}]); timers.splice(0).forEach(run => run());},
     resizeHeight: (height, controlsHeight) => {
       scope.window.innerHeight = height; toolbarHeight = controlsHeight;
@@ -541,4 +548,47 @@ test('high zoom and display density keep the page geometry while bounding canvas
   second.resolve(); await setImmediate();
   assert.equal(canvas.width * canvas.height, 0, 'release the hidden canvas after the page swap');
   assert.equal(h.state().page, 2);
+});
+
+test('the PDF.js bitmap budget preserves a full US letter scan at 300 dpi', async () => {
+  const h = renderHarness();
+  h.document('scanned'); h.api.startViewer(7, 'scanned.pdf', 1, 1);
+  await setImmediate();
+  const bytes = h.loadOptions[0].canvasMaxAreaInBytes;
+  assert.ok(bytes >= 2550 * 3300 * 4, 'avoid downsampling this embedded scan at decode time');
+  assert.ok(bytes <= 64 * 1024 * 1024, 'bound decoded image size independently of page canvases');
+  h.renders[0].resolve(); await setImmediate();
+});
+
+test('a zoomed snapshot rerenders only the selected rectangle at display density', async () => {
+  const h = renderHarness({pixelRatio: 2, width: 1400});
+  h.document('scanned'); h.api.startViewer(7, 'scanned.pdf', 1, 4);
+  await setImmediate();
+  h.renders[0].resolve(); await setImmediate();
+  assert.ok(h.renders[0].transform[0] < 1, 'full page is reduced by the canvas budget');
+  const output = {getContext: () => ({canvas: output})};
+  const capture = h.api.renderSnapshot({x: 100, y: 200, w: 300, h: 400}, () => output);
+  await setImmediate();
+  const render = h.renders[1];
+  assert.equal(render.viewport.width, 5600);
+  assert.deepEqual(Array.from(render.transform), [2, 0, 0, 2, -200, -400]);
+  assert.equal(output.width, 600);
+  assert.equal(output.height, 800);
+  render.resolve();
+  assert.equal(await capture, output);
+});
+
+test('changing pages cancels a pending snapshot and delivers no image', async () => {
+  const h = renderHarness({pixelRatio: 2, width: 1400});
+  h.document('scanned'); h.api.startViewer(7, 'scanned.pdf', 1, 4);
+  await setImmediate();
+  h.renders[0].resolve(); await setImmediate();
+  const output = {getContext: () => ({canvas: output})};
+  const capture = h.api.renderSnapshot({x: 100, y: 200, w: 300, h: 400}, () => output);
+  await setImmediate();
+  const render = h.renders[1];
+  h.api.nav(1);
+  assert.equal(render.cancelled, true);
+  render.reject(new Error('RenderingCancelledException'));
+  assert.equal(await capture, null);
 });

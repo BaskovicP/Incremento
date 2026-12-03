@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 from uuid import uuid4
 
 try:
@@ -68,7 +68,17 @@ def browser_address_url(value: str) -> str | None:
     if re.match(r"^(?:[\w-]+\.)+[a-z]{2,}(?::\d+)?(?:[/?#]|$)", text, re.I):
         text = "https://" + text
     if re.match(r"^[a-z][a-z0-9+.-]*:", text, re.I) or text.startswith(("/", "\\")):
-        return normalize_external_http_url(text)
+        if "\\" in text or any(ord(char) < 0x20 or ord(char) == 0x7f for char in text):
+            raise ValueError("Invalid address.")
+        address = urlsplit(text)
+        # Encode pasted path/query text without changing reserved delimiters
+        # or existing percent escapes. The authority still needs validation.
+        path_safe = "/%:@!$&'()*+,;="
+        query_safe = path_safe + "?[]"
+        return normalize_external_http_url(urlunsplit((
+            address.scheme, address.netloc, quote(address.path, safe=path_safe),
+            quote(address.query, safe=query_safe), quote(address.fragment, safe=query_safe),
+        )))
     return search_url(text, _search_engine)
 
 

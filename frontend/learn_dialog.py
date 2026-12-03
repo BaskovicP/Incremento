@@ -3983,6 +3983,7 @@ class SchedulerConfigDialog(QDialog):
         )
         self._sync_profile_button_state()
         self._refresh_basic_profile_combo()
+        self._load_profile()
         self._sync_basic_controls_from_advanced()
         self._refresh_mix_for_session_deck()
 

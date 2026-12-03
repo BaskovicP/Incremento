@@ -19,6 +19,7 @@ The ZIP now includes:
   - `writing/`
   - `web_profile/`
   - `search_profile/` (website logins saved by the search popup, when enabled)
+  - `search_bookmarks.json` (saved lookup pages, when present)
   - `video_profile/`
 - `config.json` - Incremento add-on config
 - `data/*.json` - human-readable exports of priorities, PDF progress, highlights, and stats

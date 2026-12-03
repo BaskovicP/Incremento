@@ -2399,6 +2399,66 @@ msgstr[1] "{count} attached cards were found. They will remain in Anki, but thei
 msgid "reader_bookshelf_delete_document"
 msgstr "Delete document…"
 
+msgid "reader_bookshelf_delete_review_title"
+msgstr "Review document deletion"
+
+msgid "reader_bookshelf_delete_review_document_card"
+msgstr "Document or card"
+
+msgid "reader_bookshelf_delete_review_card_count"
+msgid_plural "reader_bookshelf_delete_review_card_count_plural"
+msgstr[0] "{count} attached card"
+msgstr[1] "{count} attached cards"
+
+msgid "reader_bookshelf_delete_review_shared"
+msgstr "Shared"
+
+msgid "reader_bookshelf_delete_review_selected_card"
+msgstr "Selected for deletion"
+
+msgid "reader_bookshelf_delete_review_selected_warning"
+msgstr "Cards marked Selected for deletion belong to the selected document entries. Other attached cards stay in Anki, and their links to deleted documents may stop working."
+
+msgid "reader_bookshelf_delete_review_action"
+msgid_plural "reader_bookshelf_delete_review_action_plural"
+msgstr[0] "Delete {count} entry"
+msgstr[1] "Delete {count} entries"
+
+msgid "reader_bookshelf_delete_review_permanent_action"
+msgid_plural "reader_bookshelf_delete_review_permanent_action_plural"
+msgstr[0] "Permanently delete {count} PDF file"
+msgstr[1] "Permanently delete {count} PDF files"
+
+msgid "reader_bookshelf_delete_pdf_sources"
+msgstr "Delete documents and source PDFs…"
+
+msgid "reader_bookshelf_delete_pdf_sources_confirm"
+msgid_plural "reader_bookshelf_delete_pdf_sources_confirm_plural"
+msgstr[0] "Remove the selected documents from Anki and permanently delete {count} source PDF file ({size})?\n\nAnki Undo restores the notes and cards only. You need a backup to restore the deleted PDF. Shared or unavailable files are excluded from the total."
+msgstr[1] "Remove the selected documents from Anki and permanently delete {count} source PDF files ({size})?\n\nAnki Undo restores the notes and cards only. You need a backup to restore the deleted PDFs. Shared or unavailable files are excluded from the total."
+
+msgid "reader_bookshelf_delete_pdf_sources_unavailable"
+msgstr "No source PDFs are eligible for permanent deletion. Choose the regular delete action to remove just the documents from Anki."
+
+msgid "reader_bookshelf_delete_pdf_sources_failed"
+msgstr "The requested documents and PDFs could not be deleted. Refresh the Bookshelf and try again."
+
+msgid "reader_bookshelf_delete_pdf_sources_done"
+msgstr "Documents removed from Anki: {documents}. Source PDFs permanently deleted: {files}."
+
+msgid "reader_bookshelf_delete_pdf_sources_partial"
+msgid_plural "reader_bookshelf_delete_pdf_sources_partial_plural"
+msgstr[0] "{count} approved PDF could not be deleted. Use Undo to restore its document and retry."
+msgstr[1] "{count} approved PDFs could not be deleted. Use Undo to restore their documents and retry."
+
+msgid "reader_bookshelf_delete_selected_confirm"
+msgid_plural "reader_bookshelf_delete_selected_confirm_plural"
+msgstr[0] "Delete {count} document from Anki?\n\nIts note and cards will be deleted. The managed source file will be kept for Anki Undo."
+msgstr[1] "Delete {count} documents from Anki?\n\nTheir notes and cards will be deleted. The managed source files will be kept for Anki Undo."
+
+msgid "reader_bookshelf_delete_failed"
+msgstr "Anki could not delete the selected documents. Refresh the bookshelf and try again."
+
 msgid "reader_bookshelf_delete_other_duplicates"
 msgstr "Delete other possible duplicates…"
 
@@ -3475,6 +3535,10 @@ msgstr "Search or enter a URL"
 #. Selected-text search popup
 msgid "selection_search_invalid_address"
 msgstr "Enter a valid HTTP or HTTPS address."
+
+#. Selected-text search popup
+msgid "selection_search_bookmarks"
+msgstr "Bookmarks"
 
 #. Embedded PDF image copy
 msgid "reader_pdf_copy_embedded_image"

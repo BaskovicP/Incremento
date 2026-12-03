@@ -268,7 +268,8 @@ def test_encoded_search_requests_and_result_links_remain_usable():
 def test_address_bar_navigates_or_searches_and_rejects_unsafe_urls():
     _run_popup_test('''
         from unittest.mock import patch
-        from aqt.qt import QUrl
+        from aqt.qt import QUrl, Qt
+        from PyQt6.QtTest import QTest
         from frontend import selection_search
         from frontend.google_search_dialog import GoogleSearchDialog
 
@@ -276,16 +277,81 @@ def test_address_bar_navigates_or_searches_and_rejects_unsafe_urls():
         popup = GoogleSearchDialog(anki_profile='Synthetic')
         loaded = []
         try:
-            with patch.object(popup._view, 'load', lambda url: loaded.append(url.toString())):
-                for entry in ('https://example.test/word', 'new word', 'file:///tmp/private',
+            with patch.object(popup._view, 'load', lambda url: loaded.append(
+                    url.toString(QUrl.ComponentFormattingOption.FullyEncoded))):
+                for entry in ('https://en.wiktionary.org/wiki/symmetric', 'example.test/two words',
+                              'new word', 'file:///tmp/private',
                               'javascript:alert(1)', 'https://name:secret@example.test'):
                     popup._address.setText(entry)
-                    popup._address.returnPressed.emit()
-                assert loaded == ['https://example.test/word', 'https://duckduckgo.com/?q=new+word']
+                    QTest.keyClick(popup._address, Qt.Key.Key_Return)
+                assert loaded == ['https://en.wiktionary.org/wiki/symmetric',
+                                  'https://example.test/two%20words', 'https://duckduckgo.com/?q=new+word']
                 popup._view.urlChanged.emit(QUrl('https://example.test/redirected'))
                 assert popup._address.text() == 'https://example.test/redirected'
         finally:
             popup.dispose()
+    ''')
+
+
+def test_open_in_browser_uses_the_attempted_address_when_embedded_navigation_fails():
+    _run_popup_test('''
+        from unittest.mock import patch
+        from aqt.qt import QUrl
+        from frontend.google_search_dialog import GoogleSearchDialog
+
+        popup = GoogleSearchDialog(anki_profile='Synthetic')
+        target = 'https://example.test/dictionary'
+        opened = []
+        try:
+            with patch.object(popup._view, 'load'), patch.object(
+                    popup._view, 'url', return_value=QUrl('https://example.test/previous')), patch(
+                    'frontend.google_search_dialog.open_companion_url', opened.append):
+                popup._address.setText(target)
+                popup._address.returnPressed.emit()
+                popup._view.loadFinished.emit(False)
+                popup._open_browser()
+            assert opened == [target]
+        finally:
+            popup.dispose()
+    ''')
+
+
+def test_search_bookmarks_open_and_remove_across_popups_in_the_same_profile():
+    _run_popup_test('''
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from aqt.qt import QPushButton, QUrl
+        from frontend.google_search_dialog import GoogleSearchDialog
+
+        def bookmarks(popup):
+            menu = next(button.menu() for button in popup.findChildren(QPushButton)
+                        if button.text() == 'Bookmarks')
+            menu.aboutToShow.emit()
+            return menu
+
+        def action(menu, label):
+            return next(item for item in menu.actions() if item.text() == label)
+
+        address = 'https://example.test/dictionary'
+        with TemporaryDirectory() as root:
+            first = GoogleSearchDialog(anki_profile='First', addon_dir=root)
+            reopened = GoogleSearchDialog(anki_profile='First', addon_dir=root)
+            other = GoogleSearchDialog(anki_profile='Other', addon_dir=root)
+            try:
+                with patch.object(first._view, 'url', return_value=QUrl(address)), patch.object(
+                        first._view, 'title', return_value='Dictionary'):
+                    action(bookmarks(first), 'Bookmark').trigger()
+                    assert not action(bookmarks(first), 'Bookmark').isEnabled()
+                assert all(item.text() != 'Dictionary' for item in bookmarks(other).actions())
+                loaded = []
+                with patch.object(reopened._view, 'load', lambda url: loaded.append(url.toString())):
+                    action(bookmarks(reopened), 'Dictionary').trigger()
+                assert loaded == [address]
+                action(action(bookmarks(reopened), 'Remove').menu(), 'Dictionary').trigger()
+                assert all(item.text() != 'Dictionary' for item in bookmarks(first).actions())
+            finally:
+                for popup in (first, reopened, other):
+                    popup.dispose()
     ''')
 
 

@@ -2,7 +2,7 @@ import {pdfReaderGroups} from './sharedPdfReader.mjs';
 import {revealPdfExcerpt, capturePdfPassage} from './pdfExcerptReveal.mjs';
 import {observeSearchText} from './pdfSearchObserver.mjs';
 import {pageWindow} from './pagedRows.mjs';
-import { createPdfSnapshotMode, cropPdfSnapshot, encodePdfSnapshot, paintPdfSnapshotPreview } from './pdfSnapshot.mjs';
+import { createPdfSnapshotMode, encodePdfSnapshot, paintPdfSnapshotPreview } from './pdfSnapshot.mjs';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {buildPdfHighlightIndex, pdfDisplayHighlights} from './pdfHighlightIndex.mjs';
 import {createPdfHighlightTooltip} from './pdfHighlightTooltip.mjs';
@@ -385,7 +385,7 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
     page, totalPages, pageLabels, zoom, error, renderInfo, readPage, linkAnnotations, contents, contentsReady,
     canvasARef, canvasBRef, containerRef, textLayerRef,
     pdfDocRef, busyRef, activeCvsRef, cardIdRef, pageRef, lastScaleRef,
-    startViewer, nav: rawNav, adjustZoom, setZoomPercent, fitWidth, setReadProgress: rawSetReadProgress,
+    startViewer, nav: rawNav, adjustZoom, setZoomPercent, fitWidth, setReadProgress: rawSetReadProgress, renderSnapshot,
   } = usePdfRender();
   const sourceSelection = useRef(null);
   const sourceSelectionKey = `${pageLinksDocument.cardId}:${pageLinksDocument.generation}:${page}`;
@@ -1192,21 +1192,24 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
     const ch  = cy2 - cy;
     if (cw < 5 || ch < 5) return;
 
-    makeSnapshotHighlight({ x: cx, y: cy, w: cw, h: ch });
-
-    const tmp = cropPdfSnapshot(cvs, {x: cx, y: cy, w: cw, h: ch},
-      () => document.createElement('canvas'));
-    if (!tmp) return;
+    const selection = {x: cx, y: cy, w: cw, h: ch};
     const cardId = cardIdRef.current;
     const page = pageRef.current;
+    const scale = lastScaleRef.current;
     const generation = contentsGenerationRef.current;
     const isCurrent = () => !!containerRef.current?.isConnected
       && cardId === cardIdRef.current && page === pageRef.current
+      && scale === lastScaleRef.current
       && generation === contentsGenerationRef.current;
-    encodePdfSnapshot(tmp, isCurrent).then(image => {
-      if (image) window.pycmd('incremento_pdf_snapshot:' + JSON.stringify({ cardId, page, image }));
-    }).catch(() => { console.warn('PDF snapshot encoding failed'); });
-  }, [activeCvsRef, canvasARef, canvasBRef, cardIdRef, makeSnapshotHighlight, pageRef, snapshotMode]);
+    renderSnapshot(selection, () => document.createElement('canvas')).then(canvas => {
+      if (!canvas || !isCurrent()) return null;
+      return encodePdfSnapshot(canvas, isCurrent);
+    }).then(image => {
+      if (!image || !isCurrent()) return;
+      makeSnapshotHighlight(selection);
+      window.pycmd('incremento_pdf_snapshot:' + JSON.stringify({ cardId, page, image }));
+    }).catch(() => { console.warn('PDF snapshot capture failed'); });
+  }, [activeCvsRef, canvasARef, canvasBRef, cardIdRef, containerRef, lastScaleRef, makeSnapshotHighlight, pageRef, renderSnapshot, snapshotMode]);
 
   // ── Highlight helpers ──────────────────────────────────────────────────────
   const deleteHighlight = useCallback((id) => {

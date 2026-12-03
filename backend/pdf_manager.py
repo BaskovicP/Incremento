@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import tempfile
 import time
@@ -268,17 +269,20 @@ def get_pdf_dir(profile: str | None = None) -> str:
     return d
 
 
+def _stored_pdf_path(stored_filename: str) -> str:
+    raw = str(stored_filename or "").strip().replace("\\", "/")
+    if raw.startswith("user_files/") and "/pdfs/" in raw:
+        return raw.split("/pdfs/", 1)[1]
+    return raw.removeprefix("pdfs/")
+
+
 def pdf_storage_abspath(
     stored_filename: str, *, profile: str | None = None, addon_dir: str | None = None,
 ) -> str:
     """Resolve a stored PDF filename inside the managed profile PDF directory."""
-    raw = str(stored_filename or "").strip().replace("\\", "/")
+    raw = _stored_pdf_path(stored_filename)
     if not raw:
         return ""
-    if raw.startswith("user_files/") and "/pdfs/" in raw:
-        raw = raw.split("/pdfs/", 1)[1]
-    elif raw.startswith("pdfs/"):
-        raw = raw[len("pdfs/"):]
 
     root = (Path(get_pdf_dir(profile)) if addon_dir is None else
             _paths.get_pdf_dir(addon_dir, profile or _paths.get_active_profile())).resolve()
@@ -289,6 +293,113 @@ def pdf_storage_abspath(
     except ValueError:
         return ""
     return str(candidate)
+
+
+@dataclass(frozen=True)
+class PDFSourceFile:
+    name: str
+    device: int
+    inode: int
+    size: int
+    modified_ns: int
+    changed_ns: int
+
+
+def _pdf_deletion_root(addon_dir: str, profile: str) -> Path:
+    root = _paths.get_pdf_dir(str(Path(addon_dir).resolve()), profile)
+    if root != root.resolve():
+        raise ValueError("PDF storage has a symbolic link in its path.")
+    return root
+
+
+def _pdf_source_file(name: str, info: os.stat_result) -> PDFSourceFile | None:
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        return None
+    return PDFSourceFile(name, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def plan_pdf_source_deletion(addon_dir: str, profile: str, col, selection: dict[int, str]) -> tuple[PDFSourceFile, ...]:
+    """Resolve unchanged selected notes and exclude files used by retained document notes."""
+    root = _pdf_deletion_root(addon_dir, profile)
+    current = {}
+    retained_paths = set()
+    for model in col.models.all():
+        field = next((f for f in model["flds"] if f["name"] == "PDF_Filename"), None)
+        if field is None:
+            continue
+        index = field["ord"]
+        for nid, raw_fields in col.db.all("SELECT id, flds FROM notes WHERE mid = ?", model["id"]):
+            fields = raw_fields.split("\x1f")
+            filename = fields[index].strip() if index < len(fields) else ""
+            if nid not in selection:
+                if filename:
+                    retained_paths.add(filename)
+            elif model["name"] == PDF_NOTE_TYPE:
+                current[nid] = filename
+    if current != selection:
+        raise ValueError("Selected PDF notes changed.")
+
+    files = {}
+    for filename in set(current.values()):
+        path = root / _stored_pdf_path(filename)
+        if path.parent != root or path.suffix.lower() != ".pdf" or ":" in path.name:
+            continue
+        try:
+            item = _pdf_source_file(path.name, path.lstat())
+        except (OSError, ValueError):
+            continue
+        if item is not None:
+            key = item.device, item.inode
+            if key not in files or item.name < files[key].name:
+                files[key] = item
+
+    for filename in retained_paths:
+        if not files:
+            break
+        try:
+            path = root / _stored_pdf_path(filename)
+            info = path.lstat() if path.parent == root else None
+            if info is None or stat.S_ISLNK(info.st_mode):
+                # Resolve legacy paths and aliases to the same managed PDF.
+                path = path.resolve()
+                if path.parent != root:
+                    continue
+                info = path.stat()
+            files.pop((info.st_dev, info.st_ino), None)
+        except (FileNotFoundError, NotADirectoryError, RuntimeError, ValueError):
+            continue
+    return tuple(sorted(files.values(), key=lambda item: item.name))
+
+
+def unlink_planned_pdf_sources(addon_dir: str, profile: str, files: tuple[PDFSourceFile, ...]) -> int:
+    """Unlink approved regular files after the collection mutation has succeeded."""
+    directory_fd = None
+    removed = 0
+    try:
+        root = _pdf_deletion_root(addon_dir, profile)
+        if os.unlink in os.supports_dir_fd:
+            directory_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            if not os.path.samestat(os.fstat(directory_fd), root.lstat()) or root != root.resolve():
+                return 0
+        for item in files:
+            if Path(item.name).name != item.name:
+                continue
+            try:
+                if directory_fd is None and root != root.resolve():
+                    break
+                path = root / item.name if directory_fd is None else item.name
+                info = os.stat(path, dir_fd=directory_fd, follow_symlinks=False)
+                if _pdf_source_file(item.name, info) == item:
+                    os.unlink(path, dir_fd=directory_fd)
+                    removed += 1
+            except (OSError, ValueError):
+                continue
+    except (OSError, RuntimeError, ValueError):
+        pass
+    finally:
+        if directory_fd is not None:
+            os.close(directory_fd)
+    return removed
 
 
 def validate_pdf_file(pdf_path: str, *, allow_qt: bool = True) -> int:

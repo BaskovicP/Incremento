@@ -35,8 +35,10 @@ def test_large_pdf_keeps_rendering_bounded_and_snapshot_crops_correct(tmp_path, 
                     sheet.insert_text((40, 70), 'Repeated search marker', fontsize=18)
                     sheet.insert_text((40, 780), 'Repeated search marker', fontsize=18)
                 if number <= 12:
-                    image = pymupdf.Pixmap(pymupdf.csRGB, 1600, 1680,
-                        bytes((pixel * 37 + number) % 256 for pixel in range(256)) * 31500, False)
+                    width, height = (2560, 3300) if number == 2 else (1600, 1680)
+                    image = pymupdf.Pixmap(pymupdf.csRGB, width, height,
+                        bytes((pixel * 37 + number) % 256 for pixel in range(256)) * (width * height * 3 // 256),
+                        False)
                     sheet.insert_image(pymupdf.Rect(40, 180, 560, 760), pixmap=image)
                 sheet.draw_rect(pymupdf.Rect(270, 80, 330, 130), color=(1, 0, 0), fill=(1, 0, 0))
             pdf.save(target)
@@ -156,7 +158,7 @@ def test_large_pdf_keeps_rendering_bounded_and_snapshot_crops_correct(tmp_path, 
                 return {width: bitmap.width, height: bitmap.height,
                     pixel: [...ctx.getImageData(bitmap.width >> 1, bitmap.height >> 1, 1, 1).data]};
             }""")
-            assert capture['width'] < x2 - x1, 'Capture must use the bounded backing resolution'
+            assert abs(capture['width'] - 2 * (x2 - x1)) <= 2, 'The region is rendered at display density'
             assert capture['pixel'] == [255, 0, 0, 255], capture
 
             for number in [*range(2, 13), 1747, 1]:
@@ -164,6 +166,16 @@ def test_large_pdf_keeps_rendering_bounded_and_snapshot_crops_correct(tmp_path, 
                 page.evaluate('delta => window.incrementoPdfNav(delta)', number - current)
                 ready(number)
                 assert page.evaluate('number => testPages.has(number)', number)
+                if number == 2:
+                    assert page.evaluate("""() => {
+                        const sheet = testPages.get(2);
+                        return [...sheet._intentStates.values()].some(({operatorList}) =>
+                            operatorList.argsArray.some(args => {
+                                const id = args?.[0];
+                                const image = typeof id === 'string' && sheet.objs.has(id) && sheet.objs.get(id);
+                                return image?.width === 2560 && image?.height === 3300;
+                            }));
+                    }"""), 'The full-resolution scan must survive PDF.js image decoding'
                 surfaces = page.locator('#pdf-canvas-wrapper > canvas').evaluate_all('nodes => nodes.map(c => c.width * c.height)')
                 assert sum(surfaces) <= 8_000_000, surfaces
                 # Inspect actual PDF.js resources; the library's cleanup must

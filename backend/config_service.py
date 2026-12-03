@@ -102,6 +102,23 @@ def normalize_bookshelf_caption_fields(value: Any) -> list[str]:
     return [field for field in BOOKSHELF_CAPTION_FIELDS if field in selected]
 
 
+def normalize_bookshelf_sort_preferences(value: Any) -> dict:
+    result: dict[str, dict[str, Any]] = {}
+    if not isinstance(value, Mapping):
+        return result
+    for profile, choice in value.items():
+        if not isinstance(profile, str) or not profile or len(profile) > 255 or not isinstance(choice, Mapping):
+            continue
+        mode = choice.get('mode')
+        seed = choice.get('random_seed')
+        result[profile] = {
+            'mode': mode if mode in ('title', 'last_added', 'priority', 'due', 'reviews', 'annotations', 'random') else 'title',
+            'reverse': choice.get('reverse') is True,
+            'random_seed': seed if type(seed) is int and 0 <= seed < 2**63 else 0,
+        }
+    return result
+
+
 def normalize_pdf_controls_preferences(value: Any) -> dict:
     """Missing choices retain the reader's automatic initial layout."""
     result: dict[str, dict[str, bool]] = {}
@@ -457,6 +474,7 @@ def normalize_config(raw: Mapping[str, Any] | None) -> dict:
     config["ui_language"] = normalize_language_choice(config.get("ui_language"))
     config['study_workspace_enabled'] = configured_study_workspace_enabled(config)
     config['bookshelf_caption_fields'] = normalize_bookshelf_caption_fields(config.get('bookshelf_caption_fields'))
+    config['bookshelf_sort_by_profile'] = normalize_bookshelf_sort_preferences(config.get('bookshelf_sort_by_profile'))
     config["config_schema_version"] = CONFIG_SCHEMA_VERSION
     config["extract_default_type"] = configured_extract_default_type(config)
     config["topic_done_tag"] = configured_topic_done_tag(config)

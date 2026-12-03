@@ -284,6 +284,7 @@ from .frontend.reviewer_button_style import build_reviewer_button_style_js
 from .frontend.reviewer_button_visibility import (
     add_reviewer_button_visibility_menu,
     build_reviewer_button_visibility_js,
+    build_topic_postpone_button_js,
     effective_reviewer_button_visibility,
 )
 from .frontend.reviewer_topic_actions import TopicReviewActions
@@ -757,8 +758,8 @@ def _reviewer_items_fail_pass(card) -> bool:
     return _reviewer_button_mode_for_card(card) == "items_fail_pass"
 
 
-def _reviewer_topic_postpone_enabled(card) -> bool:
-    return _reviewer_topic_card(card) and _configured_topic_postpone_enabled()
+def _reviewer_topic_postpone_enabled(card, config: dict | None = None) -> bool:
+    return _configured_topic_postpone_enabled(config) and _reviewer_topic_card(card)
 
 
 def _reviewer_item_skip_enabled(card) -> bool:
@@ -1394,14 +1395,13 @@ def _incremento_op_executed(self, changes, handler, focused) -> bool:
 
 def _incremento_show_answer_button(self) -> None:
     card = getattr(self, "card", None)
-    if not _reviewer_topic_postpone_enabled(card):
-        if not _reviewer_item_skip_enabled(card):
-            _ORIGINAL_REVIEWER_SHOW_ANSWER_BUTTON(self)
-            _sync_reviewer_extract_button(self)
-            return
-        show_answer_key = tr.actions_shortcut_key(val=tr.studying_space())
-        skip_due = _item_skip_due_label()
-        middle = """
+    if not _reviewer_item_skip_enabled(card):
+        _ORIGINAL_REVIEWER_SHOW_ANSWER_BUTTON(self)
+        _sync_reviewer_extract_button(self)
+        return
+
+    show_answer_key = tr.actions_shortcut_key(val=tr.studying_space())
+    middle = """
 <table cellpadding=0 cellspacing=8><tr>
 <td class=stat2 align=center>
 <button title="{show_answer_key}" id="ansbut" onclick='pycmd("ans");'>{show_answer}<span class=stattxt>{remaining}</span></button>
@@ -1411,46 +1411,11 @@ def _incremento_show_answer_button(self) -> None:
 </td>
 </tr></table>
 """.format(
-            show_answer_key=show_answer_key,
-            show_answer=tr.studying_show_answer(),
-            remaining=self._remaining(),
-            skip_due=skip_due,
-            skip_label=_t("root_reviewer_skip"),
-        )
-        if self.card.should_show_timer():
-            maxTime = self.card.time_limit() / 1000
-        else:
-            maxTime = 0
-        self.bottom.web.eval("showQuestion(%s,%d);" % (json.dumps(middle), maxTime))
-        _sync_reviewer_extract_button(self)
-        return
-
-    show_answer_key = tr.actions_shortcut_key(val=tr.studying_space())
-    postpone_key = ""
-    try:
-        raw_key = str(mw.pm.get_answer_key(_TOPIC_POSTPONE_EASE) or "")
-        if raw_key:
-            postpone_key = tr.actions_shortcut_key(val=raw_key)
-    except Exception:
-        postpone_key = ""
-
-    postpone_due = _topic_postpone_due_label()
-    middle = """
-<table cellpadding=0 cellspacing=8><tr>
-<td class=stat2 align=center>
-<button title="{show_answer_key}" id="ansbut" onclick='pycmd("ans");'>{show_answer}<span class=stattxt>{remaining}</span></button>
-</td>
-<td class=stat2 align=center id="incremento-topic-postpone-cell">
-<button title="{postpone_key}" id="incremento-postpone-but" onclick='pycmd("incremento_topic_postpone");'>{postpone_label}<span class=stattxt>{postpone_due}</span></button>
-</td>
-</tr></table>
-""".format(
         show_answer_key=show_answer_key,
         show_answer=tr.studying_show_answer(),
         remaining=self._remaining(),
-        postpone_key=postpone_key,
-        postpone_due=postpone_due,
-        postpone_label=_t("settings_postpone"),
+        skip_due=_item_skip_due_label(),
+        skip_label=_t("root_reviewer_skip"),
     )
     if self.card.should_show_timer():
         maxTime = self.card.time_limit() / 1000
@@ -1559,6 +1524,13 @@ def _sync_reviewer_button_visibility(reviewer) -> None:
                 )
             )
         )
+        card = getattr(reviewer, "card", None)
+        if reviewer.state in ("question", "answer") and _reviewer_topic_postpone_enabled(card, cfg):
+            reviewer.bottom.web.eval(build_topic_postpone_button_js(
+                f"incremento_topic_postpone:{card.id}", _topic_postpone_due_label(cfg)
+            ))
+        else:
+            reviewer.bottom.web.eval(build_topic_postpone_button_js(None))
     except Exception:
         pass
 
@@ -1568,6 +1540,8 @@ def _add_reviewer_button_visibility_menu(reviewer, menu) -> None:
         return
     profile = _active_profile()
     config = _load_addon_config(mw.addonManager, __name__)
+    preferences = configured_reviewer_button_visibility(config)
+    preferences["postpone"] = preferences["postpone"] and _configured_topic_postpone_enabled(config)
     menu.addSeparator()
 
     def on_toggle(key: str, checked: bool) -> None:
@@ -1580,6 +1554,8 @@ def _add_reviewer_button_visibility_menu(reviewer, menu) -> None:
         visibility = dict(updated.get("reviewer_button_visibility") or {})
         visibility[key] = checked
         updated["reviewer_button_visibility"] = visibility
+        if key == "postpone" and checked:
+            updated["topic_postpone_enabled"] = True
         _save_addon_config(mw.addonManager, __name__, updated)
         _sync_reviewer_button_visibility(reviewer)
 
@@ -1595,7 +1571,7 @@ def _add_reviewer_button_visibility_menu(reviewer, menu) -> None:
         _sync_reviewer_button_visibility(reviewer)
 
     add_reviewer_button_visibility_menu(
-        menu, configured_reviewer_button_visibility(config), on_toggle,
+        menu, preferences, on_toggle,
         group_visible=configured_reviewer_button_group_visible(config),
         on_group_toggle=on_group_toggle,
     )
@@ -1623,11 +1599,16 @@ def _incremento_link_handler(self, url: str) -> None:
     if url == "incremento_extract_card":
         _extract_card()
         return
-    if url == "incremento_topic_postpone":
+    if url.startswith("incremento_topic_postpone:"):
         card = getattr(self, "card", None)
-        if self.state == "question" and _reviewer_topic_postpone_enabled(card):
+        if (
+            mw.state == "review" and mw.reviewer is self
+            and self.state in ("question", "answer")
+            and card is not None and url == f"incremento_topic_postpone:{card.id}"
+            and _reviewer_topic_postpone_enabled(card)
+        ):
             _perform_topic_postpone(self, card)
-            return
+        return
     if url == "incremento_item_skip":
         card = getattr(self, "card", None)
         if self.state == "question" and _reviewer_item_skip_enabled(card):
@@ -7277,6 +7258,7 @@ def openSettingsFunction() -> None:
     # Reader controls and study layouts are saved directly, independently of Settings.
     latest_reader_config = _load_addon_config(mw.addonManager, __name__)
     for reader_preference in ('pdf_controls_collapsed_by_profile', 'epub_controls_collapsed_by_profile',
+                              'bookshelf_sort_by_profile',
                               'study_layout_by_profile', 'workspace_layouts', 'workspace_last_sessions',
                               'reader_default_highlight_color_by_profile', 'pdf_link_preview_size_by_profile'):
         cfg[reader_preference] = copy.deepcopy(latest_reader_config.get(reader_preference, {}))

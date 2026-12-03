@@ -17,6 +17,7 @@ from dataclasses import dataclass, replace
 from functools import lru_cache
 from itertools import combinations
 from pathlib import Path
+from types import SimpleNamespace
 try:
     from .bounded_cache import ByteLRU, thumbnail_window
 except ImportError:
@@ -33,6 +34,7 @@ from aqt.qt import (
     QDialogButtonBox,
     QEvent,
     QHBoxLayout,
+    QHeaderView,
     QIcon,
     QImage,
     QImageReader,
@@ -58,12 +60,15 @@ from aqt.qt import (
     QStyledItemDelegate,
     QSplitter,
     QTimer,
+    QTreeWidget,
+    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
     Qt,
     qconnect,
 )
 from aqt.utils import askUser, tooltip
+from PyQt6 import sip
 from PyQt6.QtPdf import QPdfDocument
 try:
     from ..backend.i18n import t, tn
@@ -86,6 +91,8 @@ try:
         PDF_COVER_FIELD,
         PDF_NOTE_TYPE,
         pdf_storage_abspath,
+        plan_pdf_source_deletion,
+        unlink_planned_pdf_sources,
     )
     from ..backend.epub_manager import (
         EPUB_COVER_FIELD,
@@ -94,6 +101,7 @@ try:
         epub_storage_abspath,
     )
     from ..backend.media_review import (
+        inspect_document_attachments,
         linked_media_attachment_card_ids,
         load_media_review_tree_snapshot,
     )
@@ -101,10 +109,14 @@ try:
     from ..backend.document_library_stats import load_document_statistics
     from ..backend.document_statistics import document_progress_from_collection
     from ..backend.priority_manager import configured_priority_lower_is_more_important, get_all_priorities, set_priorities
+    from ..backend.topic_scheduler import resolve_topic_card_classifier
 except ImportError:
-    from pdf_manager import PDF_COVER_FIELD, PDF_NOTE_TYPE, pdf_storage_abspath  # type: ignore
+    from pdf_manager import (  # type: ignore
+        PDF_COVER_FIELD, PDF_NOTE_TYPE, pdf_storage_abspath, plan_pdf_source_deletion, unlink_planned_pdf_sources,
+    )
     from epub_manager import EPUB_COVER_FIELD, EPUB_FILE_FIELD, EPUB_NOTE_TYPE, epub_storage_abspath  # type: ignore
     from media_review import (  # type: ignore
+        inspect_document_attachments,
         linked_media_attachment_card_ids,
         load_media_review_tree_snapshot,
     )
@@ -112,6 +124,7 @@ except ImportError:
     from document_library_stats import load_document_statistics  # type: ignore
     from document_statistics import document_progress_from_collection  # type: ignore
     from priority_manager import configured_priority_lower_is_more_important, get_all_priorities, set_priorities  # type: ignore
+    from topic_scheduler import resolve_topic_card_classifier  # type: ignore
 
 try:
     from .file_shell import reveal_local_file
@@ -668,6 +681,27 @@ class _DuplicateMatches(Mapping):
         peers.discard(index)
         return tuple(self.entries[peer] for peer in sorted(peers))
 
+    def without_cards(self, card_ids: set[int]):
+        """Prune cached candidates without reopening PDFs or expanding shared groups."""
+        removed = {self.members[card_id] for card_id in self.members.keys() & card_ids}
+        if not removed:
+            return self
+        fuzzy = {}
+        for index, peers in self.fuzzy.items():
+            if index not in removed and (remaining := peers - removed):
+                fuzzy[index] = remaining
+        groups = {}
+        remaining_groups = {}
+        for index, group in self.groups.items():
+            if index in removed:
+                continue
+            key = id(group)
+            if key not in remaining_groups:
+                remaining_groups[key] = tuple(peer for peer in group if peer not in removed)
+            if len(remaining_groups[key]) > 1:
+                groups[index] = remaining_groups[key]
+        return _DuplicateMatches(self.entries, fuzzy, groups)
+
 
 def _bookshelf_duplicate_matches(
     entries: list[_BookshelfEntry],
@@ -894,28 +928,6 @@ def _bookshelf_note_ids(entries: list[_BookshelfEntry]) -> tuple[int, ...]:
         note_ids.append(note_id)
         seen.add(note_id)
     return tuple(note_ids)
-
-
-def _bookshelf_attached_card_ids(
-    addon_dir: str,
-    profile: str,
-    entries: list[_BookshelfEntry],
-    *,
-    col,
-) -> tuple[int, ...]:
-    """Return distinct live cards linked through canonical attachment data."""
-    attached_by_document = _bookshelf_attachment_card_ids_by_document(
-        addon_dir,
-        profile,
-        entries,
-        col=col,
-    )
-    attached = {
-        card_id
-        for card_ids in attached_by_document.values()
-        for card_id in card_ids
-    }
-    return tuple(sorted(attached))
 
 
 def _bookshelf_attachment_card_ids_by_document(
@@ -1183,20 +1195,133 @@ class _BookshelfItemDelegate(QStyledItemDelegate):
 def _bookshelf_delete_confirmation(
     *,
     document_count: int,
-    attached_card_count: int,
     keep_one: bool,
+    source_files=(),
 ) -> str:
-    confirmation = (
-        tn("reader_bookshelf_delete_others_confirm", document_count)
-        if keep_one
-        else t("reader_bookshelf_delete_confirm")
-    )
-    if attached_card_count > 0:
-        confirmation += "\n\n" + tn(
-            "reader_bookshelf_delete_attached_warning",
-            attached_card_count,
+    if source_files:
+        from PyQt6.QtCore import QLocale
+
+        size = QLocale().formattedDataSize(sum(item.size for item in source_files), 1, QLocale.DataSizeFormat.DataSizeSIFormat)
+        return tn("reader_bookshelf_delete_pdf_sources_confirm", len(source_files), size=size)
+    if keep_one:
+        return tn("reader_bookshelf_delete_others_confirm", document_count)
+    if document_count > 1:
+        return tn("reader_bookshelf_delete_selected_confirm", document_count)
+    return t("reader_bookshelf_delete_confirm")
+
+
+class _BookshelfDeleteDialog(QDialog):
+    def __init__(self, parent, *, document_count: int, permanent: bool):
+        super().__init__(parent)
+        self.setObjectName("bookshelfDeleteReview")
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.setWindowTitle(t("reader_bookshelf_delete_review_title"))
+        self.resize(760, 460)
+        self._closed = False
+        qconnect(self.finished, self._mark_closed)
+
+        layout = QVBoxLayout(self)
+        self._summary = QLabel(t("reader_bookshelf_checking_attached_cards"))
+        self._summary.setWordWrap(True)
+        layout.addWidget(self._summary)
+        self._tree = QTreeWidget()
+        self._tree.setAccessibleName(t("reader_bookshelf_delete_review_title"))
+        self._tree.setHeaderLabels([t("reader_bookshelf_delete_review_document_card"),
+                                    t("reader_type"), t("reader_position"), t("reader_details")])
+        self._tree.setUniformRowHeights(True)
+        self._tree.header().setStretchLastSection(False)
+        self._tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self._tree.header().setResizeContentsPrecision(60)
+        for column in (1, 2, 3):
+            self._tree.header().setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+        layout.addWidget(self._tree, 1)
+        self._impact = QLabel()
+        self._impact.setWordWrap(True)
+        layout.addWidget(self._impact)
+
+        buttons = QDialogButtonBox(self)
+        self._delete = buttons.addButton(
+            t("reader_delete") if permanent else tn("reader_bookshelf_delete_review_action", document_count),
+            QDialogButtonBox.ButtonRole.DestructiveRole,
         )
-    return confirmation
+        self._delete.setObjectName("bookshelfConfirmDelete")
+        self._delete.setAutoDefault(False)
+        self._delete.setEnabled(False)
+        cancel = buttons.addButton(t("reader_cancel"), QDialogButtonBox.ButtonRole.RejectRole)
+        cancel.setDefault(True)
+        cancel.setFocus()
+        qconnect(self._delete.clicked, self.accept)
+        qconnect(buttons.rejected, self.reject)
+        layout.addWidget(buttons)
+
+    def _mark_closed(self, _result: int) -> None:
+        self._closed = True
+
+    def accept(self) -> None:
+        if self._delete.isEnabled():
+            super().accept()
+
+    def show_failure(self, message: str) -> None:
+        self._summary.setText(message)
+
+    def show_review(self, targets, rows_by_document, *, deleted_notes: set[int], impact: str, file_count: int) -> None:
+        try:
+            from .media_review_dialog import media_position_label
+            from .render_batches import build_in_batches
+        except ImportError:
+            from media_review_dialog import media_position_label
+            from render_batches import build_in_batches
+
+        occurrences = Counter(row["card_id"] for rows in rows_by_document.values() for row in rows)
+        includes_selected = any(row["note_id"] in deleted_notes for rows in rows_by_document.values() for row in rows)
+        if includes_selected:
+            summary = (tn("reader_bookshelf_delete_review_card_count", len(occurrences)) + "\n"
+                       + t("reader_bookshelf_delete_review_selected_warning"))
+        else:
+            summary = (tn("reader_bookshelf_delete_attached_warning", len(occurrences)) if occurrences
+                       else tn("reader_bookshelf_delete_review_card_count", 0))
+        self._summary.setText(summary)
+        self._impact.setText(impact)
+        if file_count:
+            self._delete.setText(tn("reader_bookshelf_delete_review_permanent_action", file_count))
+
+        first_book = None
+
+        def tree_items():
+            for entry in targets:
+                rows = rows_by_document[entry.card_id]
+                yield None, [entry.title, "", "", tn("reader_bookshelf_delete_review_card_count", len(rows))]
+                for row in rows:
+                    yield entry.kind.casefold(), row
+
+        def render(pair) -> None:
+            nonlocal parent_item, first_book
+            kind, row = pair
+            if kind is None:
+                parent_item = QTreeWidgetItem(self._tree, row)
+                font = self._tree.font()
+                font.setBold(True)
+                parent_item.setFont(0, font)
+                parent_item.setToolTip(0, row[0])
+                return
+            label = row["card_label"]
+            details = []
+            if occurrences[row["card_id"]] > 1:
+                details.append(t("reader_bookshelf_delete_review_shared"))
+            if row["note_id"] in deleted_notes:
+                details.append(t("reader_bookshelf_delete_review_selected_card"))
+            item = QTreeWidgetItem(parent_item, [
+                label, t("reader_topic") if row["is_topic"] else t("reader_item"),
+                media_position_label(kind, row["media_position"]), " · ".join(details),
+            ])
+            item.setToolTip(0, label)
+            if first_book is None:
+                first_book = parent_item
+                first_book.setExpanded(True)
+
+        parent_item = None
+        build_in_batches(tree_items(), render, valid=lambda: not self._closed and not sip.isdeleted(self),
+                         done=lambda: self._delete.setEnabled(True))
 
 
 def _without_bookshelf_notes(
@@ -1559,6 +1684,8 @@ class _DocumentBookshelfDialog(QDialog):
             self._profile = str(_active_profile() or "")
         except Exception:
             self._profile = ""
+        sort_preferences = config.get("bookshelf_sort_by_profile", {}).get(self._profile, {})
+        self._random_seed = sort_preferences.get("random_seed", 0)
         self._entries = (
             list(entries)
             if entries is not None
@@ -1726,10 +1853,12 @@ class _DocumentBookshelfDialog(QDialog):
             ("random", "reader_bookshelf_sort_random"),
         ):
             self._sort_combo.addItem(t(key), mode)
+        self._sort_combo.setCurrentIndex(self._sort_combo.findData(sort_preferences.get("mode", "title")))
         self._sort_combo.setAccessibleName(t("reader_bookshelf_sort_by"))
         self._sort_combo.setToolTip(t("reader_bookshelf_sort_hint"))
         sort_row.addWidget(self._sort_combo)
         self._reverse_sort_cb = QCheckBox(t("reader_bookshelf_reverse_order"))
+        self._reverse_sort_cb.setChecked(sort_preferences.get("reverse", False))
         sort_row.addWidget(self._reverse_sort_cb)
         self._shuffle_button = QPushButton(t("reader_bookshelf_shuffle_again"))
         self._shuffle_button.setEnabled(False)
@@ -1956,7 +2085,7 @@ class _DocumentBookshelfDialog(QDialog):
 
         self._update_duplicate_filter_state()
         self._reload_library_lists()
-        self._refresh()
+        self._sort_changed(remember=False)
         self._search.setFocus()
 
     def _configure_display(self, *_args) -> None:
@@ -2425,7 +2554,11 @@ class _DocumentBookshelfDialog(QDialog):
                 titles = {e.card_id: e.metadata_title for e in entries}
                 self._entries = [replace(e, metadata_title=titles.get(e.card_id, e.metadata_title))
                                  for e in self._entries]
-                self._duplicate_matches = matches
+                live_card_ids = {entry.card_id for entry in self._entries}
+                self._duplicate_matches = (
+                    matches.without_cards(set(titles) - live_card_ids)
+                    if isinstance(matches, _DuplicateMatches) else matches
+                )
                 self._update_duplicate_filter_state()
                 self._refresh()
                 if self._duplicates_only_cb.isChecked():
@@ -2498,7 +2631,21 @@ class _DocumentBookshelfDialog(QDialog):
             self._missing_files_filter_changed()
             tooltip(t("reader_bookshelf_file_check_failed"), parent=self)
 
-    def _sort_changed(self, *_args) -> None:
+    def _save_sort_preferences(self) -> None:
+        if not self._profile or not self._library_current():
+            return
+        try:
+            config = load_addon_config(mw.addonManager, _ADDON_PKG)
+            choice = {"mode": self._sort_combo.currentData(), "reverse": self._reverse_sort_cb.isChecked(),
+                      "random_seed": self._random_seed}
+            if config["bookshelf_sort_by_profile"].get(self._profile) == choice:
+                return
+            config["bookshelf_sort_by_profile"][self._profile] = choice
+            save_addon_config(mw.addonManager, _ADDON_PKG, config)
+        except Exception:
+            tooltip(t("settings_save_failed"), parent=self)
+
+    def _sort_changed(self, *_args, remember: bool = True) -> None:
         self._statistics_cancelled.set()
         self._statistics_cancelled = threading.Event()
         self._sort_generation += 1
@@ -2507,18 +2654,25 @@ class _DocumentBookshelfDialog(QDialog):
         self._shuffle_button.setEnabled(mode == "random")
         self._reverse_sort_cb.setEnabled(mode != "random")
         if mode == "random":
-            self._random_order = _shuffled_bookshelf_order(self._entries)
-        self._sort_reset_selection = True
+            if remember:
+                self._random_seed = random.getrandbits(63)
+            self._random_order = _shuffled_bookshelf_order(self._entries, rng=random.Random(self._random_seed))
+        if remember:
+            self._save_sort_preferences()
+        self._sort_reset_selection = remember
         self._refresh()
         if self._statistics_pending:
             self._start_statistics_scan()
 
     def _sort_direction_changed(self, *_args) -> None:
+        self._save_sort_preferences()
         self._sort_reset_selection = True
         self._refresh()
 
     def _shuffle_again(self, *_args) -> None:
-        self._random_order = _shuffled_bookshelf_order(self._entries)
+        self._random_seed = random.getrandbits(63)
+        self._random_order = _shuffled_bookshelf_order(self._entries, rng=random.Random(self._random_seed))
+        self._save_sort_preferences()
         self._sort_reset_selection = True
         self._refresh()
 
@@ -2559,7 +2713,7 @@ class _DocumentBookshelfDialog(QDialog):
             if not current():
                 return
             self._statistics_pending = False
-            self._sort_combo.setCurrentIndex(self._sort_combo.findData("title"))
+            self._refresh()
             tooltip(t("reader_bookshelf_statistics_failed"), parent=self)
 
         try:
@@ -2592,7 +2746,8 @@ class _DocumentBookshelfDialog(QDialog):
         popup.setCurrentIndex(completion_model.index(0, 0))
         self._tag_completer.complete()
 
-    def _refresh(self, *_args) -> None:
+    def _refresh(self, *_args, preserve_scroll: bool = False) -> None:
+        scroll_position = self._list.verticalScrollBar().value() if preserve_scroll else None
         current = self._list.currentItem()
         selected_card_ids = {entry.card_id for entry in self._selected_library_entries()}
         selected_card_ids.update(self._selection_restore_ids)
@@ -2752,10 +2907,16 @@ class _DocumentBookshelfDialog(QDialog):
                 self._list.setCurrentItem(selected_item, QItemSelectionModel.SelectionFlag.NoUpdate)
                 if not self._list.selectedItems() and selection_revision == self._selection_revision:
                     selected_item.setSelected(True)
-                self._list.scrollToItem(selected_item)
+                if not preserve_scroll:
+                    self._list.scrollToItem(selected_item)
             self._update_option_availability()
             self._update_book_details()
             self._selection_restore_ids.clear()
+            if scroll_position is not None:
+                # Lay out all batches before restoring the viewport; the selected
+                # book may now be elsewhere in the priority order.
+                self._list.doItemsLayout()
+                self._list.verticalScrollBar().setValue(scroll_position)
 
             QTimer.singleShot(0, self._prioritize_thumbnails)
 
@@ -2786,18 +2947,34 @@ class _DocumentBookshelfDialog(QDialog):
             self._list.setCurrentItem(item, QItemSelectionModel.SelectionFlag.ClearAndSelect)
 
         menu = QMenu(self)
+        selected = self._selected_library_entries()
+        selection_only = getattr(self, "_selection_only", False)
 
         def add_priority_action():
             action = menu.addAction(t("imports_priority_title") + "…")
             action.setEnabled(str(_active_profile() or "") == self._profile)
-            qconnect(action.triggered, lambda _checked=False, entries=tuple(self._selected_library_entries()):
-                     self._set_entry_priorities(entries))
+            qconnect(action.triggered, lambda _checked=False: self._set_entry_priorities(selected))
 
-        if len(self._selected_library_entries()) > 1:
+        def add_delete_sources_action(targets):
+            if not all(target.kind == _KIND_PDF and target.note_id > 0 for target in targets):
+                return
+            action = menu.addAction(t("reader_bookshelf_delete_pdf_sources"))
+            action.setEnabled(self._library_current() and not self._delete_check_in_progress)
+            qconnect(action.triggered, lambda _checked=False: self._confirm_delete_entries(
+                targets, delete_pdf_sources=True,
+            ))
+
+        if len(selected) > 1:
             action = menu.addAction(t("reader_library_add_selected_to_list"))
             action.setEnabled(self._add_to_list_button.isEnabled())
             qconnect(action.triggered, self._add_selected_to_list)
             add_priority_action()
+            if not selection_only:
+                action = menu.addAction(t("reader_delete_selected"))
+                action.setEnabled(self._library_current() and not self._delete_check_in_progress
+                                  and bool(_bookshelf_note_ids(selected)))
+                qconnect(action.triggered, lambda _checked=False: self._confirm_delete_entries(selected))
+                add_delete_sources_action(selected)
             menu.exec(self._list.viewport().mapToGlobal(position))
             return
         reveal_key = (
@@ -2825,7 +3002,7 @@ class _DocumentBookshelfDialog(QDialog):
             )
         add_priority_action()
         menu.addSeparator()
-        if getattr(self, "_selection_only", False):
+        if selection_only:
             menu.exec(self._list.viewport().mapToGlobal(position))
             return
         if entry.kind == _KIND_PDF:
@@ -2841,6 +3018,7 @@ class _DocumentBookshelfDialog(QDialog):
                 [target]
             ),
         )
+        add_delete_sources_action([entry])
 
         duplicates = tuple(
             candidate
@@ -2907,7 +3085,7 @@ class _DocumentBookshelfDialog(QDialog):
             selected = set(card_ids)
             self._entries = [replace(entry, priority=priority) if entry.card_id in selected else entry
                              for entry in self._entries]
-            self._refresh()
+            self._refresh(preserve_scroll=True)
             tooltip(t("root_reviewer_priority_set", priority=f"{priority:g}"), parent=self)
 
         def failed(_error):
@@ -2999,69 +3177,143 @@ class _DocumentBookshelfDialog(QDialog):
         entries: list[_BookshelfEntry],
         *,
         keep_one: bool = False,
+        delete_pdf_sources: bool = False,
     ) -> None:
         if self._delete_check_in_progress:
             tooltip(t("reader_bookshelf_attachment_check_busy"), parent=self)
             return
+        from aqt.operations import CollectionOp, QueryOp
+
         note_ids = _bookshelf_note_ids(entries)
-        if not note_ids:
+        captured_collection = mw.col
+        if not note_ids or captured_collection is None or not self._library_current():
             tooltip(t("reader_bookshelf_delete_unavailable"), parent=self)
             return
-        captured_profile = self._profile
+        addon_dir, captured_profile = self._addon_dir, self._profile
+        cancelled = self._pdf_metadata_cancelled
+        selected_notes = set(note_ids)
+        targets = [entry for entry in self._entries if entry.note_id in selected_notes]
+        if {entry.note_id for entry in targets} != selected_notes:
+            tooltip(t("reader_bookshelf_delete_unavailable"), parent=self)
+            return
+        pdf_selection = {}
+        if delete_pdf_sources:
+            pdf_selection = {entry.note_id: entry.source_filename for entry in targets if entry.kind == _KIND_PDF}
+            if len(pdf_selection) != len(note_ids):
+                tooltip(t("reader_bookshelf_delete_pdf_sources_unavailable"), parent=self)
+                return
+        documents = tuple((entry.card_id, entry.kind.casefold()) for entry in targets)
+        classifier = resolve_topic_card_classifier()
+        approved_rows = {}
+        approved_sources = ()
+        review_cancelled = threading.Event()
+        review = _BookshelfDeleteDialog(self, document_count=len(note_ids), permanent=delete_pdf_sources)
         self._delete_check_in_progress = True
-        tooltip(t("reader_bookshelf_checking_attached_cards"), parent=self)
 
-        def inspect(col) -> tuple[int, ...]:
-            return _bookshelf_attached_card_ids(
-                self._addon_dir,
-                captured_profile,
-                entries,
-                col=col,
+        def current() -> bool:
+            return (not cancelled.is_set() and not review_cancelled.is_set() and mw.col is captured_collection
+                    and str(_active_profile() or "") == captured_profile)
+
+        def attachments(col):
+            rows = inspect_document_attachments(
+                addon_dir, captured_profile, documents, col=col,
+                topic_classifier=classifier, cancelled=review_cancelled,
+            )
+            return {
+                card_id: sorted(attached,
+                                key=lambda row: (row["media_position"] is None, row["media_position"] or 0))
+                for card_id, attached in rows.items()
+            }
+
+        def inspect(col):
+            if col is not captured_collection or not current():
+                raise ValueError("Bookshelf collection changed")
+            sources = plan_pdf_source_deletion(addon_dir, captured_profile, col, pdf_selection) if delete_pdf_sources else ()
+            if delete_pdf_sources and not sources:
+                return {}, ()
+            return attachments(col), sources
+
+        def remove(col):
+            if col is not captured_collection or not current():
+                raise ValueError("Bookshelf collection changed")
+            if delete_pdf_sources and plan_pdf_source_deletion(addon_dir, captured_profile, col, pdf_selection) != approved_sources:
+                raise ValueError("The selected PDF files changed after confirmation.")
+            if attachments(col) != approved_rows or not current():
+                raise ValueError("The attached cards changed after confirmation.")
+            result = col.remove_notes(note_ids)
+            if not delete_pdf_sources:
+                return result
+            removed = unlink_planned_pdf_sources(addon_dir, captured_profile, approved_sources)
+            return SimpleNamespace(changes=getattr(result, "changes", result), removed=removed)
+
+        def deleted(result) -> None:
+            self._delete_check_in_progress = False
+            if not current():
+                return
+            if not delete_pdf_sources:
+                self._after_entries_deleted(note_ids)
+                return
+            message = t("reader_bookshelf_delete_pdf_sources_done", documents=len(note_ids), files=result.removed)
+            if result.removed < len(approved_sources):
+                message += "\n" + tn("reader_bookshelf_delete_pdf_sources_partial", len(approved_sources) - result.removed)
+            self._after_entries_deleted(note_ids, message=message)
+
+        def delete_failed(_error: Exception) -> None:
+            self._delete_check_in_progress = False
+            if current():
+                tooltip(t("reader_bookshelf_delete_pdf_sources_failed") if delete_pdf_sources
+                        else t("reader_bookshelf_delete_failed"), parent=self)
+
+        def reject_review() -> None:
+            review_cancelled.set()
+            self._delete_check_in_progress = False
+
+        def review_is_current() -> bool:
+            if review_cancelled.is_set() or sip.isdeleted(review):
+                return False
+            if not current():
+                review.reject()
+                if not cancelled.is_set():
+                    tooltip(t("reader_bookshelf_delete_profile_changed"), parent=self)
+                return False
+            return True
+
+        def checked(inspection) -> None:
+            nonlocal approved_rows, approved_sources
+            if not review_is_current():
+                return
+            approved_rows, approved_sources = inspection
+            if delete_pdf_sources and not approved_sources:
+                review.show_failure(t("reader_bookshelf_delete_pdf_sources_unavailable"))
+                return
+            review.show_review(
+                targets, approved_rows,
+                deleted_notes=selected_notes,
+                impact=_bookshelf_delete_confirmation(
+                    document_count=len(note_ids),
+                    keep_one=keep_one,
+                    source_files=approved_sources,
+                ),
+                file_count=len(approved_sources),
             )
 
-        def checked(attached_card_ids: tuple[int, ...]) -> None:
-            self._delete_check_in_progress = False
-            if self._pdf_metadata_cancelled.is_set():
+        def confirm_review() -> None:
+            if not current():
+                delete_failed(ValueError("Bookshelf collection changed"))
                 return
             try:
-                if str(_active_profile() or "") != captured_profile:
-                    tooltip(
-                        t("reader_bookshelf_delete_profile_changed"),
-                        parent=self,
-                    )
-                    return
-                confirmation = _bookshelf_delete_confirmation(
-                    document_count=len(note_ids),
-                    attached_card_count=len(attached_card_ids),
-                    keep_one=keep_one,
-                )
-                if not askUser(confirmation, parent=self):
-                    return
-
-                from aqt.operations.note import remove_notes
-
-                remove_notes(parent=self, note_ids=note_ids).success(
-                    lambda _result, deleted=note_ids: self._after_entries_deleted(
-                        deleted
-                    )
-                ).run_in_background()
-            except RuntimeError:
-                return
+                CollectionOp(self, remove).success(deleted).failure(delete_failed).run_in_background()
+            except Exception as error:
+                delete_failed(error)
 
         def failed(_error: Exception) -> None:
-            self._delete_check_in_progress = False
-            if self._pdf_metadata_cancelled.is_set():
-                return
-            try:
-                tooltip(
-                    t("reader_bookshelf_attachment_check_failed"),
-                    parent=self,
-                )
-            except RuntimeError:
-                return
+            if review_is_current():
+                review.show_failure(t("reader_bookshelf_delete_pdf_sources_failed") if delete_pdf_sources
+                                    else t("reader_bookshelf_attachment_check_failed"))
 
-        from aqt.operations import QueryOp
-
+        qconnect(review.rejected, reject_review)
+        qconnect(review.accepted, confirm_review)
+        review.open()
         try:
             QueryOp(
                 parent=self,
@@ -3071,9 +3323,7 @@ class _DocumentBookshelfDialog(QDialog):
         except Exception:
             failed(RuntimeError("attachment check could not start"))
 
-    def _after_entries_deleted(self, note_ids: tuple[int, ...]) -> None:
-        self._statistics_cancelled.set()
-        self._statistics_cache.clear()
+    def _after_entries_deleted(self, note_ids: tuple[int, ...], *, message: str = "") -> None:
         deleted = set(note_ids)
         deleted_card_ids = {
             entry.card_id for entry in self._entries if entry.note_id in deleted
@@ -3082,18 +3332,17 @@ class _DocumentBookshelfDialog(QDialog):
         self._attachment_checked_card_ids.difference_update(deleted_card_ids)
         for card_id in deleted_card_ids:
             self._attachment_counts.pop(card_id, None)
-        try:
-            self._duplicate_matches = {}
-            self._metadata_scan_pending = True
-            self._start_pdf_metadata_scan()
+            self._book_summaries.pop(card_id, None)
+        if isinstance(self._duplicate_matches, _DuplicateMatches):
+            self._duplicate_matches = self._duplicate_matches.without_cards(deleted_card_ids)
+        with QSignalBlocker(self._duplicates_only_cb):
             self._update_duplicate_filter_state()
-            self._sort_changed()
-            tooltip(
-                tn("reader_bookshelf_deleted_count", len(note_ids)),
-                parent=self,
-            )
-        except RuntimeError:
-            return
+        self._statistics_cache.clear()
+        if self._sort_combo.currentData() in _STATISTIC_SORTS:
+            self._sort_changed(remember=False)
+        else:
+            self._refresh(preserve_scroll=True)
+        tooltip(message or tn("reader_bookshelf_deleted_count", len(note_ids)), parent=self)
 
     def _release_thumbnails(self, *_args) -> None:
         """Keep selected entry data for the opener, without retaining its pixels."""

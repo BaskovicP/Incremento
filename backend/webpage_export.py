@@ -3,9 +3,14 @@
 from html import escape
 import json
 import re
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urlsplit
 
 from bs4 import BeautifulSoup, Comment
+
+try:
+    from .webpage_resources import resolve_webpage_reference
+except ImportError:
+    from webpage_resources import resolve_webpage_reference
 
 MAX_HTML_BYTES = 16 * 1024 * 1024
 _ARTICLE_CSS = """@page { size: A4; margin: 18mm 17mm; }
@@ -34,7 +39,7 @@ def _target(reference: str, base_url: str) -> str:
     if reference.startswith("#"):
         return reference
     try:
-        result = urljoin(base_url, reference)
+        result = resolve_webpage_reference(reference, base_url)
         parts = urlsplit(result)
         if parts.scheme.lower() in {"http", "https"} and parts.hostname and not parts.username and not parts.password:
             return result

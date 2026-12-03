@@ -3,6 +3,24 @@ import pytest
 
 
 @pytest.mark.parametrize('value,expected', [
+    (None, {}), ([], {}),
+    ({'A': {'mode': 'priority', 'reverse': True, 'random_seed': 42}},
+     {'A': {'mode': 'priority', 'reverse': True, 'random_seed': 42}}),
+    ({'A': {'mode': [], 'reverse': 'false', 'random_seed': True}, '': {}, 'B': None},
+     {'A': {'mode': 'title', 'reverse': False, 'random_seed': 0}}),
+])
+def test_bookshelf_sort_preferences_normalize_without_mutating_input(value, expected):
+    from copy import deepcopy
+    raw = {'bookshelf_sort_by_profile': value, 'future': {'keep': True}}
+    original = deepcopy(raw)
+    normalized = config_service.normalize_config(raw)
+    assert normalized['bookshelf_sort_by_profile'] == expected
+    assert normalized['future'] == {'keep': True}
+    assert raw == original
+    assert config_service.normalize_config(normalized) == normalized
+
+
+@pytest.mark.parametrize('value,expected', [
     (None, ['read_progress', 'cards_created', 'page_count']),
     ('tags', ['read_progress', 'cards_created', 'page_count']),
     ({'tags': True}, ['read_progress', 'cards_created', 'page_count']),

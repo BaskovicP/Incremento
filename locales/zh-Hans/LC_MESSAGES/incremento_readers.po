@@ -2386,6 +2386,60 @@ msgstr "删除文档…"
 msgid "reader_bookshelf_delete_other_duplicates"
 msgstr "删除其他可能的重复项…"
 
+msgid "reader_bookshelf_delete_review_title"
+msgstr "检查待删除的文档"
+
+msgid "reader_bookshelf_delete_review_document_card"
+msgstr "文档或卡片"
+
+msgid "reader_bookshelf_delete_review_card_count"
+msgid_plural "reader_bookshelf_delete_review_card_count_plural"
+msgstr[0] "{count} 张关联卡片"
+
+msgid "reader_bookshelf_delete_review_shared"
+msgstr "共用"
+
+msgid "reader_bookshelf_delete_review_selected_card"
+msgstr "已选中删除"
+
+msgid "reader_bookshelf_delete_review_selected_warning"
+msgstr "标记为已选中删除的卡片属于此次选中的文档记录。其他关联卡片会留在 Anki 中，但指向已删除文档的链接可能失效。"
+
+msgid "reader_bookshelf_delete_review_action"
+msgid_plural "reader_bookshelf_delete_review_action_plural"
+msgstr[0] "删除 {count} 条文档记录"
+
+msgid "reader_bookshelf_delete_review_permanent_action"
+msgid_plural "reader_bookshelf_delete_review_permanent_action_plural"
+msgstr[0] "永久删除 {count} 个 PDF 文件"
+
+msgid "reader_bookshelf_delete_pdf_sources"
+msgstr "删除文档及源 PDF…"
+
+msgid "reader_bookshelf_delete_pdf_sources_confirm"
+msgid_plural "reader_bookshelf_delete_pdf_sources_confirm_plural"
+msgstr[0] "要从 Anki 移除所选文档并永久删除 {count} 个源 PDF 文件（{size}）吗？\n\nAnki 的撤销操作只能恢复笔记和卡片。恢复已删除的 PDF 需要备份。共用或无法访问的文件不计入总数。"
+
+msgid "reader_bookshelf_delete_pdf_sources_unavailable"
+msgstr "没有可永久删除的源 PDF。使用普通删除操作可以仅从 Anki 移除文档。"
+
+msgid "reader_bookshelf_delete_pdf_sources_failed"
+msgstr "无法删除所选文档及 PDF。请刷新书架后重试。"
+
+msgid "reader_bookshelf_delete_pdf_sources_done"
+msgstr "已从 Anki 移除 {documents} 份文档，永久删除 {files} 个源 PDF。"
+
+msgid "reader_bookshelf_delete_pdf_sources_partial"
+msgid_plural "reader_bookshelf_delete_pdf_sources_partial_plural"
+msgstr[0] "有 {count} 个已确认的 PDF 无法删除。请先撤销以恢复文档，再重试。"
+
+msgid "reader_bookshelf_delete_selected_confirm"
+msgid_plural "reader_bookshelf_delete_selected_confirm_plural"
+msgstr[0] "从 Anki 中删除 {count} 份文档？\n\n所选文档的笔记和卡片将被删除。托管的源文件会保留，以便使用 Anki 的撤销功能恢复文档。"
+
+msgid "reader_bookshelf_delete_failed"
+msgstr "Anki 无法删除所选文档。请刷新书架后重试。"
+
 msgid "reader_bookshelf_delete_others_confirm"
 msgid_plural "reader_bookshelf_delete_others_confirm_plural"
 msgstr[0] "从 Anki 中删除其他 {count} 个可能的重复项？\n\n其笔记和卡片将被删除；所选文档会保留。托管的源文件会保留，以便 Anki 撤销操作能够安全恢复文档。"
@@ -3437,6 +3491,10 @@ msgstr "搜索或输入网址"
 #. Selected-text search popup
 msgid "selection_search_invalid_address"
 msgstr "请输入有效的 HTTP 或 HTTPS 网址。"
+
+#. Selected-text search popup
+msgid "selection_search_bookmarks"
+msgstr "书签"
 
 #. Embedded PDF image copy
 msgid "reader_pdf_copy_embedded_image"
