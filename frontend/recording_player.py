@@ -6,10 +6,12 @@ try:
     from ..backend.i18n import t
     from ..backend.study_resources import file_signature
     from ..backend.recording_links import validate_segment
+    from .study_resource_titles import display_resource_title
 except ImportError:
     from backend.i18n import t
     from backend.study_resources import file_signature
     from backend.recording_links import validate_segment
+    from frontend.study_resource_titles import display_resource_title
 
 
 def timestamp(seconds):
@@ -155,7 +157,7 @@ class RecordingPlayer(QWidget):
         except (OSError, ValueError):
             self.fail()
             return
-        self._status(self.recording['title'], routine=True)
+        self._status(display_resource_title(self.recording['title']), routine=True)
         self.media.play()
 
     def toggle_play(self):

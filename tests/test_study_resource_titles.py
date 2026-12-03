@@ -1,4 +1,11 @@
-from frontend.study_resource_titles import display_resource_title
+from frontend.study_resource_titles import display_title, display_resource_title
+
+
+def test_anki_html_titles_render_as_plain_display_text():
+    assert display_title('Atlas &amp; Maps') == 'Atlas & Maps'
+    assert display_title('<b>Atlas</b> &amp; Maps') == 'Atlas & Maps'
+    assert display_title('Physics &lt;b&gt;Review&lt;/b&gt; &amp; Notes') == 'Physics <b>Review</b> & Notes'
+    assert display_resource_title('Atlas &amp; Maps') == 'Atlas & Maps'
 
 
 def test_bibliographic_filename_displays_the_book_title_without_changing_ordinary_titles():

@@ -1,4 +1,6 @@
 """Native widgets for the approved compact resource picker and inline file rows."""
+from html import escape as html_escape
+
 from aqt.qt import (QCheckBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
                     QPushButton, QScrollArea, QShortcut, QKeySequence, QSize, QSizePolicy,
                     QSpinBox, QStyle, QVBoxLayout, QWidget, Qt, QEvent, QPainter, QIcon, pyqtSignal)
@@ -13,6 +15,14 @@ except ImportError:
     from frontend.study_resource_titles import display_resource_title
 
 
+def tooltip_html(text):
+    """Render arbitrary display text as literal Qt rich-text tooltip content."""
+    text = str(text or '')
+    if not text:
+        return ''
+    return '<qt>' + html_escape(text).replace('\n', '<br>') + '</qt>'
+
+
 class ElidedLabel(QLabel):
     """Keep the full accessible title while preventing filenames from widening a pane."""
     def __init__(self, text='', parent=None):
@@ -23,7 +33,7 @@ class ElidedLabel(QLabel):
 
     def setText(self, text):
         super().setText(text)
-        self.setToolTip(text)
+        self.setToolTip(tooltip_html(text))
         self.setAccessibleName(text)
 
     def displayedText(self):
@@ -213,7 +223,7 @@ class ResourcePicker(QWidget):
                 button.setObjectName('study-picker-resource')
                 button.setEnabled(entry['available'])
                 button.setAccessibleName(entry['title'] + ' · ' + entry['detail'])
-                button.setToolTip(entry.get('full_title', entry['title']) + '\n' + entry['detail'])
+                button.setToolTip(tooltip_html(entry.get('full_title', entry['title']) + '\n' + entry['detail']))
                 body = QHBoxLayout(button)
                 body.setContentsMargins(12, 9, 12, 9)
                 icon = QLabel(button)
@@ -250,7 +260,7 @@ class ResourcePicker(QWidget):
         self.detail.setText(caption_detail if active and caption_detail else active['detail'] if active else placeholder)
         self.toggle_button.setAccessibleName(self.currentText())
         self.toggle_button.setAccessibleDescription(t('study_choose_resources'))
-        self.toggle_button.setToolTip((active.get('full_title', active['title']) + '\n' + self.detail.text()) if active else self.currentText())
+        self.toggle_button.setToolTip(tooltip_html((active.get('full_title', active['title']) + '\n' + self.detail.text()) if active else self.currentText()))
         for position, button in enumerate(self.resource_buttons):
             button.setProperty('selected', position == self._index)
             button.findChild(QLabel, 'study-picker-check').setVisible(position == self._index)
@@ -289,13 +299,12 @@ class LibraryResourceRow(QFrame):
         heading = QHBoxLayout()
         heading.setSpacing(10)
         self.check_box = QCheckBox(self)
-        self.check_box.setAccessibleName(row['title'])
+        self.check_box.setAccessibleName(display_resource_title(row['title']))
         self.check_box.setEnabled(row['available'])
         heading.addWidget(self.check_box, 0, Qt.AlignmentFlag.AlignTop)
         copy = QVBoxLayout()
         copy.setSpacing(3)
         self.title = ElidedLabel(display_resource_title(row['title']), self)
-        self.title.setToolTip(row['title'])
         self.title.setObjectName('study-picker-title')
         self.kind_label = QLabel(t('study_kind_' + row['kind']) +
             ('' if row['available'] else ' · ' + t('study_missing')), self)
@@ -356,7 +365,7 @@ class LibraryResourceRow(QFrame):
             label = QLabel(t(key), host)
             label.setObjectName('study-picker-detail')
             label.setBuddy(editor)
-            editor.setAccessibleName(t(key) + ' · ' + self.row['title'])
+            editor.setAccessibleName(t(key) + ' · ' + display_resource_title(self.row['title']))
             layout.addWidget(label)
             layout.addWidget(editor)
             self.field_hosts.append(host)
