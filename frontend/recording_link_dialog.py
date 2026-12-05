@@ -14,12 +14,14 @@ try:
                                           add_recording_link, replace_recording_link)
     from ..backend.study_resources import list_recordings, resolve_recording, resolve_document, file_signature
     from .recording_player import RecordingPlayer, timestamp
+    from .study_resource_titles import display_resource_title, display_title
 except ImportError:
     from backend.i18n import t
     from backend.paths import get_active_profile
     from backend.recording_links import normalize_source, validate_segment, add_recording_link, replace_recording_link
     from backend.study_resources import list_recordings, resolve_recording, resolve_document, file_signature
     from frontend.recording_player import RecordingPlayer, timestamp
+    from frontend.study_resource_titles import display_resource_title, display_title
 
 _ADDON_DIR = str(Path(__file__).resolve().parent.parent)
 _dialogs = []
@@ -173,7 +175,7 @@ class RecordingLinkDialog(QDialog):
                 from .study_workspace import source_label
             except ImportError:
                 from study_workspace import source_label
-            title = (self.source_snapshot or {}).get('title', '')
+            title = display_resource_title((self.source_snapshot or {}).get('title', ''))
             self.summary.setText(' · '.join(filter(None, (title, source_label(self.source), self.source['quote']))))
             self.status.setText(t('study_library_limited' if truncated else 'study_choose_recording'))
             self.filter_rows()
@@ -181,10 +183,15 @@ class RecordingLinkDialog(QDialog):
 
     def filter_rows(self, *_):
         query = self.search.text().strip().casefold()
-        self.visible_rows = [row for row in self.rows if query in row['title'].casefold()]
+        self.visible_rows = [
+            row for row in self.rows
+            if (query in row['title'].casefold()
+                or query in display_title(row['title']).casefold()
+                or query in display_resource_title(row['title']).casefold())
+        ]
         self.list.clear()
         for row in self.visible_rows:
-            self.list.addItem(row['title'] + ('' if row['available'] else ' · ' + t('study_missing')))
+            self.list.addItem(display_resource_title(row['title']) + ('' if row['available'] else ' · ' + t('study_missing')))
         if self.visible_rows:
             selected = next((i for i, row in enumerate(self.visible_rows)
                 if self.existing and row['card_id'] == self.existing['recording_card_id']), 0)
@@ -200,7 +207,7 @@ class RecordingLinkDialog(QDialog):
         def ready(recording):
             self.recording = recording
             if not self.label.text():
-                self.label.setText(recording['title'])
+                self.label.setText(display_resource_title(recording['title']))
             # The picker previews the whole file. Saved segment fields may refer
             # to a longer, missing recording that the user is repairing.
             self.player.load(recording)

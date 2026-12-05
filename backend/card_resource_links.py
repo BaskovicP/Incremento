@@ -38,10 +38,13 @@ def pdf_page_count(path):
         document.close()
 
 
+def _plain_text(raw):
+    return ' '.join(unescape(re.sub('<[^>]*>', ' ', str(raw or ''))).split())[:240]
+
+
 def card_summary(collection, card_id):
     note = collection.get_note(collection.get_card(card_id).nid)
-    text = str(next(iter(note.fields), ''))[:4000]
-    return ' '.join(unescape(re.sub('<[^>]*>', ' ', text)).split())[:240]
+    return _plain_text(str(next(iter(note.fields), ''))[:4000])
 
 
 def load_resource_library(addon_dir, profile, collection):
@@ -93,7 +96,7 @@ def _validated(addon_dir, profile, collection, selection):
             snapshot = resolve_recording(addon_dir, profile, collection, row.get('card_id'))
             row['start'], row['end'] = validate_segment(row.get('start', 0), row.get('end'),
                                                        duration=row.get('duration'))
-            row['label'] = row['label'] or snapshot['title'][:240]
+            row['label'] = row['label'] or _plain_text(snapshot['title']) or snapshot['title'][:240]
         if raw.get('snapshot') is not None:
             expected = raw['snapshot']
             if (snapshot['path'] != expected['path'] or file_signature(snapshot['path']) != tuple(expected['signature'])):

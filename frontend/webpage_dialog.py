@@ -452,13 +452,13 @@ class WebpagePdfResultDialog(QDialog):
         layout = QVBoxLayout(self)
         message = QLabel(_t("root_webpage_pdf_added", title=title))
         message.setTextFormat(Qt.TextFormat.PlainText)
-        message.setWordWrap(True)
         message.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
+        message.setWordWrap(True)
         layout.addWidget(message)
         self._status_lbl = QLabel("")
         self._status_lbl.setTextFormat(Qt.TextFormat.PlainText)
-        self._status_lbl.setWordWrap(True)
         self._status_lbl.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
+        self._status_lbl.setWordWrap(True)
         layout.addWidget(self._status_lbl)
 
         buttons = QHBoxLayout()
@@ -487,8 +487,8 @@ class WebpagePdfResultDialog(QDialog):
 class _BrowserVerificationHelp(QLabel):
     def __init__(self):
         super().__init__(_t("imports_webpage_browser_help"))
-        self.setWordWrap(True)
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
+        self.setWordWrap(True)
 
     def resizeEvent(self, event):  # noqa: N802 - Qt API
         super().resizeEvent(event)
@@ -606,8 +606,8 @@ class WebpageToPdfDialog(QDialog):
         # same width it will draw, even when the details column grows.
         self._status_lbl = QLabel("")
         self._status_lbl.setTextFormat(Qt.TextFormat.PlainText)
-        self._status_lbl.setWordWrap(True)
         self._status_lbl.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
+        self._status_lbl.setWordWrap(True)
         content.addWidget(self._status_lbl)
 
         content.addWidget(_BrowserVerificationHelp())
@@ -638,6 +638,11 @@ class WebpageToPdfDialog(QDialog):
 
         self._import_btn.clicked.connect(self._on_import)
         self._cancel_btn.clicked.connect(self._cancel_or_close)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        # Qt's default top-level minimum ignores the height needed at this width.
+        self.setMinimumHeight(self.layout().totalHeightForWidth(self.width()))
 
     # ── Slots ─────────────────────────────────────────────────────────────────
 
