@@ -226,6 +226,7 @@ def test_pdf_focus_keeps_the_live_webengine_document_and_selection():
         import sys, types
         from PyQt6 import QtCore, QtWidgets
         from PyQt6.QtCore import QCoreApplication, QEvent, QEventLoop, QTimer, Qt
+        from PyQt6.QtQuick import QQuickWindow, QSGRendererInterface
         from PyQt6.QtWidgets import QApplication, QDockWidget, QMainWindow, QPushButton, QVBoxLayout, QWidget
         from PyQt6.QtWebEngineWidgets import QWebEngineView
         from PyQt6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile
@@ -236,11 +237,12 @@ def test_pdf_focus_keeps_the_live_webengine_document_and_selection():
         sys.modules['aqt'] = types.ModuleType('aqt')
         sys.modules['aqt.qt'] = qt
         from frontend.pdf_focus_mode import PdfFocusMode
+        QQuickWindow.setGraphicsApi(QSGRendererInterface.GraphicsApi.Software)
         app = QApplication(['pdf-focus-webengine-test'])
         profile = QWebEngineProfile()
         page = QWebEnginePage(profile)
-        # Initialize Chromium in a standalone page before attaching the view.
-        # This keeps the initial load independent of the headless dock surface.
+        # Dispatch the first load from Qt's event loop before attaching the
+        # standalone page to the headless dock's view.
         loop = QEventLoop()
         loads = []
         page.loadFinished.connect(lambda ok: (loads.append(ok), loop.quit()))
@@ -248,7 +250,7 @@ def test_pdf_focus_keeps_the_live_webengine_document_and_selection():
         timeout.setSingleShot(True)
         timeout.timeout.connect(loop.quit)
         timeout.start(8000)
-        page.setHtml('<p id="excerpt">Selected PDF text</p>')
+        QTimer.singleShot(0, lambda: page.setHtml('<p id="excerpt">Selected PDF text</p>'))
         loop.exec()
         assert loads == [True]
         timeout.stop()
@@ -303,8 +305,7 @@ def test_pdf_focus_keeps_the_live_webengine_document_and_selection():
     result = subprocess.run(
         [sys.executable, '-X', 'faulthandler', '-c', script], cwd=Path(__file__).resolve().parents[1],
         env={**os.environ, 'QT_QPA_PLATFORM': 'minimal', 'QTWEBENGINE_DISABLE_SANDBOX': '1',
-             'QT_QUICK_BACKEND': 'software',
-             'QTWEBENGINE_CHROMIUM_FLAGS': '--disable-gpu --disable-gpu-compositing'},
+             'QTWEBENGINE_CHROMIUM_FLAGS': '--disable-gpu --disable-gpu-compositing --disable-software-rasterizer --use-gl=disabled'},
         capture_output=True, text=True, timeout=25,
     )
     assert result.returncode == 0, result.stdout + result.stderr
