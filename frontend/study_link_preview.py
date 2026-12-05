@@ -109,6 +109,7 @@ class LinkPreviewPanel(QFrame):
         self.media_title = ElidedLabel('', self)
         self.media_title.setObjectName('study-picker-title')
         self.media_detail = QLabel('', self)
+        self.media_detail.setTextFormat(Qt.TextFormat.PlainText)
         self.media_detail.setObjectName('study-picker-detail')
         self.media_detail.setWordWrap(True)
         outer.addWidget(self.media_title)

@@ -160,3 +160,12 @@ def test_editing_a_legacy_card_reference_preserves_its_existing_long_excerpt(tmp
     links.save_card_resource_links(str(tmp_path), 'A', col, 1,
         [dict(kind='pdf', card_id=7, page=4, label=excerpt.strip(), link_id=link_id)])
     assert list_document_links(str(tmp_path), 'A', 1)[0]['quote'] == excerpt.strip()
+
+
+def test_blank_recording_label_defaults_to_plain_text_title(tmp_path, monkeypatch):
+    links, col = setup_resources(tmp_path, monkeypatch)
+    monkeypatch.setattr(links, 'resolve_recording', lambda *a: dict(
+        path=str(tmp_path / 'lecture.mp4'), title='<b>Atlas</b> &amp; Maps', kind='video'))
+    links.save_card_resource_links(str(tmp_path), 'A', col, 1, [dict(kind='video', card_id=8, start=5.)])
+    rows = list_recording_links(str(tmp_path), 'A', source=dict(kind='card', card_id=1))
+    assert rows[0]['label'] == 'Atlas & Maps'
