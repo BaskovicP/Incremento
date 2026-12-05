@@ -229,9 +229,6 @@ def test_pdf_focus_keeps_the_live_webengine_document_and_selection():
         from PyQt6.QtWidgets import QApplication, QDockWidget, QMainWindow, QPushButton, QVBoxLayout, QWidget
         from PyQt6.QtWebEngineWidgets import QWebEngineView
         from PyQt6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile
-        from PyQt6.QtQuick import QQuickWindow, QSGRendererInterface
-        # Match Anki's software renderer; offscreen macOS has no GPU surface.
-        QQuickWindow.setGraphicsApi(QSGRendererInterface.GraphicsApi.Software)
         qt = types.ModuleType('aqt.qt')
         for module in (QtCore, QtWidgets):
             for name in dir(module):
@@ -240,6 +237,22 @@ def test_pdf_focus_keeps_the_live_webengine_document_and_selection():
         sys.modules['aqt.qt'] = qt
         from frontend.pdf_focus_mode import PdfFocusMode
         app = QApplication(['pdf-focus-webengine-test'])
+        profile = QWebEngineProfile()
+        page = QWebEnginePage(profile)
+        # Initialize Chromium in a standalone page before attaching the view.
+        # This keeps the initial load independent of the headless dock surface.
+        loop = QEventLoop()
+        loads = []
+        page.loadFinished.connect(lambda ok: (loads.append(ok), loop.quit()))
+        timeout = QTimer()
+        timeout.setSingleShot(True)
+        timeout.timeout.connect(loop.quit)
+        timeout.start(8000)
+        page.setHtml('<p id="excerpt">Selected PDF text</p>')
+        loop.exec()
+        assert loads == [True]
+        timeout.stop()
+
         main = QMainWindow()
         main.resize(1000, 700)
         main.setCentralWidget(QWidget())
@@ -252,27 +265,10 @@ def test_pdf_focus_keeps_the_live_webengine_document_and_selection():
         main.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
         view = QWebEngineView()
         view.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
-        profile = QWebEngineProfile(view)
-        view.setPage(QWebEnginePage(profile, view))
+        view.setPage(page)
         mode = PdfFocusMode(main, dock, view)
-        # Geometry/visibility is covered above with real rendered Qt widgets.
-        # Keep this browser host unshown. Use Qt's minimal platform below:
-        # macOS's offscreen compositor can crash during the initial page load,
-        # before any focus change. Disable rendering for this DOM-only test;
-        # the real page still exercises reparenting and selection preservation.
         mode.present(eligible=True, title='Synthetic document')
-        loop = QEventLoop()
-        loads = []
-        view.loadFinished.connect(lambda ok: (loads.append(ok), loop.quit()))
-        timeout = QTimer()
-        timeout.setSingleShot(True)
-        timeout.timeout.connect(loop.quit)
-        timeout.start(8000)
-        view.setHtml('<p id="excerpt">Selected PDF text</p>')
-        loop.exec()
-        assert loads == [True]
-        timeout.stop()
-        page = view.page()
+
         def js(code):
             values = []
             pending = QEventLoop()
@@ -287,9 +283,10 @@ def test_pdf_focus_keeps_the_live_webengine_document_and_selection():
         js('window.readerToken = "preserved"; const r=document.createRange();'
            'r.selectNodeContents(document.getElementById("excerpt"));'
            'getSelection().removeAllRanges(); getSelection().addRange(r);')
-        for _ in range(2):
-            mode.request_enabled(not mode.enabled)
+        for enabled in (True, False):
+            mode.request_enabled(enabled)
             app.processEvents()
+            assert mode.active is enabled
             assert view.page() is page
             assert js('[window.readerToken, getSelection().toString()]') == ['preserved', 'Selected PDF text']
             assert loads == [True], 'Changing focus must not reload the PDF page'
@@ -304,9 +301,10 @@ def test_pdf_focus_keeps_the_live_webengine_document_and_selection():
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     ''')
     result = subprocess.run(
-        [sys.executable, '-c', script], cwd=Path(__file__).resolve().parents[1],
+        [sys.executable, '-X', 'faulthandler', '-c', script], cwd=Path(__file__).resolve().parents[1],
         env={**os.environ, 'QT_QPA_PLATFORM': 'minimal', 'QTWEBENGINE_DISABLE_SANDBOX': '1',
-             'QTWEBENGINE_CHROMIUM_FLAGS': '--disable-gpu --disable-gpu-compositing --disable-software-rasterizer --use-gl=disabled'},
+             'QT_QUICK_BACKEND': 'software',
+             'QTWEBENGINE_CHROMIUM_FLAGS': '--disable-gpu --disable-gpu-compositing'},
         capture_output=True, text=True, timeout=25,
     )
     assert result.returncode == 0, result.stdout + result.stderr

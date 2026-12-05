@@ -50,6 +50,13 @@ def test_unmarking_a_legacy_prefix_page_does_not_unread_the_rest_or_erase_views(
     assert coverage.coverage_summary(*args, total=100, legacy_read=10)['marked'] == 10
 
 
+def test_coverage_subtraction_handles_exclusions_spanning_several_saved_ranges():
+    assert coverage.subtract_ranges(
+        [[1, 4], [6, 8], [11, 16], [20, 25], [30, 34]],
+        [[0, 1], [3, 12], [13, 14], [16, 20], [24, 34]],
+    ) == [[1, 3], [12, 13], [14, 16], [20, 24]]
+
+
 def test_coverage_follows_canonical_rebinding_and_survives_statistics_reset(tmp_path):
     root = str(tmp_path)
     conn = db.get_connection(root, 'A')

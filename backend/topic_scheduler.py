@@ -440,37 +440,6 @@ def _card_in_topics_deck(
         return False
 
 
-def _card_note_type_name(card) -> str:
-    try:
-        note = card.note()
-    except Exception:
-        return ""
-
-    try:
-        note_type = note.note_type()
-        if isinstance(note_type, dict):
-            return str(note_type.get("name") or "").strip()
-    except Exception:
-        pass
-
-    try:
-        model = getattr(note, "_model", None)
-        if isinstance(model, dict):
-            return str(model.get("name") or "").strip()
-    except Exception:
-        pass
-
-    return ""
-
-
-def _card_tags(card) -> set[str]:
-    try:
-        note = card.note()
-    except Exception:
-        return set()
-    return _normalized_note_tags(note)
-
-
 def _note_type_name(note) -> str:
     if note is None:
         return ""
@@ -500,36 +469,6 @@ def _normalized_note_tags(note) -> set[str]:
         }
     except Exception:
         return set()
-
-
-def _card_matches_enabled_type(card, enabled_types: dict[str, bool]) -> bool:
-    note_type_name = _card_note_type_name(card)
-    if not note_type_name:
-        return False
-    for key, enabled in enabled_types.items():
-        if enabled and note_type_name in _TOPIC_TYPE_NOTE_TYPES.get(key, set()):
-            return True
-    return False
-
-
-def _card_matches_topic_tags(card, topic_tags: list[str]) -> bool:
-    if not topic_tags:
-        return False
-    card_tags = _card_tags(card)
-    if not card_tags:
-        return False
-    wanted = {tag.lower() for tag in topic_tags if str(tag or "").strip()}
-    return bool(card_tags & wanted)
-
-
-def _card_matches_item_tags(card, item_tags: list[str]) -> bool:
-    if not item_tags:
-        return False
-    card_tags = _card_tags(card)
-    if not card_tags:
-        return False
-    wanted = {tag.lower() for tag in item_tags if str(tag or "").strip()}
-    return bool(card_tags & wanted)
 
 
 def is_topic_card(
@@ -631,46 +570,60 @@ def _next_interval_and_afactor(
     )
 
 
-def topic_due_label(card, review_button_ease: int) -> str:
-    if card is None:
-        return ""
+def topic_due_labels(card, review_button_eases, *, config: dict | None = None) -> dict[int, str]:
+    """Preview several choices using one read of the topic's scheduling state."""
+    if card is None or not review_button_eases:
+        return {}
     if is_nonrescheduling_filtered_card(
         card,
         collection=getattr(mw, "col", None),
     ):
-        return ""
+        return {}
     try:
-        a_factor, precise_interval, last_interval = get_topic_schedule_state(
+        config = _resolved_config(config)
+        profile = _active_profile()
+        a_factor, precise_interval, _last_interval = get_topic_schedule_state(
             _ADDON_DIR,
-            _active_profile(),
+            profile,
             card.id,
-            default_a_factor=configured_default_topic_a_factor(),
+            default_a_factor=configured_default_topic_a_factor(config),
             default_interval=max(1.0, float(getattr(card, "ivl", 0) or 1.0)),
         )
-        maximum_interval = effective_topic_maximum_interval_days(card)
-        new_interval, _new_a_factor, _new_precise_interval = _next_interval_and_afactor(
-            precise_interval,
-            a_factor,
-            topic_choice_for_button(review_button_ease),
-            more_adjustment_percent=configured_topic_more_adjustment_percent(),
-            less_adjustment_percent=configured_topic_less_adjustment_percent(),
-            maximum_interval_days=maximum_interval,
-        )
+        maximum_interval = effective_topic_maximum_interval_days(card, config)
+        more_adjustment = configured_topic_more_adjustment_percent(config)
+        less_adjustment = configured_topic_less_adjustment_percent(config)
         try:
             from .custom_schedule import resolve_topic_custom_schedule
         except ImportError:
             from custom_schedule import resolve_topic_custom_schedule  # type: ignore
-        rule = get_custom_schedule_rule(_ADDON_DIR, _active_profile(), int(card.id))
-        new_interval = int(
-            resolve_topic_custom_schedule(
-                new_interval,
+        rule = get_custom_schedule_rule(_ADDON_DIR, profile, int(card.id))
+        labels = {}
+        for ease in review_button_eases:
+            requested_interval, _, _ = _next_interval_and_afactor(
+                precise_interval,
+                a_factor,
+                topic_choice_for_button(ease),
+                more_adjustment_percent=more_adjustment,
+                less_adjustment_percent=less_adjustment,
+                maximum_interval_days=maximum_interval,
+            )
+            preview = resolve_topic_custom_schedule(
+                requested_interval,
                 rule,
                 maximum_interval_days=maximum_interval,
-            )["interval_days"]
-        )
+            )
+            labels[ease] = f"{int(preview['interval_days'])}d"
+        return labels
     except Exception:
-        return ""
-    return f"{new_interval}d"
+        return {}
+
+
+def topic_due_label(card, review_button_ease: int) -> str:
+    try:
+        ease = int(review_button_ease)
+    except Exception:
+        ease = 2
+    return topic_due_labels(card, (ease,)).get(ease, "")
 
 
 def sync_card_review_interval(card_id: int, interval_days: int) -> None:

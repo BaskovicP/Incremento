@@ -337,6 +337,8 @@ Because historical revlog rows must be restored directly, this bulk import is no
 
 Use **Incremento → Add Content → Add PDF / DjVu** to import one or more PDF or DjVu files into Incremento. DjVu documents are converted to PDFs while preserving existing selectable text; see the DjVu import guidance below. When Tesseract is available, **OCR all possible** selects every document that can use OCR—including documents whose text check finishes after you click it—and **Don't OCR anything** clears every OCR choice. Documents with usable text or without the required OCR tools remain unchanged.
 
+When a queued filename matches an existing PDF title or filename, Incremento marks the file as a possible duplicate and clears its import checkbox. Select the checkbox to import the file anyway.
+
 This creates an **Incremento PDF** note and copies the PDF into `user_files/<ProfileName>/pdfs/`.
 
 ### Add EPUB
@@ -1176,7 +1178,7 @@ Managed-copy local files live under `user_files/<ProfileName>/files/`. Reference
 
 Select text in an Anki card or editor, a PDF/EPUB reader, a web/video reader, or the Writing editor/preview. Right-click and choose **Search Google** or **Search DuckDuckGo** to see results in a small, resizable window while keeping your reader open. Choose the provider in **Incremento → Settings → Review → Search engine for selected text**; Google is the default. Standard Copy and reader context-menu actions remain available. The search uses up to the first 1,000 characters of the selection and sends them to the selected provider only when you choose the action.
 
-Use the address bar to enter a website or type a new search, then press Enter. **Cmd/Ctrl+L** selects the address so you can replace it. Use **Back** to return from a result, **Open in Browser** to continue in your selected Companion browser, or **Close** (Escape) to return to studying. If a search or website login cannot load in the popup, use **Open in Browser**. Changing providers does not guarantee that CAPTCHA challenges disappear.
+Use the address bar to enter a website or type a new search. While the address bar has focus, **Enter** submits what you typed, even when Anki is showing a card's answer. **Cmd/Ctrl+L** selects the address so you can replace it. Use **Back** to return from a result, **Open in Browser** to continue in your selected Companion browser, or **Close** (Escape) to return to studying. If a search or website login cannot load in the popup, use **Open in Browser**. Changing providers does not guarantee that CAPTCHA challenges disappear.
 
 To save a lookup site or page, open it and choose **Bookmarks → Bookmark**. Reopen saved pages from the same menu or delete a saved entry under **Remove**. Each Anki profile has its own bookmarks. They persist across restarts even with **Remember website logins** turned off.
 

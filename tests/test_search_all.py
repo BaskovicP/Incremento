@@ -210,7 +210,7 @@ def test_document_highlight_hover_target_uses_the_saved_highlight_text(
     previews: dict[str, str] = {}
     highlight_text = "Saved <highlight> with faithful wording."
 
-    url = search_all._highlight_result_url(
+    url = search_all_results._highlight_result_url(
         previews,
         media=media,
         card_id=17,
@@ -231,7 +231,7 @@ def test_document_highlight_hover_target_uses_the_saved_highlight_text(
 
 def test_stale_highlight_hover_target_does_not_fall_back_to_pdf_content():
     previews: dict[str, str] = {}
-    url = search_all._highlight_result_url(
+    url = search_all_results._highlight_result_url(
         previews,
         media="pdf",
         card_id=17,
@@ -249,7 +249,7 @@ def test_qt_escaped_result_url_keeps_the_annotation_reference(media, position):
 
     annotation = search_all_results.AnnotationPreview("Why this matters", "The original source passage.", "green")
     previews = {}
-    url = search_all._highlight_result_url(previews, media=media, card_id=17, position=position,
+    url = search_all_results._highlight_result_url(previews, media=media, card_id=17, position=position,
         query="why & how?", text=annotation.note, annotation=annotation)
 
     target = search_all._document_preview_target(escape(url, quote=True), previews)
@@ -474,6 +474,38 @@ def test_source_live_filter_requires_document_card_and_source_note():
     )
 
     assert filtered == [(17, 1, "live", 101)]
+
+
+@pytest.mark.parametrize("missing_count", [0, 120])
+def test_search_loads_only_the_ranked_pdf_candidates_needed_to_fill_the_page(tmp_path, missing_count):
+    from paths import get_pdf_dir
+
+    pdf_dir = get_pdf_dir(str(tmp_path), "TestProfile")
+    pdf_dir.mkdir(parents=True)
+    (pdf_dir / "book.pdf").write_bytes(b"%PDF-fixture")
+    ranked = list(range(1200, 0, -1))
+    missing = set(ranked[:missing_count])
+    loaded_cards = []
+    loaded_notes = []
+
+    class RankedDb:
+        def all(self, sql, *ids):
+            if "FROM cards" in sql:
+                loaded_cards.extend(ids)
+                return [(cid, cid) for cid in ids]
+            assert "FROM notes" in sql
+            loaded_notes.extend(ids)
+            return [(nid, 1, "Title\x1fBody\x1f" + ("missing.pdf" if nid in missing else "book.pdf"))
+                    for nid in ids]
+
+    builder = _result_builder({"current_profile"}, tmp_path)
+    builder._metadata.col.db = RankedDb()
+    rows = [(cid, 1, "faith") for cid in ranked]
+
+    displayed = builder._filter_current_profile_rows(rows, limit=120, pdf=True)
+
+    assert displayed == rows[missing_count:missing_count + 120]
+    assert loaded_cards == loaded_notes == ranked[:missing_count + 120]
 
 
 def test_annotations_filter_has_its_own_saved_preference():

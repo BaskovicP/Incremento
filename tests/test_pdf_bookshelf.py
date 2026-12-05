@@ -847,10 +847,10 @@ def test_bookshelf_possible_duplicates_match_original_filename_within_kind():
         ),
     ]
 
-    groups = pdf_bookshelf._bookshelf_duplicate_groups(entries)
-
-    assert groups == ((entries[0], entries[1]),)
-    assert pdf_bookshelf._bookshelf_duplicate_entries(entries) == entries[:2]
+    assert dict(pdf_bookshelf._bookshelf_duplicate_matches(entries)) == {
+        1: (entries[1],),
+        2: (entries[0],),
+    }
 
 
 def test_bookshelf_possible_duplicates_fall_back_to_normalized_legacy_title():
@@ -861,9 +861,11 @@ def test_bookshelf_possible_duplicates_fall_back_to_normalized_legacy_title():
         pdf_bookshelf._BookshelfEntry("Legacy Book", 4, "PDF"),
     ]
 
-    assert pdf_bookshelf._bookshelf_duplicate_groups(entries) == (
-        (entries[0], entries[1], entries[2]),
-    )
+    assert dict(pdf_bookshelf._bookshelf_duplicate_matches(entries)) == {
+        1: (entries[1], entries[2]),
+        2: (entries[0], entries[2]),
+        3: (entries[0], entries[1]),
+    }
 
 
 def test_bookshelf_possible_duplicates_use_word_and_trigram_title_similarity():
@@ -895,6 +897,31 @@ def test_bookshelf_possible_duplicates_use_word_and_trigram_title_similarity():
     assert 3 not in matches
 
 
+def test_bookshelf_confirmed_fuzzy_title_match_skips_other_similarity_scores(monkeypatch):
+    entries = [
+        pdf_bookshelf._BookshelfEntry(
+            "Neuroscience: Exploring the Brain", 1, "PDF",
+            source_filename="First Version.pdf", metadata_title="First embedded title",
+        ),
+        pdf_bookshelf._BookshelfEntry(
+            "Exploring Brain — Neurosciences", 2, "PDF",
+            source_filename="Second Version.pdf", metadata_title="Second embedded title",
+        ),
+    ]
+    checked = []
+    original = pdf_bookshelf._duplicate_channel_matches
+
+    def score(left_label, right_label, *args, **kwargs):
+        checked.append((left_label, right_label))
+        return original(left_label, right_label, *args, **kwargs)
+
+    monkeypatch.setattr(pdf_bookshelf, "_duplicate_channel_matches", score)
+    matches = pdf_bookshelf._bookshelf_duplicate_matches(entries)
+
+    assert matches[1] == (entries[1],)
+    assert len(checked) == 1
+
+
 def test_bookshelf_possible_duplicates_use_fuzzy_original_filename():
     entries = [
         pdf_bookshelf._BookshelfEntry(
@@ -911,9 +938,10 @@ def test_bookshelf_possible_duplicates_use_fuzzy_original_filename():
         ),
     ]
 
-    assert pdf_bookshelf._bookshelf_duplicate_groups(entries) == (
-        (entries[0], entries[1]),
-    )
+    assert dict(pdf_bookshelf._bookshelf_duplicate_matches(entries)) == {
+        1: (entries[1],),
+        2: (entries[0],),
+    }
 
 
 def test_bookshelf_possible_duplicates_use_pdf_metadata_title():
@@ -934,9 +962,10 @@ def test_bookshelf_possible_duplicates_use_pdf_metadata_title():
         ),
     ]
 
-    assert pdf_bookshelf._bookshelf_duplicate_groups(entries) == (
-        (entries[0], entries[1]),
-    )
+    assert dict(pdf_bookshelf._bookshelf_duplicate_matches(entries)) == {
+        1: (entries[1],),
+        2: (entries[0],),
+    }
 
 
 def test_bookshelf_pdf_metadata_title_ignores_generic_values_and_number_mismatches():
@@ -967,7 +996,7 @@ def test_bookshelf_pdf_metadata_title_ignores_generic_values_and_number_mismatch
         ),
     ]
 
-    assert pdf_bookshelf._bookshelf_duplicate_groups(entries) == ()
+    assert not pdf_bookshelf._bookshelf_duplicate_matches(entries)
 
 
 def test_bookshelf_loads_pdf_metadata_titles_for_captured_profile(
@@ -1098,7 +1127,7 @@ def test_bookshelf_fuzzy_matching_respects_numbers_and_common_word_frequency():
         pdf_bookshelf._BookshelfEntry("Common Handbook Physics", 5, "PDF"),
     ]
 
-    assert pdf_bookshelf._bookshelf_duplicate_groups(entries) == ()
+    assert not pdf_bookshelf._bookshelf_duplicate_matches(entries)
 
 
 def test_bookshelf_duplicate_filter_combines_with_existing_filters():

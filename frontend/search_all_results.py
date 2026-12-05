@@ -111,26 +111,31 @@ class SearchResultsBuilder:
 
     def _filter_current_profile_rows(self, rows, *, note_id_index=None, limit=None, pdf=False):
         self._metadata.check_cancelled()
-        if pdf:
-            self._metadata.load_document_titles(row[0] for row in rows)
-            rows = [row for row in rows if self._metadata.pdf_card_available(
-                int(row[0]), self._addon_dir, self._profile)]
-        if "current_profile" not in self._filters:
-            output = rows[:limit] if limit is not None else rows
-        else:
-            self._metadata.load_cards(row[0] for row in rows)
-            if note_id_index is not None:
-                self._metadata.load_notes(row[note_id_index] for row in rows)
+        live_only = "current_profile" in self._filters
+        if pdf or live_only:
             output = []
-            for row in rows:
-                if self._metadata.cards.get(int(row[0])) is None:
-                    continue
-                if note_id_index is not None and self._metadata.notes.get(int(row[note_id_index])) is None:
-                    continue
-                output.append(row)
+            # Candidate rows are already ranked. Load enough to fill the display,
+            # continuing through the remaining candidates only for stale hits.
+            batch_size = max(1, limit or len(rows))
+            for start in range(0, len(rows), batch_size):
+                batch = rows[start:start + batch_size]
+                if pdf:
+                    self._metadata.load_document_titles(row[0] for row in batch)
+                    batch = [row for row in batch if self._metadata.pdf_card_available(
+                        int(row[0]), self._addon_dir, self._profile)]
+                else:
+                    self._metadata.load_cards(row[0] for row in batch)
+                    batch = [row for row in batch if self._metadata.cards.get(int(row[0])) is not None]
+                if live_only and note_id_index is not None:
+                    self._metadata.load_notes(row[note_id_index] for row in batch)
+                    batch = [row for row in batch if self._metadata.notes.get(int(row[note_id_index])) is not None]
+                output.extend(batch)
                 if limit is not None and len(output) >= limit:
                     break
-        self._metadata.load_document_titles(row[0] for row in output)
+            rows = output
+        output = rows[:limit] if limit is not None else rows
+        if not pdf:
+            self._metadata.load_document_titles(row[0] for row in output)
         return output
 
     def _search_limit(self, limit, *, pdf=False):
@@ -168,8 +173,8 @@ class SearchResultsBuilder:
     def _search_ocr_hits(self, query, limit):
         self._metadata.check_cancelled()
         rows = search_note_ocr_index(self._addon_dir, self._profile, query, limit=limit)
-        self._metadata.load_cards(row[1] for row in rows)
         if "current_profile" in self._filters:
+            self._metadata.load_cards(row[1] for row in rows)
             rows = [row for row in rows if self._metadata.cards.get(int(row[1])) is not None]
         self._metadata.load_notes(row[0] for row in rows)
         rows = [row for row in rows if (
@@ -418,21 +423,10 @@ class SearchResultsBuilder:
         self._publish(html, total)
 
         if "image_ocr" in self._filters:
-            search_limit = (
-                _MAX_CATEGORY_RESULTS * _LIVE_RESULT_OVERSAMPLE_FACTOR
-                if "current_profile" in self._filters
-                else _MAX_CATEGORY_RESULTS
-            )
-            ocr_hits = self._search_ocr_hits(q, search_limit)
-            if "current_profile" in self._filters:
-                ocr_hits = [
-                    row for row in ocr_hits if self._metadata.cards.get(int(row[1])) is not None
-                ]
+            ocr_hits = self._search_ocr_hits(q, self._search_limit(_MAX_CATEGORY_RESULTS))
             if ocr_hits:
                 html.append(f"<h3>{escape(t('search_all_image_ocr'))}</h3><ul>")
-                for note_id, card_id, image_name, text in ocr_hits[
-                    :_MAX_CATEGORY_RESULTS
-                ]:
+                for note_id, _, image_name, text in ocr_hits:
                     try:
                         note = self._metadata.notes[note_id]
                         model_name = escape(note.model_name or t("search_all_note"))
@@ -451,7 +445,7 @@ class SearchResultsBuilder:
 
         # All cards/notes (open in Browser)
         if "cards" in self._filters:
-            note_ids = self._safe_find_notes(q)[:_MAX_CARD_SEARCH_CANDIDATES]
+            note_ids = self._safe_find_notes(q)
             if note_ids:
                 ranked_notes: list[tuple[tuple[int, int, int, int], int, object, str]] = []
                 for nid in note_ids:

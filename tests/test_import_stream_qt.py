@@ -107,20 +107,39 @@ def test_file_import_list_pin_reuses_lists_only_for_new_file_drafts(tmp_path):
 
 def test_loaded_pdf_with_existing_name_is_flagged_and_unchecked(tmp_path):
     script = dedent('''
+        from concurrent.futures import Future
         import sys
         from types import SimpleNamespace
         import aqt
-        from aqt.qt import QApplication, Qt
+        from aqt.qt import QApplication
         app = QApplication([])
-        aqt.mw = SimpleNamespace(col=SimpleNamespace(tags=SimpleNamespace(all=lambda: [])),
+        collection = SimpleNamespace(
+            tags=SimpleNamespace(all=lambda: []),
+            models=SimpleNamespace(by_name=lambda _: {'id': 42, 'flds': [{'name': 'Title'}]}),
+            db=SimpleNamespace(all=lambda *_: [('My Book',)]),
+        )
+
+        def run_in_background(op, on_done, *, uses_collection=False):
+            if uses_collection:
+                result = Future()
+                result.set_result(op())
+                on_done(result)
+
+        aqt.mw = SimpleNamespace(col=collection,
             addonManager=SimpleNamespace(getConfig=lambda *args: {}),
-            taskman=SimpleNamespace(run_in_background=lambda *args, **kwargs: None))
+            taskman=SimpleNamespace(run_in_background=run_in_background),
+            _increase_background_ops=lambda: None,
+            _decrease_background_ops=lambda: None)
         from backend import priority_manager
         sys.modules['priority_manager'] = priority_manager
+        from backend.i18n import initialize_language
         from frontend.pdf_dialog import AddPdfDialog
         from backend.pdf_manager import pdf_import_name_key
+        initialize_language('en')
         dialog = AddPdfDialog(sys.argv[1])
-        dialog._set_duplicate_names({pdf_import_name_key('MY BOOK.pdf')})
+        dialog.show()
+        app.processEvents()
+        assert dialog._error_lbl.isHidden(), dialog._error_lbl.text()
         dialog._add_paths(['My_Book.pdf', 'Different.pdf'])
         row = dialog._find_row('My_Book.pdf')
         assert 'duplicate' in dialog._table.item(row, 1).text().lower()

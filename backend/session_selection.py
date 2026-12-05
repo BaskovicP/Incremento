@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
@@ -10,13 +11,13 @@ try:
     from . import cards as card_utils
     from .scheduler import DOCUMENT_FILTER, NO_TAGS_KEY, exclude_tags_from_filter, get_card_from_scheduler
     from .statistics import StatsManager
-    from .scheduler_preview import compute_content_counts
+    from .scheduler_preview import apportion_counts, compute_content_counts
     from .paths import get_active_profile as _active_profile
 except ImportError:
     import cards as card_utils  # type: ignore
     from scheduler import DOCUMENT_FILTER, NO_TAGS_KEY, exclude_tags_from_filter, get_card_from_scheduler  # type: ignore
     from statistics import StatsManager  # type: ignore
-    from scheduler_preview import compute_content_counts  # type: ignore
+    from scheduler_preview import apportion_counts, compute_content_counts  # type: ignore
     from paths import get_active_profile as _active_profile  # type: ignore
 
 
@@ -112,12 +113,12 @@ def _record_selected_card(
     selected_ids.append(card_id)
 
 
-def _resolved_document_type(card_id: int, fallback: str = "pdf", *, col=None) -> str:
+def _resolved_document_type(card_id: int, *, col=None) -> str:
     try:
         kwargs = {"col": col} if col is not None else {}
-        return card_utils.get_document_card_type(int(card_id), **kwargs) or fallback
+        return card_utils.get_document_card_type(card_id, **kwargs) or "pdf"
     except Exception:
-        return fallback
+        return "pdf"
 
 
 def _collect_tag_priority_candidates(
@@ -168,10 +169,7 @@ def _collect_tag_priority_candidates(
                 continue
             if cid <= 0 or cid in candidates:
                 continue
-            resolved_type = (
-                _resolved_document_type(cid, col=col) if card_type == "pdf" else card_type
-            )
-            candidates[cid] = (resolved_type, tag)
+            candidates[cid] = (card_type, tag)
     return candidates
 
 
@@ -226,10 +224,7 @@ def _collect_content_type_priority_candidates(
                 continue
             if cid <= 0 or cid in candidates:
                 continue
-            resolved_type = (
-                _resolved_document_type(cid, col=col) if content_type == "pdf" else content_type
-            )
-            candidates[cid] = (resolved_type, tag)
+            candidates[cid] = (content_type, tag)
 
     if strict_tags:
         for tag in tag_weights:
@@ -272,32 +267,11 @@ def _normalized_priority_order_entries(cfg) -> list[dict]:
     return entries
 
 
-def _ordered_priority_tiers(cfg) -> list[tuple[int, list[dict]]]:
-    if not bool(getattr(cfg, "priority_order_enabled", False)):
-        return []
-    entries = _normalized_priority_order_entries(cfg)
+def _ordered_priority_tiers(entries: list[dict]) -> list[tuple[int, list[dict]]]:
     grouped: dict[int, list[dict]] = {}
     for entry in entries:
         grouped.setdefault(int(entry["order"]), []).append(entry)
-    return [(order, grouped[order]) for order in sorted(grouped)]
-
-
-def _apportion_counts(total: int, shares: dict[str, float]) -> dict[str, int]:
-    if total <= 0:
-        return {key: 0 for key in shares}
-    raw = {key: max(0.0, float(value or 0.0)) * total for key, value in shares.items()}
-    counts = {key: int(raw[key]) for key in shares}
-    remainder = int(total) - sum(counts.values())
-    if remainder <= 0:
-        return counts
-    ranked = sorted(
-        shares.keys(),
-        key=lambda key: (raw[key] - counts[key], key),
-        reverse=True,
-    )
-    for index in range(remainder):
-        counts[ranked[index % len(ranked)]] += 1
-    return counts
+    return sorted(grouped.items())
 
 
 def _expected_content_counts(cfg, total_target_count: int) -> dict[str, int]:
@@ -307,12 +281,9 @@ def _expected_content_counts(cfg, total_target_count: int) -> dict[str, int]:
     return compute_content_counts(target_count, topics_rate, pdf_rate)
 
 
-def _ordered_tag_quota_target(cfg, tag: str, total_target_count: int) -> int:
+def _ordered_tag_quota_targets(cfg, total_target_count: int) -> dict[str, int]:
+    """Round each content bucket once and collect its contributions to every tag."""
     tag_weights = dict(getattr(cfg, "tag_weights", {}) or {})
-    normalized_tag = str(tag or "")
-    if normalized_tag not in tag_weights:
-        return 0
-
     real_weights = {
         str(key): max(0.0, float(value or 0.0))
         for key, value in tag_weights.items()
@@ -320,7 +291,7 @@ def _ordered_tag_quota_target(cfg, tag: str, total_target_count: int) -> int:
     }
     total_weight = sum(real_weights.values())
     if total_weight <= 0.0:
-        return 0
+        return {}
     if total_weight <= 1.0:
         shares = dict(real_weights)
         if bool(getattr(cfg, "include_rest", True)):
@@ -330,23 +301,10 @@ def _ordered_tag_quota_target(cfg, tag: str, total_target_count: int) -> int:
         if bool(getattr(cfg, "include_rest", True)):
             shares[NO_TAGS_KEY] = 0.0
 
-    target = 0
+    targets: Counter[str] = Counter()
     for content_total in _expected_content_counts(cfg, total_target_count).values():
-        target += _apportion_counts(content_total, shares).get(normalized_tag, 0)
-    return max(0, int(target))
-
-
-def _ordered_priority_quota_target(cfg, entry: dict, total_target_count: int) -> int:
-    kind = entry.get("kind")
-    value = entry.get("value")
-    if kind == "tag":
-        return _ordered_tag_quota_target(cfg, str(value or ""), total_target_count)
-    if kind == "content_type":
-        weight = float(
-            (getattr(cfg, "content_type_weights", {}) or {}).get(value, 0.0) or 0.0
-        )
-        return max(0, round(weight * max(0, int(total_target_count or 0))))
-    return 0
+        targets.update(apportion_counts(content_total, shares))
+    return {tag: targets[tag] for tag in real_weights if tag in tag_weights}
 
 
 def _normalize_branch_scope(branch_scope: dict | None) -> dict | None:
@@ -448,7 +406,8 @@ class SessionPicker:
         self.picked_ids: set[int] = set()
         self._document_item_counts: dict[str, int] = {}
         self._scheduler_pool_cache: dict = {}
-        self.ordered_priority_entries = _normalized_priority_order_entries(cfg)
+        priority_order_entries = _normalized_priority_order_entries(cfg)
+        self._priority_tiers = _ordered_priority_tiers(priority_order_entries)
         self.ordered_priority_picked: dict[str, int] = {}
 
         branch_clause = _cid_clause(list((self.branch_scope or {}).get("card_ids") or []))
@@ -468,7 +427,7 @@ class SessionPicker:
 
         ordered_tag_values = {
             str(entry["value"])
-            for entry in self.ordered_priority_entries
+            for entry in priority_order_entries
             if str(entry.get("kind")) == "tag"
         }
         self.remaining_tag_weights = {
@@ -557,7 +516,7 @@ class SessionPicker:
         self.session_counts = session_counts or {"type": {}, "tags": {}, "mode": {}}
         self.stats.session = self.session_counts
         self.selected_ids = selected_ids
-        self.picked_ids = set(selected_ids)
+        self.picked_ids = picked_ids
         self.picked_meta = picked_meta
         self._document_item_counts = {}
         for meta in picked_meta.values():
@@ -663,7 +622,12 @@ class SessionPicker:
         return int((self.session_counts.get("type") or {}).get(content_type, 0) or 0)
 
     def _pick_ordered_priority_until(self, total_target_count: int) -> None:
-        for order, tier_entries in _ordered_priority_tiers(self.cfg):
+        if not getattr(self.cfg, "priority_order_enabled", False):
+            return
+        tag_weights = getattr(self.cfg, "tag_weights", {}) or {}
+        content_weights = getattr(self.cfg, "content_type_weights", {}) or {}
+        tag_targets = None
+        for order, tier_entries in self._priority_tiers:
             if len(self.selected_ids) >= total_target_count:
                 break
 
@@ -672,17 +636,25 @@ class SessionPicker:
             candidate_matches: dict[int, list[str]] = {}
             entry_meta: dict[str, dict] = {}
             for entry in tier_entries:
-                entry_key = _priority_entry_key(entry.get("kind", ""), entry.get("value", ""))
-                quota_target = _ordered_priority_quota_target(self.cfg, entry, total_target_count)
+                kind, value = entry["kind"], entry["value"]
+                entry_key = _priority_entry_key(kind, value)
+                if kind == "tag":
+                    if value not in tag_weights:
+                        continue
+                    if tag_targets is None:
+                        tag_targets = _ordered_tag_quota_targets(self.cfg, total_target_count)
+                    quota_target = tag_targets.get(value, 0)
+                else:
+                    quota_target = round(float(content_weights.get(value, 0.0) or 0.0) * total_target_count)
                 if quota_target <= self.ordered_priority_picked.get(entry_key, 0):
                     continue
                 quota_targets[entry_key] = quota_target
                 entry_meta[entry_key] = entry
 
-                if entry["kind"] == "tag":
+                if kind == "tag":
                     entry_candidates = _collect_tag_priority_candidates(
                         self.cfg,
-                        tag=entry["value"],
+                        tag=value,
                         topics_filter=self.topics_filter,
                         items_filter=self.items_filter,
                         pdf_filter=self.pdf_filter,
@@ -694,7 +666,7 @@ class SessionPicker:
                 else:
                     entry_candidates = _collect_content_type_priority_candidates(
                         cfg=self.cfg,
-                        content_type=entry["value"],
+                        content_type=value,
                         pdf_filter=self.pdf_filter,
                         youtube_filter=self.youtube_filter,
                         webpage_filter=self.webpage_filter,
@@ -743,6 +715,8 @@ class SessionPicker:
                     self.ordered_priority_picked.get(selected_entry_key, 0) + 1
                 )
                 card_type, tag = tier_candidates[card_id]
+                if card_type == "pdf":
+                    card_type = _resolved_document_type(card_id, col=self.col)
                 _record_selected_card(
                     card_id=card_id,
                     card_type=card_type,
@@ -776,19 +750,15 @@ class SessionPicker:
                     current_count = self._picked_content_type_count(ct)
                     max_attempts, max_misses = self._phase_retry_budget(ct_target, current_count)
                     _attempt_pick_loop(
-                        pick_fn=lambda ct=ct, ct_target=ct_target: (
-                            False
-                            if self._picked_content_type_count(ct) >= ct_target or len(self.selected_ids) >= total_target_count
-                            else self._pick(
-                                use_tags=self.remaining_use_tags,
-                                tag_weights=self.remaining_tag_weights,
-                                force_card_type=ct,
-                                topics_filter_override=self.remaining_topics_filter,
-                                items_filter_override=self.remaining_items_filter,
-                                pdf_filter_override=self.remaining_pdf_filter,
-                                youtube_filter_override=self.remaining_youtube_filter,
-                                webpage_filter_override=self.remaining_webpage_filter,
-                            )
+                        pick_fn=lambda ct=ct: self._pick(
+                            use_tags=self.remaining_use_tags,
+                            tag_weights=self.remaining_tag_weights,
+                            force_card_type=ct,
+                            topics_filter_override=self.remaining_topics_filter,
+                            items_filter_override=self.remaining_items_filter,
+                            pdf_filter_override=self.remaining_pdf_filter,
+                            youtube_filter_override=self.remaining_youtube_filter,
+                            webpage_filter_override=self.remaining_webpage_filter,
                         ),
                         target_reached_fn=lambda ct=ct, ct_target=ct_target: (
                             self._picked_content_type_count(ct) >= ct_target
@@ -805,12 +775,7 @@ class SessionPicker:
                     current_count = int((self.session_counts.get("tags") or {}).get(tag, 0) or 0)
                     max_attempts, max_misses = self._phase_retry_budget(tag_target, current_count)
                     _attempt_pick_loop(
-                        pick_fn=lambda tag=tag, tag_target=tag_target: (
-                            False
-                            if int((self.session_counts.get("tags") or {}).get(tag, 0) or 0) >= tag_target
-                            or len(self.selected_ids) >= total_target_count
-                            else self._pick(use_tags=True, tag_weights={tag: 1.0})
-                        ),
+                        pick_fn=lambda tag=tag: self._pick(use_tags=True, tag_weights={tag: 1.0}),
                         target_reached_fn=lambda tag=tag, tag_target=tag_target: (
                             int((self.session_counts.get("tags") or {}).get(tag, 0) or 0) >= tag_target
                             or len(self.selected_ids) >= total_target_count
@@ -829,20 +794,15 @@ class SessionPicker:
                     current_count = self._picked_content_type_count(forced_type)
                     max_attempts, max_misses = self._phase_retry_budget(type_target, current_count)
                     _attempt_pick_loop(
-                        pick_fn=lambda forced_type=forced_type, type_target=type_target: (
-                            False
-                            if self._picked_content_type_count(forced_type) >= type_target
-                            or len(self.selected_ids) >= total_target_count
-                            else self._pick(
-                                use_tags=self.remaining_use_tags,
-                                tag_weights=self.remaining_tag_weights,
-                                force_card_type=forced_type,
-                                topics_filter_override=self.remaining_topics_filter,
-                                items_filter_override=self.remaining_items_filter,
-                                pdf_filter_override=self.remaining_pdf_filter,
-                                youtube_filter_override=self.remaining_youtube_filter,
-                                webpage_filter_override=self.remaining_webpage_filter,
-                            )
+                        pick_fn=lambda forced_type=forced_type: self._pick(
+                            use_tags=self.remaining_use_tags,
+                            tag_weights=self.remaining_tag_weights,
+                            force_card_type=forced_type,
+                            topics_filter_override=self.remaining_topics_filter,
+                            items_filter_override=self.remaining_items_filter,
+                            pdf_filter_override=self.remaining_pdf_filter,
+                            youtube_filter_override=self.remaining_youtube_filter,
+                            webpage_filter_override=self.remaining_webpage_filter,
                         ),
                         target_reached_fn=lambda forced_type=forced_type, type_target=type_target: (
                             self._picked_content_type_count(forced_type) >= type_target
@@ -862,20 +822,15 @@ class SessionPicker:
                     current_count = int((self.session_counts.get("mode") or {}).get(forced_mode, 0) or 0)
                     max_attempts, max_misses = self._phase_retry_budget(mode_target, current_count)
                     _attempt_pick_loop(
-                        pick_fn=lambda forced_mode=forced_mode, mode_target=mode_target: (
-                            False
-                            if int((self.session_counts.get("mode") or {}).get(forced_mode, 0) or 0) >= mode_target
-                            or len(self.selected_ids) >= total_target_count
-                            else self._pick(
-                                use_tags=self.remaining_use_tags,
-                                tag_weights=self.remaining_tag_weights,
-                                force_mode=forced_mode,
-                                topics_filter_override=self.remaining_topics_filter,
-                                items_filter_override=self.remaining_items_filter,
-                                pdf_filter_override=self.remaining_pdf_filter,
-                                youtube_filter_override=self.remaining_youtube_filter,
-                                webpage_filter_override=self.remaining_webpage_filter,
-                            )
+                        pick_fn=lambda forced_mode=forced_mode: self._pick(
+                            use_tags=self.remaining_use_tags,
+                            tag_weights=self.remaining_tag_weights,
+                            force_mode=forced_mode,
+                            topics_filter_override=self.remaining_topics_filter,
+                            items_filter_override=self.remaining_items_filter,
+                            pdf_filter_override=self.remaining_pdf_filter,
+                            youtube_filter_override=self.remaining_youtube_filter,
+                            webpage_filter_override=self.remaining_webpage_filter,
                         ),
                         target_reached_fn=lambda forced_mode=forced_mode, mode_target=mode_target: (
                             int((self.session_counts.get("mode") or {}).get(forced_mode, 0) or 0) >= mode_target

@@ -12,7 +12,7 @@ import sys
 import threading
 import unicodedata
 from collections import Counter, defaultdict, deque
-from collections.abc import Mapping
+from collections.abc import Container, Mapping
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from itertools import combinations
@@ -551,15 +551,6 @@ def _duplicate_fingerprint(entry: _BookshelfEntry) -> _DuplicateFingerprint:
     )
 
 
-def _bookshelf_duplicate_key(entry: _BookshelfEntry) -> tuple[str, str] | None:
-    """Return the strongest exact key retained for compatibility and tests."""
-    label = _bookshelf_origin_label(entry)
-    if not label:
-        label = _normalized_bookshelf_duplicate_label(entry.title)
-    kind = str(entry.kind or "").strip().upper()
-    return (kind, label) if kind and label else None
-
-
 def _duplicate_feature_weights(
     feature_sets: list[frozenset[str]],
 ) -> dict[str, float]:
@@ -573,23 +564,18 @@ def _duplicate_feature_weights(
     }
 
 
-def _weighted_duplicate_scores(
+def _weighted_duplicate_overlap(
     left: frozenset[str],
     right: frozenset[str],
     weights: dict[str, float],
 ) -> tuple[float, float]:
-    if not left or not right:
-        return 0.0, 0.0
+    """Return the shared weight and weighted Jaccard score."""
     intersection = left & right
-    union = left | right
+    if not intersection:
+        return 0.0, 0.0
     intersection_weight = sum(weights.get(feature, 1.0) for feature in intersection)
-    union_weight = sum(weights.get(feature, 1.0) for feature in union)
-    left_weight = sum(weights.get(feature, 1.0) for feature in left)
-    right_weight = sum(weights.get(feature, 1.0) for feature in right)
-    jaccard = intersection_weight / union_weight if union_weight else 0.0
-    smallest = min(left_weight, right_weight)
-    containment = intersection_weight / smallest if smallest else 0.0
-    return jaccard, containment
+    union_weight = sum(weights.get(feature, 1.0) for feature in left | right)
+    return intersection_weight, intersection_weight / union_weight
 
 
 def _duplicate_channel_matches(
@@ -618,22 +604,27 @@ def _duplicate_channel_matches(
     if min(len(left_label), len(right_label)) < 6:
         return False
 
-    token_jaccard, token_containment = _weighted_duplicate_scores(
-        left_tokens,
-        right_tokens,
-        token_weights,
-    )
-    trigram_jaccard, _trigram_containment = _weighted_duplicate_scores(
+    _, trigram_jaccard = _weighted_duplicate_overlap(
         left_trigrams,
         right_trigrams,
         trigram_weights,
     )
+    if trigram_jaccard < 0.45:
+        return False
+    token_overlap, token_jaccard = _weighted_duplicate_overlap(left_tokens, right_tokens, token_weights)
+    if token_jaccard >= 0.72:
+        return True
+    token_containment = 0.0
+    if token_overlap:
+        token_containment = token_overlap / min(
+            sum(token_weights.get(feature, 1.0) for feature in left_tokens),
+            sum(token_weights.get(feature, 1.0) for feature in right_tokens),
+        )
     length_ratio = min(len(left_label), len(right_label)) / max(
         len(left_label), len(right_label)
     )
     return bool(
-        (token_jaccard >= 0.72 and trigram_jaccard >= 0.45)
-        or (
+        (
             token_containment >= 0.88
             and trigram_jaccard >= 0.52
             and length_ratio >= 0.45
@@ -673,6 +664,9 @@ class _DuplicateMatches(Mapping):
 
     def __len__(self):
         return len(self.members)
+
+    def __contains__(self, card_id):
+        return card_id in self.members
 
     def __getitem__(self, card_id):
         index = self.members[card_id]
@@ -826,13 +820,12 @@ def _bookshelf_duplicate_matches(
     for left_index, right_index in candidate_pairs:
         if left_index in origin_groups and origin_groups[left_index] is origin_groups.get(right_index):
             continue
-        if right_index in matches.get(left_index, set()):
+        if left_index in matches and right_index in matches[left_index]:
             continue
         left = fingerprints[left_index]
         right = fingerprints[right_index]
-        if left.kind != right.kind:
-            continue
-        title_match = _duplicate_channel_matches(
+        # Candidate pairs share a feature bucket, so their formats already match.
+        if _duplicate_channel_matches(
             left.title,
             right.title,
             left.title_tokens,
@@ -843,8 +836,7 @@ def _bookshelf_duplicate_matches(
             right.title_numbers,
             title_token_weights,
             title_trigram_weights,
-        )
-        origin_match = _duplicate_channel_matches(
+        ) or _duplicate_channel_matches(
             left.origin,
             right.origin,
             left.origin_tokens,
@@ -856,8 +848,7 @@ def _bookshelf_duplicate_matches(
             origin_token_weights,
             origin_trigram_weights,
             exact_origin=True,
-        )
-        metadata_match = _duplicate_channel_matches(
+        ) or _duplicate_channel_matches(
             left.metadata_title,
             right.metadata_title,
             left.metadata_tokens,
@@ -868,51 +859,10 @@ def _bookshelf_duplicate_matches(
             right.metadata_numbers,
             metadata_token_weights,
             metadata_trigram_weights,
-        )
-        if title_match or origin_match or metadata_match:
+        ):
             link(left_index, right_index)
 
     return _DuplicateMatches(entries, matches, origin_groups)
-
-
-def _bookshelf_duplicate_groups(
-    entries: list[_BookshelfEntry],
-) -> tuple[tuple[_BookshelfEntry, ...], ...]:
-    """Return connected candidate groups in the shelf's stable order."""
-    matches = _bookshelf_duplicate_matches(entries)
-    entries_by_card = {entry.card_id: entry for entry in entries}
-    order = {entry.card_id: index for index, entry in enumerate(entries)}
-    visited: set[int] = set()
-    groups: list[tuple[_BookshelfEntry, ...]] = []
-    for entry in entries:
-        if entry.card_id in visited or entry.card_id not in matches:
-            continue
-        pending = [entry.card_id]
-        component: set[int] = set()
-        while pending:
-            card_id = pending.pop()
-            if card_id in component:
-                continue
-            component.add(card_id)
-            pending.extend(
-                candidate.card_id for candidate in matches.get(card_id, ())
-            )
-        visited.update(component)
-        group = tuple(
-            entries_by_card[card_id]
-            for card_id in sorted(component, key=order.__getitem__)
-            if card_id in entries_by_card
-        )
-        if len(group) > 1:
-            groups.append(group)
-    return tuple(groups)
-
-
-def _bookshelf_duplicate_entries(
-    entries: list[_BookshelfEntry],
-) -> list[_BookshelfEntry]:
-    matched_card_ids = set(_bookshelf_duplicate_matches(entries))
-    return [entry for entry in entries if entry.card_id in matched_card_ids]
 
 
 def _bookshelf_note_ids(entries: list[_BookshelfEntry]) -> tuple[int, ...]:
@@ -1471,7 +1421,7 @@ def _filter_bookshelf_entries(
     tag_query: str = "",
     tag_mode: str = _TAG_MODE_OR,
     duplicates_only: bool = False,
-    duplicate_card_ids: set[int] | None = None,
+    duplicate_card_ids: Container[int] | None = None,
     missing_files_only: bool = False,
     missing_pdf_card_ids: set[int] | None = None,
     library_scope: str | int = "all",
@@ -1484,14 +1434,8 @@ def _filter_bookshelf_entries(
         if str(tag_mode or "").strip().upper() == _TAG_MODE_AND
         else _TAG_MODE_OR
     )
-    if not duplicates_only:
-        active_duplicate_card_ids: set[int] = set()
-    elif duplicate_card_ids is None:
-        active_duplicate_card_ids = {
-            entry.card_id for entry in _bookshelf_duplicate_entries(entries)
-        }
-    else:
-        active_duplicate_card_ids = set(duplicate_card_ids)
+    if duplicate_card_ids is None:
+        duplicate_card_ids = _bookshelf_duplicate_matches(entries) if duplicates_only else ()
 
     def matches_tags(entry: _BookshelfEntry) -> bool:
         if not requested_tags:
@@ -1515,7 +1459,7 @@ def _filter_bookshelf_entries(
              or library_scope == "no_reason" and not entry.saved_reason.strip()
              or isinstance(library_scope, int) and library_scope in entry.list_ids)
         and matches_tags(entry)
-        and (not duplicates_only or entry.card_id in active_duplicate_card_ids)
+        and (not duplicates_only or entry.card_id in duplicate_card_ids)
         and (not missing_files_only or (
             entry.kind == _KIND_PDF and entry.card_id in (missing_pdf_card_ids or ())
         ))
@@ -1705,7 +1649,7 @@ class _DocumentBookshelfDialog(QDialog):
         self._thumbnail_visible = set()
         self._thumbnail_attempted = set()
         self._thumbnail_busy = False
-        self._duplicate_matches: dict[int, tuple[_BookshelfEntry, ...]] = {}
+        self._duplicate_matches: Mapping[int, tuple[_BookshelfEntry, ...]] = {}
         self._attachment_counts = {
             int(card_id): max(0, int(count or 0))
             for card_id, count in dict(attachment_counts or {}).items()
@@ -2356,6 +2300,7 @@ class _DocumentBookshelfDialog(QDialog):
             self._entries = [replace(e, list_ids=tuple(sorted(set(e.list_ids) | {list_id})),
                 list_names=tuple(names[i] for i in sorted(set(e.list_ids) | {list_id}) if i in names))
                 if (e.kind.lower(), e.source_filename) in keys else e for e in self._entries]
+            self._refresh_library_sidebar()
             self._refresh()
 
         try:
@@ -2447,11 +2392,10 @@ class _DocumentBookshelfDialog(QDialog):
             or self._attachment_scan_in_progress
         ):
             return
-        candidate_card_ids = set(self._duplicate_matches)
         pending_entries = [
             entry
             for entry in self._entries
-            if entry.card_id in candidate_card_ids
+            if entry.card_id in self._duplicate_matches
             and entry.card_id not in self._attachment_checked_card_ids
         ]
         if not pending_entries:
@@ -2770,7 +2714,7 @@ class _DocumentBookshelfDialog(QDialog):
             tag_query=self._tag_search.text(),
             tag_mode=self._current_tag_mode(),
             duplicates_only=self._duplicates_only_cb.isChecked(),
-            duplicate_card_ids=set(self._duplicate_matches),
+            duplicate_card_ids=self._duplicate_matches,
             missing_files_only=self._missing_files_only_cb.isChecked(),
             missing_pdf_card_ids=self._missing_pdf_card_ids,
             library_scope=getattr(self, "_library_scope", "all"),
@@ -2928,7 +2872,6 @@ class _DocumentBookshelfDialog(QDialog):
         self._count_label.setText(count_text)
 
         populate()
-        self._refresh_library_sidebar()
 
     def _duplicates_for_entry(
         self,
@@ -3337,6 +3280,7 @@ class _DocumentBookshelfDialog(QDialog):
             self._duplicate_matches = self._duplicate_matches.without_cards(deleted_card_ids)
         with QSignalBlocker(self._duplicates_only_cb):
             self._update_duplicate_filter_state()
+        self._refresh_library_sidebar()
         self._statistics_cache.clear()
         if self._sort_combo.currentData() in _STATISTIC_SORTS:
             self._sort_changed(remember=False)

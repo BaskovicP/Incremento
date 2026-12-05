@@ -27,11 +27,11 @@ from PyQt6.QtCore import QTimer, QUrl
 
 try:
     from .latest_query import LatestQuery
-    from .search_all_results import AnnotationPreview, run_search, _document_result_url, _highlight_result_url
+    from .search_all_results import AnnotationPreview, run_search
     from .search_all_preview import PREVIEW_CONTEXT_CHARS, annotation_source_html, annotation_note_html
 except ImportError:
     from latest_query import LatestQuery  # type: ignore
-    from search_all_results import AnnotationPreview, run_search, _document_result_url, _highlight_result_url  # type: ignore
+    from search_all_results import AnnotationPreview, run_search  # type: ignore
     from search_all_preview import PREVIEW_CONTEXT_CHARS, annotation_source_html, annotation_note_html  # type: ignore
 
 try:
@@ -73,7 +73,6 @@ try:
         pdf_candidate_card_ids,
         pdf_page_text,
     )
-    from ..backend.epub_manager import EPUB_NOTE_TYPE, load_epub_metadata
     from ..backend.pdf_manager import PDF_NOTE_TYPE
 except ImportError:
     from db import (  # type: ignore
@@ -87,7 +86,6 @@ except ImportError:
         pdf_candidate_card_ids,
         pdf_page_text,
     )
-    from epub_manager import EPUB_NOTE_TYPE, load_epub_metadata  # type: ignore
     from pdf_manager import PDF_NOTE_TYPE  # type: ignore
 
 

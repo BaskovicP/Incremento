@@ -57,7 +57,6 @@ import re
 import sqlite3
 import time
 from unicodedata import normalize
-from pathlib import Path
 from urllib.parse import urlparse
 
 try:
@@ -4937,20 +4936,6 @@ def reconcile_custom_schedule_review_state(
 
 
 # ── Custom schedule rules ────────────────────────────────────────────────────
-
-
-def _default_custom_schedule_rule() -> dict:
-    return {
-        "card_id": 0,
-        "enabled": True,
-        "mode": "minimum_cadence",
-        "interval_value": 2,
-        "interval_unit": "days",
-        "preset_label": "",
-        "created_at": 0,
-        "updated_at": 0,
-        "revision": 0,
-    }
 
 
 def _normalize_custom_schedule_mode(value) -> str:

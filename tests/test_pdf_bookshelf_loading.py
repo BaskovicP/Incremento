@@ -132,6 +132,29 @@ def test_first_cover_batch_is_scheduled_before_the_entire_grid_is_populated(tmp_
     """)
 
 
+def test_filtering_books_preserves_sidebar_items_and_deleting_refreshes_counts(tmp_path):
+    run_scenario(tmp_path, """
+        entries = [
+            shelf._BookshelfEntry('Atlas', 1, 'PDF', note_id=10),
+            shelf._BookshelfEntry('Manual', 2, 'EPUB', note_id=20),
+        ]
+        dialog = shelf._DocumentBookshelfDialog(addon_dir=sys.argv[1], entries=entries)
+        sidebar = dialog._list_sidebar
+        all_books = sidebar.currentItem()
+        assert all_books.text().endswith('  2')
+        dialog._search.setText('Atlas')
+        dialog._filter_timer.timeout.emit()
+        assert dialog._list.count() == 1
+        assert sidebar.currentItem() is all_books
+        assert all_books.text().endswith('  2')
+
+        dialog._after_entries_deleted((10,))
+        assert dialog._list.count() == 0
+        assert sidebar.currentItem().text().endswith('  1')
+        dialog.reject()
+    """)
+
+
 def test_large_shelf_populates_with_fewer_repaints_and_keeps_a_selection_made_during_loading(tmp_path):
     run_scenario(tmp_path, """
         from collections import deque

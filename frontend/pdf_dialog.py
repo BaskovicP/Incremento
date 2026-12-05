@@ -338,12 +338,16 @@ class AddPdfDialog(DocumentImportControls, QDialog):
         if not self._request_current():
             return
         from aqt.operations import QueryOp
+
         def failure(_error):
             if self._request_current():
                 self._duplicate_check_pending = False
                 self._show_error(_t("imports_duplicate_check_failed"))
+
         try:
-            QueryOp(self, pdf_import_name_keys).success(self._set_duplicate_names).failure(failure).run_in_background()
+            QueryOp(
+                parent=self, op=pdf_import_name_keys, success=self._set_duplicate_names
+            ).failure(failure).run_in_background()
         except Exception as error:
             failure(error)
 

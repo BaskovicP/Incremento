@@ -1,4 +1,5 @@
 import copy
+from functools import cached_property
 from html import escape as _html_escape
 import json
 import os
@@ -170,6 +171,7 @@ from .backend.topic_scheduler import (
     register_diagnostic_event_callback as _register_topic_diagnostic_event_callback,
     reset_topic_answer_runtime_state as _reset_topic_answer_runtime_state,
     topic_due_label as _topic_due_label,
+    topic_due_labels as _topic_due_labels,
 )
 from .backend.topic_postpone import (
     TOPIC_POSTPONE_EASE as _TOPIC_POSTPONE_EASE,
@@ -754,8 +756,50 @@ _topic_review_actions = TopicReviewActions(
 )
 
 
-def _reviewer_items_fail_pass(card) -> bool:
-    return _reviewer_button_mode_for_card(card) == "items_fail_pass"
+class _ReviewerAnswerRender:
+    """Reuse reads only inside one synchronous native answer render."""
+
+    def __init__(self, reviewer):
+        self.reviewer = reviewer
+        self.card = getattr(reviewer, "card", None)
+        self.collection = getattr(mw, "col", None)
+        self.profile = _active_profile()
+
+    @cached_property
+    def config(self):
+        try:
+            return _load_addon_config(mw.addonManager, __name__)
+        except Exception:
+            return {}
+
+    @cached_property
+    def mode(self):
+        return _reviewer_button_mode_for_card(self.card, config=self.config)
+
+    @cached_property
+    def topic_labels(self):
+        return _topic_due_labels(self.card, (1, 2, 3), config=self.config)
+
+
+_reviewer_answer_render: _ReviewerAnswerRender | None = None
+
+
+def _current_answer_render(reviewer, card) -> _ReviewerAnswerRender | None:
+    render = _reviewer_answer_render
+    if (
+        render is not None
+        and render.reviewer is reviewer
+        and render.card is card
+        and render.collection is getattr(mw, "col", None)
+        and render.profile == _active_profile()
+    ):
+        return render
+    return None
+
+
+def _reviewer_button_mode(reviewer, card):
+    render = _current_answer_render(reviewer, card)
+    return render.mode if render is not None else _reviewer_button_mode_for_card(card)
 
 
 def _reviewer_topic_postpone_enabled(card, config: dict | None = None) -> bool:
@@ -766,20 +810,12 @@ def _reviewer_item_skip_enabled(card) -> bool:
     return bool(card is not None and not _reviewer_topic_card(card) and _configured_item_skip_enabled())
 
 
-def _current_answer_button_count(card) -> int:
-    if card is None:
-        return 4
-    try:
-        return int(mw.col.sched.answerButtons(card))
-    except Exception:
-        return 4
-
-
 def _topic_review_buttons(_buttons, _reviewer, card):
-    if _reviewer_topic_card(card):
+    mode = _reviewer_button_mode(_reviewer, card)
+    if mode == "topic":
         return TOPIC_REVIEW_BUTTONS
-    if _reviewer_items_fail_pass(card):
-        return _item_fail_pass_buttons(_current_answer_button_count(card), card)
+    if mode == "items_fail_pass":
+        return _item_fail_pass_buttons()
     return _buttons
 
 
@@ -1123,7 +1159,8 @@ def _topic_reviewer_will_answer_card(response, _reviewer, card):
     proceed, ease = response
     if not proceed:
         return response
-    if _reviewer_topic_card(card):
+    mode = _reviewer_button_mode_for_card(card)
+    if mode == "topic":
         if (
             _configured_topic_postpone_enabled()
             and int(ease) == _TOPIC_POSTPONE_EASE
@@ -1132,7 +1169,7 @@ def _topic_reviewer_will_answer_card(response, _reviewer, card):
             return (False, ease)
         return (proceed, _prepare_topic_answer(card, ease))
     _prepare_custom_schedule_answer(card)
-    if _reviewer_items_fail_pass(card):
+    if mode == "items_fail_pass":
         return (proceed, _remap_item_fail_pass_ease(card, ease))
     return response
 
@@ -1228,25 +1265,28 @@ def _clear_direct_review_queue(*_args, **_kwargs) -> None:
 
 def _incremento_button_time(self, ease: int, v3_labels) -> str:
     card = getattr(self, "card", None)
-    if _reviewer_items_fail_pass(card):
+    mode = _reviewer_button_mode(self, card)
+    if mode == "items_fail_pass":
         return _ORIGINAL_REVIEWER_BUTTON_TIME(
             self,
             _remap_item_fail_pass_ease(card, ease),
             v3_labels,
         )
-    if not _reviewer_topic_card(card):
+    if mode != "topic":
         return _ORIGINAL_REVIEWER_BUTTON_TIME(self, ease, v3_labels)
     if not self.mw.col.conf.get("estTimes"):
         return ""
-    label = _topic_due_label(card, ease)
+    render = _current_answer_render(self, card)
+    if render is not None and ease in (1, 2, 3):
+        label = render.topic_labels.get(ease, "")
+    else:
+        label = _topic_due_label(card, ease)
     return f'<span class="nobold">{label}</span>' if label else ""
 
 
 def _incremento_default_ease(self) -> int:
     card = getattr(self, "card", None)
-    if _reviewer_topic_card(card):
-        return 2
-    if _reviewer_items_fail_pass(card):
+    if _reviewer_button_mode(self, card) != "standard":
         return 2
     return _ORIGINAL_REVIEWER_DEFAULT_EASE(self)
 
@@ -1269,16 +1309,17 @@ def _shortcut_callback_uses_on_enter(self, callback) -> bool:
 def _incremento_shortcut_keys(self):
     shortcuts = list(_ORIGINAL_REVIEWER_SHORTCUT_KEYS(self))
     card = getattr(self, "card", None)
-    if not (_reviewer_topic_card(card) or _reviewer_items_fail_pass(card)):
+    mode = _reviewer_button_mode_for_card(card)
+    if mode == "standard":
         return shortcuts
 
     hidden_answer_keys: set[str] = set()
     try:
-        if _reviewer_topic_card(card):
+        if mode == "topic":
             key = str(mw.pm.get_answer_key(4) or "")
             if key:
                 hidden_answer_keys.add(key)
-        elif _reviewer_items_fail_pass(card):
+        else:
             visible_eases = {
                 1,
                 2,
@@ -1304,17 +1345,7 @@ def _incremento_on_enter_key(self) -> None:
     card = getattr(self, "card", None)
     if (
         self.state == "answer"
-        and _reviewer_topic_card(card)
-        and mw.pm.spacebar_rates_card()
-    ):
-        try:
-            _anki_compat.answer_reviewer_card(self, 2)
-        except _anki_compat.AnkiCompatibilityError:
-            _ORIGINAL_REVIEWER_ON_ENTER_KEY(self)
-        return
-    if (
-        self.state == "answer"
-        and _reviewer_items_fail_pass(card)
+        and _reviewer_button_mode_for_card(card) != "standard"
         and mw.pm.spacebar_rates_card()
     ):
         try:
@@ -1427,7 +1458,7 @@ def _incremento_show_answer_button(self) -> None:
 
 def _sync_topic_answer_button_style(reviewer) -> None:
     try:
-        enabled = json.dumps(_reviewer_topic_card(getattr(reviewer, "card", None)))
+        enabled = json.dumps(_reviewer_button_mode(reviewer, getattr(reviewer, "card", None)) == "topic")
         reviewer.bottom.web.eval(
             """
             (function() {
@@ -1588,9 +1619,15 @@ def _toggle_reviewer_button_group() -> None:
 
 
 def _incremento_show_ease_buttons(self) -> None:
-    _ORIGINAL_REVIEWER_SHOW_EASE_BUTTONS(self)
-    _sync_topic_answer_button_style(self)
-    _sync_reviewer_extract_button(self)
+    global _reviewer_answer_render
+    previous = _reviewer_answer_render
+    _reviewer_answer_render = _ReviewerAnswerRender(self)
+    try:
+        _ORIGINAL_REVIEWER_SHOW_EASE_BUTTONS(self)
+        _sync_topic_answer_button_style(self)
+        _sync_reviewer_extract_button(self)
+    finally:
+        _reviewer_answer_render = previous
 
 
 def _incremento_link_handler(self, url: str) -> None:

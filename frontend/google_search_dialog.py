@@ -1,7 +1,7 @@
 """Selected-text web search, with optional isolated persistent website storage."""
 
 from aqt.qt import (
-    QDockWidget, QHBoxLayout, QKeySequence, QLabel, QLineEdit, QMainWindow, QMenu, QPushButton,
+    QDockWidget, QEvent, QHBoxLayout, QKeySequence, QLabel, QLineEdit, QMainWindow, QMenu, QPushButton,
     QShortcut, QVBoxLayout, Qt, QUrl, QWidget, pyqtSignal,
 )
 from PyQt6.QtWebEngineCore import (
@@ -55,6 +55,19 @@ class _SearchPage(QWebEnginePage):
         return []
 
 
+class _SearchAddressEdit(QLineEdit):
+    def event(self, event):
+        # Anki binds both keys at window scope. Let QLineEdit emit returnPressed.
+        if (
+            event.type() == QEvent.Type.ShortcutOverride
+            and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+            and event.modifiers() in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.KeypadModifier)
+        ):
+            event.accept()
+            return True
+        return super().event(event)
+
+
 class GoogleSearchDialog(QDockWidget):
     """Legacy entry-point name; the live browser can float, split, or join tabs."""
 
@@ -88,7 +101,7 @@ class GoogleSearchDialog(QDockWidget):
         toolbar = QHBoxLayout()
         self._back = QPushButton(t("reader_back"))
         toolbar.addWidget(self._back)
-        self._address = QLineEdit()
+        self._address = _SearchAddressEdit()
         address_label = t("selection_search_address")
         self._address.setAccessibleName(address_label)
         self._address.setPlaceholderText(address_label)

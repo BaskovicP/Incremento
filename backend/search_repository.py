@@ -7,9 +7,9 @@ from dataclasses import dataclass
 import os
 
 try:
-    from .db import get_connection, search_text_match_score, split_search_terms, _search_request, _bounded_search_rows, _BoundedSearchRanking
+    from .db import get_connection, search_text_match_score, _search_request, _bounded_search_rows, _BoundedSearchRanking
 except ImportError:
-    from db import get_connection, search_text_match_score, split_search_terms, _search_request, _bounded_search_rows, _BoundedSearchRanking  # type: ignore
+    from db import get_connection, search_text_match_score, _search_request, _bounded_search_rows, _BoundedSearchRanking  # type: ignore
 
 
 _SEARCH_SPECS = {

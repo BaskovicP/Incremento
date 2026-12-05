@@ -4,6 +4,8 @@ import copy
 import types
 from unittest.mock import patch
 
+import pytest
+
 import session_selection
 from scheduler_config import SchedulerConfig
 
@@ -402,12 +404,16 @@ def test_ordered_priority_tiers_run_in_ascending_order():
     ), patch(
         "session_selection.card_utils.sort_cards_for_priority_mode",
         side_effect=lambda ids, **_: list(ids),
-    ):
+    ), patch(
+        "session_selection._expected_content_counts",
+        wraps=session_selection._expected_content_counts,
+    ) as compute_counts:
         result = session_selection.select_session_cards(cfg, addon_dir="/tmp/unused")
 
     assert result.selected_ids == [201, 101]
     assert result.picked_meta[201]["priority_order"] == 1
     assert result.picked_meta[101]["priority_order"] == 2
+    compute_counts.assert_called_once_with(cfg, 2)
 
 
 def test_ordered_priority_content_types_work_before_normal_scheduling():
@@ -443,6 +449,44 @@ def test_ordered_priority_content_types_work_before_normal_scheduling():
     assert result.selected_ids == [501, 999]
     assert result.picked_meta[501]["card_type"] == "pdf"
     assert result.picked_meta[501]["selection_stage"] == "ordered_priority"
+
+
+@pytest.mark.parametrize("kind", ["tag", "content_type"])
+def test_ordered_document_pool_resolves_formats_only_for_selected_cards(kind):
+    tag_first = kind == "tag"
+    cfg = SchedulerConfig(
+        session_card_count=2,
+        use_tags=tag_first,
+        tag_weights={"reading": 1.0} if tag_first else {},
+        content_type_weights={"pdf": 1.0},
+        priority_order_enabled=True,
+        priority_order_entries=[{"kind": kind, "value": "reading" if tag_first else "pdf", "order": 1}],
+    )
+    candidate_ids = list(range(1, 121))
+    collection = object()
+
+    with patch("session_selection.StatsManager", _FakeStats), patch.multiple(
+        session_selection.card_utils,
+        get_all_pdf_cards=lambda **_: candidate_ids,
+        get_pdf_cards_by_tag=lambda *_args, **_kwargs: candidate_ids,
+        get_topic_cards_by_tag=lambda *_args, **_kwargs: [],
+        get_item_cards_by_tag=lambda *_args, **_kwargs: [],
+        get_youtube_cards_by_tag=lambda *_args, **_kwargs: [],
+        get_webpage_cards_by_tag=lambda *_args, **_kwargs: [],
+        sort_cards_for_priority_mode=lambda ids, **_: sorted(ids, reverse=True),
+    ), patch(
+        "session_selection.card_utils.get_document_card_type",
+        side_effect=lambda cid, **_: "epub" if cid % 2 == 0 else "pdf",
+    ) as resolve_format:
+        result = session_selection.select_session_cards(cfg, addon_dir="/tmp/unused", col=collection)
+
+    assert result.selected_ids == [120, 119]
+    assert [result.picked_meta[cid]["card_type"] for cid in result.selected_ids] == ["epub", "pdf"]
+    assert result.stats.session["type"] == {"epub": 1, "pdf": 1}
+    assert [(call.args, call.kwargs) for call in resolve_format.call_args_list] == [
+        ((120,), {"col": collection}),
+        ((119,), {"col": collection}),
+    ]
 
 
 def test_ordered_priority_content_type_respects_full_tag_budget_by_default():

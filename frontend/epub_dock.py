@@ -32,13 +32,11 @@ from aqt.qt import (
     QDialogButtonBox,
     QFrame,
     QFormLayout,
-    QFontMetrics,
     QHBoxLayout,
     QKeySequence,
     QLayout,
     QLabel,
     QLineEdit,
-    QPixmap,
     QProgressBar,
     QPoint,
     QPushButton,
@@ -599,34 +597,6 @@ def current_epub_search_context() -> dict | None:
         "query": str(_current_epub_search_query or ""),
         "hits": list(_current_epub_search_hits or []),
     }
-
-
-class _ElidedLabel(QLabel):
-    def __init__(self, text: str = "", parent=None):
-        super().__init__(parent)
-        self._full_text = str(text or "")
-        self.setWordWrap(False)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        self.setMinimumWidth(0)
-        self._apply_elision()
-
-    def set_full_text(self, text: str) -> None:
-        self._full_text = str(text or "")
-        self._apply_elision()
-
-    def resizeEvent(self, event) -> None:
-        super().resizeEvent(event)
-        self._apply_elision()
-
-    def _apply_elision(self) -> None:
-        metrics = QFontMetrics(self.font())
-        text = metrics.elidedText(
-            self._full_text,
-            Qt.TextElideMode.ElideRight,
-            max(24, self.contentsRect().width()),
-        )
-        super().setText(text)
-        self.setToolTip(self._full_text if text != self._full_text else "")
 
 
 class _FlowLayout(QLayout):
@@ -4039,29 +4009,6 @@ def _make_epub_toggle(parent, text: str, *, checked: bool = False) -> QCheckBox:
         " }"
     )
     return toggle
-
-
-def _make_epub_group(parent, title: str, *widgets: QWidget) -> QWidget:
-    frame = QFrame(parent)
-    frame.setFrameShape(QFrame.Shape.NoFrame)
-    frame.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
-    frame.setStyleSheet(
-        "QFrame {"
-        " background: rgba(255,255,255,0.03);"
-        " border: 1px solid rgba(255,255,255,0.08);"
-        " border-radius: 10px;"
-        " }"
-    )
-    row = QHBoxLayout(frame)
-    row.setContentsMargins(8, 6, 8, 6)
-    row.setSpacing(5)
-
-    tag = QLabel(title, frame)
-    tag.setStyleSheet("color: #8a93a1; font-size: 10px; font-weight: 600; letter-spacing: 0.04em;")
-    row.addWidget(tag)
-    for widget in widgets:
-        row.addWidget(widget)
-    return frame
 
 
 def _make_epub_toolbar_stack(parent, title: str, *widgets: QWidget) -> QWidget:
