@@ -1604,6 +1604,7 @@ def _add_reviewer_button_visibility_menu(reviewer, menu) -> None:
     add_reviewer_button_visibility_menu(
         menu, preferences, on_toggle,
         group_visible=configured_reviewer_button_group_visible(config),
+        topic_card=_reviewer_topic_card(reviewer.card),
         on_group_toggle=on_group_toggle,
     )
 

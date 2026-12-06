@@ -25,6 +25,7 @@ def add_reviewer_button_visibility_menu(
     on_toggle: Callable[[str, bool], None],
     *,
     group_visible: bool = True,
+    topic_card: bool = True,
     on_group_toggle: Callable[[bool], None] | None = None,
 ) -> None:
     """Offer independent, live toggles without changing the current card."""
@@ -36,11 +37,14 @@ def add_reviewer_button_visibility_menu(
         group_action.triggered.connect(lambda checked=False: on_group_toggle(bool(checked)))
         submenu.addSeparator()
     for key, label_id, _cell_id in _BUTTONS:
-        action = submenu.addAction(t(label_id))
+        available = topic_card or key == "extract"
+        label = t(label_id)
+        if not available:
+            label = f"{label} ({t('settings_topic_cards')})"
+        action = submenu.addAction(label)
         action.setCheckable(True)
         action.setChecked(bool(visibility.get(key, True)))
-        if on_group_toggle is not None:
-            action.setEnabled(bool(group_visible))
+        action.setEnabled(group_visible and available)
         action.triggered.connect(
             lambda checked=False, button=key: on_toggle(button, bool(checked))
         )

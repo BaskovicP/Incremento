@@ -67,17 +67,20 @@ def postpone_reviewer():
     }
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), "exec"), namespace)
 
-    def show_postpone_action():
+    def menu_actions():
         menu = _Menu()
         namespace["_add_reviewer_button_visibility_menu"](reviewer, menu)
+        return [action for action in menu.submenus[0].actions if isinstance(action, _Action)]
+
+    def show_postpone_action():
         return next(
-            action for action in menu.submenus[0].actions
-            if isinstance(action, _Action) and action.title == i18n.t("reviewer_visibility_show_postpone")
+            action for action in menu_actions()
+            if action.title == i18n.t("reviewer_visibility_show_postpone")
         )
 
     return SimpleNamespace(
         reviewer=reviewer, config=config, scripts=scripts, postponed=postponed,
-        show_postpone_action=show_postpone_action,
+        show_postpone_action=show_postpone_action, menu_actions=menu_actions,
         sync=lambda: namespace["_sync_reviewer_button_visibility"](reviewer),
         click=lambda command: namespace["_incremento_link_handler"](reviewer, command),
     )
@@ -183,6 +186,24 @@ def test_show_postpone_in_more_can_enable_postponement_when_disabled(postpone_re
     postpone_reviewer.show_postpone_action().callback(False)
     assert postpone_reviewer.show_postpone_action().checked is False
     assert configured_topic_postpone_enabled(postpone_reviewer.config) is True
+
+
+def test_more_menu_marks_topic_only_buttons_unavailable_on_items(postpone_reviewer):
+    postpone_reviewer.show_postpone_action().callback(True)
+    postpone_reviewer.reviewer.card.topic = False
+
+    group, done, postpone, extract = postpone_reviewer.menu_actions()
+
+    assert [(action.title, action.enabled) for action in (group, done, postpone, extract)] == [
+        ("Show review button group", True),
+        ("Show Done button (Topic cards)", False),
+        ("Show Postpone button (Topic cards)", False),
+        ("Show Extract button", True),
+    ]
+    assert postpone.checked is True
+    postpone_reviewer.reviewer.card.topic = True
+    topic_postpone = postpone_reviewer.show_postpone_action()
+    assert topic_postpone.enabled and topic_postpone.checked
 
 
 @pytest.mark.parametrize(("side", "locale", "label"), [
@@ -406,6 +427,7 @@ def test_more_menu_saves_only_selected_button_and_ignores_stale_profile():
         "configured_reviewer_button_visibility": configured_reviewer_button_visibility,
         "configured_reviewer_button_group_visible": lambda cfg: cfg.get("reviewer_button_group_visible", True),
         "_configured_topic_postpone_enabled": configured_topic_postpone_enabled,
+        "_reviewer_topic_card": lambda card: card is reviewer.card,
         "add_reviewer_button_visibility_menu": add_reviewer_button_visibility_menu,
         "_sync_reviewer_button_visibility": updates.append,
         "__name__": "incremento",
