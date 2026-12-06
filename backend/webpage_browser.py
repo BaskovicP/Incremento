@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import asyncio
+from contextlib import nullcontext
 import os
 from pathlib import Path
 import signal
@@ -18,18 +19,19 @@ import threading
 import time
 from urllib.request import Request
 from urllib.error import HTTPError
+from urllib.parse import urlsplit
 
 if __name__ == "__main__":
     sys.path[:0] = [sys.argv[2], str(Path(__file__).resolve().parent)]
 
 try:
-    from .network_safety import open_public_http, read_response_limited, validate_public_http_url
-    from .webpage_resources import _DeadlineResponse
+    from .network_safety import open_public_http, validate_public_http_url
+    from .webpage_resources import MAX_CONCURRENT_IMAGE_DOWNLOADS, _read_webpage_resource
     from .webpage_export import prepare_export_html, MAX_HTML_BYTES
     from .webpage_handoff import WebpageVerificationRequired, requires_verification
 except ImportError:
-    from network_safety import open_public_http, read_response_limited, validate_public_http_url
-    from webpage_resources import _DeadlineResponse
+    from network_safety import open_public_http, validate_public_http_url
+    from webpage_resources import MAX_CONCURRENT_IMAGE_DOWNLOADS, _read_webpage_resource
     from webpage_export import prepare_export_html, MAX_HTML_BYTES
     from webpage_handoff import WebpageVerificationRequired, requires_verification
 
@@ -116,6 +118,7 @@ class PublicBrowserResources:
         self.headers = {}
         self.cache = {}
         self.lock = threading.Lock()
+        self.image_slots = asyncio.Semaphore(MAX_CONCURRENT_IMAGE_DOWNLOADS)
         self.verification_required = False
 
     def fetch(self, url: str) -> tuple[str, bytes, str]:
@@ -131,15 +134,13 @@ class PublicBrowserResources:
             self.count += 1
             limit = min(MAX_RESOURCE_BYTES, MAX_TOTAL_BYTES - self.total)
         request = Request(url, headers={"User-Agent": "Mozilla/5.0 Incremento/1.0", "Accept": "*/*", "Accept-Encoding": "identity"})
-        with open_public_http(request, timeout=min(5.0, remaining)) as response:
-            raw = read_response_limited(_DeadlineResponse(response, self.deadline),
-                                        max_bytes=limit, chunk_bytes=65536)
-            final_url = validate_public_http_url(response.geturl() or url)
-            content_type = str(response.headers.get("Content-Type") or "application/octet-stream")
-            # Forward only representation/CORS headers; never cookies, redirects,
-            # credentials, or browser control headers from the original response.
-            self.headers[url] = {name: str(response.headers[name]) for name in
-                                 ("Access-Control-Allow-Origin", "Access-Control-Allow-Headers") if response.headers.get(name)}
+        raw, response_headers, final_url = _read_webpage_resource(request, self.deadline, open_public_http, max_bytes=limit)
+        final_url = validate_public_http_url(final_url)
+        content_type = str(response_headers.get("Content-Type") or "application/octet-stream")
+        # Forward only representation/CORS headers; never cookies, redirects,
+        # credentials, or browser control headers from the original response.
+        self.headers[url] = {name: str(response_headers[name]) for name in
+                             ("Access-Control-Allow-Origin", "Access-Control-Allow-Headers") if response_headers.get(name)}
         with self.lock:
             if self.total + len(raw) > MAX_TOTAL_BYTES:
                 raise ValueError("Webpage browser resource limit exceeded.")
@@ -154,13 +155,18 @@ class PublicBrowserResources:
             if request.method != "GET" or request.resource_type in {"media", "websocket", "eventsource", "manifest"} or request.frame != main_frame:
                 await route.abort()
                 return
-            async with slots:
+            image_slot = self.image_slots if request.resource_type == "image" else nullcontext()
+            async with image_slot, slots:
                 mime, raw, final_url = await asyncio.to_thread(self.fetch, request.url)
             headers = {"content-type": mime, **self.headers.get(request.url, {})}
-            if final_url != request.url:
+            if final_url != request.url and (
+                request.resource_type != "image" or urlsplit(final_url)[:2] != urlsplit(request.url)[:2]
+            ):
                 # Preserve the final origin/base for relative URLs and scripts.
                 await route.fulfill(status=302, headers={"location": final_url})
             else:
+                # The guarded client already followed same-origin image redirects.
+                # Returning the body avoids a second, unrouted Chromium request.
                 await route.fulfill(status=200, headers=headers, body=raw)
         except Exception as exc:
             if (isinstance(exc, HTTPError) and exc.code in {403, 429}
@@ -172,7 +178,7 @@ class PublicBrowserResources:
                 pass  # The bounded worker may already be shutting down.
 
 
-_PREPARE_PAGE = """async () => {
+_PREPARE_PAGE = """async imageWaitMs => {
   document.querySelectorAll('details').forEach(el => el.open = true);
   document.querySelectorAll('img').forEach(img => {
     img.loading = 'eager';
@@ -188,7 +194,7 @@ _PREPARE_PAGE = """async () => {
   window.scrollTo(0, 0);
   await Promise.race([Promise.all([document.fonts.ready,
     ...Array.from(document.images, img => img.decode().catch(() => {}))]),
-    new Promise(resolve => setTimeout(resolve, 2500))]);
+    new Promise(resolve => setTimeout(resolve, Math.max(0, imageWaitMs - (performance.now() - start))))]);
 }"""
 
 
@@ -232,6 +238,11 @@ async def _capture_async(request: dict, executable: str) -> bytes:
                 else:
                     await resources.route(route, main_frame=page.main_frame, slots=slots)
             await context.route("**/*", route_request)
+            async def prepare_page():
+                # Leave time for serialization/printing when the capture is nearly out of time.
+                remaining = resources.deadline - time.monotonic()
+                await page.evaluate(_PREPARE_PAGE, int(max(0, min(20, remaining - 3)) * 1000))
+
             try:
                 await page.goto(source, wait_until="domcontentloaded", timeout=max(1000, request["timeout_sec"] * 1000))
             except Exception:
@@ -244,7 +255,7 @@ async def _capture_async(request: dict, executable: str) -> bytes:
                 await page.wait_for_load_state("networkidle", timeout=5000)
             except Exception:
                 pass
-            await page.evaluate(_PREPARE_PAGE)
+            await prepare_page()
             if resources.verification_required or requires_verification(await page.content()):
                 raise WebpageVerificationRequired()
             if request.get("output_kind") == "html":
@@ -275,7 +286,7 @@ async def _capture_async(request: dict, executable: str) -> bytes:
                     include_links=request["include_links"], links_heading=request["links_heading"])
                 if request["style"] == "article":
                     await page.set_content(captured, wait_until="domcontentloaded")
-                    await page.evaluate(_PREPARE_PAGE)
+                    await prepare_page()
                 else:
                     from bs4 import BeautifulSoup
                     appendix = BeautifulSoup(captured, "html.parser").find(id="incremento-link-list")

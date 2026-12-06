@@ -29,24 +29,40 @@ def test_browser_pdf_includes_javascript_content_links_and_screen_or_article_lay
     if runtime is None:
         pytest.skip("Optional webpage browser component has not been explicitly installed")
     script = dedent('''
-        import io, json, sys
+        import base64, io, json, sys, time
         from pathlib import Path
         sys.path[:0] = [sys.argv[1], sys.argv[2]]
         import webpage_browser as module
         calls = []
+        diagram = 'https://93.184.216.34/older/diagram.gif'
+        gif = base64.b64decode(
+            'R0lGODlhKAAYAPABAAAA/////yH5BAAAAAAALAAAAAAoABgAAAJPjI+py+0P4wOyNoCtPrhv63nfJIoj01Fcdiqpy7bG'
+            'u5inXccfjuqgfwFGeA5iUEhSQWgbI4K5Q86cFSP1p3ymttyuF/cNi7mJsfkrS6sfBQA7'
+        )
         def fetch(request, *, timeout):
             calls.append(request.full_url)
+            if request.full_url == diagram:
+                # The lazy image starts loading during page preparation. Model
+                # a server response after the former 2.5-second image wait.
+                time.sleep(3.2)
             body = {
                 'https://93.184.216.34/dynamic.js': ('text/javascript', b'setTimeout(()=>fetch("/api").then(r=>r.json()).then(data=>{const p=document.createElement("p");p.textContent=data.text;document.querySelector("article").append(p)}),200)'),
                 'https://93.184.216.34/api': ('application/json', b'{"text":"Loaded by JavaScript"}'),
+                diagram: ('image/gif', gif),
             }
             mime, data = body[request.full_url]
             response = io.BytesIO(data)
             response.headers = {'Content-Type': mime}
-            response.geturl = lambda: request.full_url
+            response.geturl = lambda: request.full_url.replace('/older/', '/newer/')
             return response
         module.open_public_http = fetch
-        html = '<html><head><title>Article fixture</title><style>h1{color:#123456}@media print{.screen-only{display:none}}</style></head><body><nav>WEBSITE MENU</nav><article><h1>Article fixture</h1><p class="screen-only">Screen appearance text</p><a href="/reference">A reference</a><details><summary>More</summary><p>Expanded detail text</p></details></article><script src="/dynamic.js"></script></body></html>'
+        html = ('<html><head><title>Article fixture</title>'
+                '<style>h1{color:#123456}@media print{.screen-only{display:none}}</style></head>'
+                '<body><nav>WEBSITE MENU</nav><article><h1>Article fixture</h1>'
+                '<p class="screen-only">Screen appearance text</p><a href="/reference">A reference</a>'
+                '<details><summary>More</summary><p>Expanded detail text</p></details>'
+                '<img data-src="/older/diagram.gif"><img data-src="/older/diagram.gif">'
+                '</article><script src="/dynamic.js"></script></body></html>')
         for style in ('website', 'article'):
             request = dict(url='https://93.184.216.34/article', html=html, style=style,
                            include_links=True, links_heading='Links', timeout_sec=15)
@@ -74,6 +90,8 @@ def test_browser_pdf_includes_javascript_content_links_and_screen_or_article_lay
                 links = [link.get('uri') for page in doc for link in page.get_links()]
                 assert 'https://93.184.216.34/reference' in links, links
                 assert 'https://93.184.216.34/reference' in text, text
+                sizes = [(image['width'], image['height']) for page in doc for image in page.get_image_info()]
+                assert sizes.count((40, 24)) == 2, sizes
                 doc[0].get_pixmap().save(Path(sys.argv[1]) / (style + '.png'))
     ''')
     result = subprocess.run([sys.executable, "-c", inspect, str(tmp_path)], capture_output=True, text=True, timeout=15)

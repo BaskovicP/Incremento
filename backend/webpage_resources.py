@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import base64
 from concurrent.futures import ThreadPoolExecutor
+from http.client import IncompleteRead
 import re
 from threading import Lock
 import time
 from urllib.parse import urldefrag, unquote_to_bytes, urljoin, urlsplit
+from urllib.error import URLError
 from urllib.request import Request
 
 from bs4 import BeautifulSoup
@@ -21,6 +23,7 @@ except ImportError:
 MAX_RESOURCE_BYTES = 4 * 1024 * 1024
 MAX_TOTAL_RESOURCE_BYTES = 32 * 1024 * 1024
 MAX_RESOURCES = 256
+MAX_CONCURRENT_IMAGE_DOWNLOADS = 2
 MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024
 MAX_HTML_BYTES = 16 * 1024 * 1024
 _MAX_CSS_DEPTH = 4
@@ -84,6 +87,13 @@ def _binary_mime(raw: bytes) -> str:
     return ""
 
 
+def _declared_image_area(image) -> int:
+    width, height = (str(image.get(name, "")) for name in ("width", "height"))
+    if all(0 < len(value) <= 5 and value.isascii() and value.isdecimal() for value in (width, height)):
+        return int(width) * int(height)
+    return 0
+
+
 class _DeadlineResponse:
     def __init__(self, response, deadline: float):
         self.response = response
@@ -97,6 +107,27 @@ class _DeadlineResponse:
         # whole chunk, so a trickling server cannot evade the shared deadline.
         reader = getattr(self.response, "read1", self.response.read)
         return reader(size)
+
+
+def _read_webpage_resource(request: Request, deadline: float, open_http, *, max_bytes: int):
+    """Retry the entire download on a temporary transport failure."""
+    transient_errors = (ConnectionError, TimeoutError, IncompleteRead)
+    for delay in (1.0, 3.0, None):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Webpage resource capture timed out.")
+        try:
+            with open_http(request, timeout=min(10.0, remaining)) as response:
+                raw = read_response_limited(
+                    _DeadlineResponse(response, deadline), max_bytes=max_bytes, chunk_bytes=64 * 1024,
+                )
+                return raw, response.headers, response.geturl() or request.full_url
+        except (OSError, IncompleteRead) as exc:
+            reason = exc.reason if isinstance(exc, URLError) else exc
+            if (delay is None or not isinstance(reason, transient_errors)
+                    or deadline - time.monotonic() <= delay):
+                raise
+            time.sleep(delay)
 
 
 class _Resources:
@@ -130,19 +161,16 @@ class _Resources:
             if not url or len(self.cache) >= MAX_RESOURCES or self.total >= MAX_TOTAL_RESOURCE_BYTES:
                 return None
             self.cache[url] = None
-        remaining = self.deadline - time.monotonic()
-        if remaining <= 0:
+        if self.deadline <= time.monotonic():
             return None
         try:
             url = urldefrag(validate_public_http_url(url))[0]
             request = Request(url, headers={"User-Agent": "Incremento/1.0", "Accept": "text/css,image/*,font/*;q=0.9"})
-            with open_public_http(request, timeout=max(1.0, min(5.0, remaining))) as response:
-                mime = str(response.headers.get("Content-Type") or "").split(";", 1)[0].strip().casefold()
-                raw = read_response_limited(
-                    _DeadlineResponse(response, self.deadline),
-                    max_bytes=MAX_RESOURCE_BYTES, chunk_bytes=64 * 1024,
-                )
-                final_url = validate_public_http_url(str(response.geturl() or url))
+            raw, headers, final_url = _read_webpage_resource(
+                request, self.deadline, open_public_http, max_bytes=MAX_RESOURCE_BYTES,
+            )
+            mime = str(headers.get("Content-Type") or "").split(";", 1)[0].strip().casefold()
+            final_url = validate_public_http_url(str(final_url))
             if mime != "text/css":
                 # SVG is inert in image context; the renderer also denies scripts,
                 # embedded frames, remote references, and all local file access.
@@ -160,10 +188,12 @@ class _Resources:
             # An unavailable optional resource must not discard the article.
             return None
 
-    def preload(self, references: list[str]) -> None:
-        unique = list(dict.fromkeys(url for url in references if url))[:MAX_RESOURCES]
-        with ThreadPoolExecutor(max_workers=8, thread_name_prefix="incremento-assets") as pool:
-            list(pool.map(self.download, unique))
+    def preload(self, references: list[str], *, max_workers: int = 8) -> None:
+        remaining = MAX_RESOURCES - len(self.cache)
+        unique = list(dict.fromkeys(url for url in references if url and url not in self.cache))[:remaining]
+        if unique:
+            with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="incremento-assets") as pool:
+                list(pool.map(self.download, unique))
 
     def preload_css(self, styles: list[tuple[str, str]]) -> None:
         """Fetch each CSS dependency level together before expanding imports."""
@@ -289,8 +319,10 @@ def build_offline_webpage_html(html: str, base_url: str, *, timeout_sec: float =
         link.replace_with(style)
     for tag in soup.find_all(style=True):
         tag["style"] = resources.css(str(tag["style"]), base_url)
-    # Preserve layout and icon fonts before optional photos consume the budget.
-    resources.preload([resources.absolute(sources[id(img)], base_url) for img in images])
+    # Keep styles first, then give large illustrations a head start on icons.
+    by_size = sorted(images, key=_declared_image_area, reverse=True)
+    resources.preload([resources.absolute(sources[id(img)], base_url) for img in by_size],
+                      max_workers=MAX_CONCURRENT_IMAGE_DOWNLOADS)
     for img in images:
         source = resources.data_url(sources[id(img)], base_url)
         for key in ("src", "srcset", "sizes", "loading", "data-src", "data-srcset", "data-lazy-src"):

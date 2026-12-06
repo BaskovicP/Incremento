@@ -26,7 +26,7 @@ def test_browser_fetch_preserves_json_and_uses_bounded_guarded_client(monkeypatc
     assert data == b'{"text":"Loaded dynamically"}'
     assert final_url == "https://93.184.216.34/api"
     assert calls[0][:2] == ("https://93.184.216.34/api", None)
-    assert 0 < calls[0][2] <= 5
+    assert 0 < calls[0][2] <= 10
     # Rebuilding the clean document must reuse already captured images/assets.
     assert capture.fetch("https://93.184.216.34/api") == (mime, data, final_url)
     assert len(calls) == 1
@@ -53,6 +53,69 @@ def test_browser_routes_abort_posts_subframes_and_downloads_without_fetching():
         route = SimpleNamespace(request=request, abort=abort)
         asyncio.run(exercise(route))
     assert calls == ["abort"] * 3
+
+
+@pytest.mark.parametrize("resource_type, final_url, embed", [
+    ("image", "https://example.test/newer/diagram.gif", True),
+    ("image", "https://cdn.example.test/newer/diagram.gif", False),
+    ("document", "https://example.test/newer/diagram.gif", False),
+], ids=["same-origin-image", "cross-origin-image", "document"])
+def test_browser_embeds_same_origin_redirected_images_and_preserves_other_redirects(resource_type, final_url, embed):
+    capture = browser.PublicBrowserResources(timeout_sec=10)
+    requested = "https://example.test/older/diagram.gif"
+    diagram = b"GIF89a"
+    capture.fetch = lambda _url: ("image/gif", diagram, final_url)
+    main = object()
+    fulfilled = []
+
+    async def fulfill(**response):
+        fulfilled.append(response)
+
+    async def exercise():
+        request = SimpleNamespace(resource_type=resource_type, method="GET", frame=main, url=requested)
+        await capture.route(SimpleNamespace(request=request, fulfill=fulfill),
+                            main_frame=main, slots=asyncio.Semaphore(1))
+
+    asyncio.run(exercise())
+    if embed:
+        assert fulfilled == [{"status": 200, "headers": {"content-type": "image/gif"}, "body": diagram}]
+    else:
+        assert fulfilled == [{"status": 302, "headers": {"location": final_url}}]
+
+
+def test_browser_limits_pending_image_downloads_on_an_ordinary_site(monkeypatch):
+    async def exercise():
+        capture = browser.PublicBrowserResources(timeout_sec=10)
+        slots = asyncio.Semaphore(8)
+        main = object()
+        started = asyncio.Event()
+        release = asyncio.Event()
+        requests = []
+
+        async def broker(_fetch, url):
+            requests.append(url)
+            if len(requests) == 2:
+                started.set()
+            await release.wait()
+            return "image/png", b"image", url
+
+        async def fulfill(**_response):
+            pass
+
+        monkeypatch.setattr(browser.asyncio, "to_thread", broker)
+        urls = [f"https://example.test/diagram-{i}.png" for i in range(4)]
+        tasks = [asyncio.create_task(capture.route(SimpleNamespace(
+            request=SimpleNamespace(resource_type="image", method="GET", frame=main, url=url), fulfill=fulfill,
+        ), main_frame=main, slots=slots)) for url in urls]
+        await asyncio.wait_for(started.wait(), timeout=2)
+        first_batch = requests.copy()
+        release.set()
+        await asyncio.gather(*tasks)
+
+        assert first_batch == urls[:2]
+        assert requests == urls
+
+    asyncio.run(exercise())
 
 
 def test_browser_capture_enforces_count_byte_and_time_budgets(monkeypatch):
