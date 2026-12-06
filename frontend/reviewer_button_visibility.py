@@ -40,7 +40,7 @@ def add_reviewer_button_visibility_menu(
         available = topic_card or key == "extract"
         label = t(label_id)
         if not available:
-            label = f"{label} ({t('settings_topic_cards')})"
+            label = t("reviewer_visibility_card_type_hint", label=label, card_type=t("settings_topic_cards"))
         action = submenu.addAction(label)
         action.setCheckable(True)
         action.setChecked(bool(visibility.get(key, True)))

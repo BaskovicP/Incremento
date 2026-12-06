@@ -1342,6 +1342,10 @@ msgid "reviewer_visibility_show_extract"
 msgstr "Show Extract button"
 
 #. Reviewer menu and overlay
+msgid "reviewer_visibility_card_type_hint"
+msgstr "{label} ({card_type})"
+
+#. Reviewer menu and overlay
 msgid "reviewer_visibility_extract_label"
 msgstr "Extract"
 

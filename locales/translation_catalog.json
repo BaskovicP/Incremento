@@ -24320,6 +24320,17 @@
     },
     {
       "component": "addon",
+      "key": "reviewer_visibility_card_type_hint",
+      "form": "",
+      "source": "{label} ({card_type})",
+      "tokens": [
+        "{card_type}",
+        "{label}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
       "key": "reviewer_visibility_extract_description",
       "form": "",
       "source": "Extract selected content into a new card",
