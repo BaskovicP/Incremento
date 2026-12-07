@@ -632,7 +632,7 @@ def set_zoom(addon_dir: str, profile: str, card_id: int, zoom: float) -> None:
     conn.execute(
         "INSERT INTO pdf_progress (card_id, page, zoom) VALUES (?, 1, ?) "
         "ON CONFLICT(card_id) DO UPDATE SET zoom = excluded.zoom",
-        (card_id, round(float(zoom), 2)),
+        (card_id, float(zoom)),
     )
     conn.commit()
 

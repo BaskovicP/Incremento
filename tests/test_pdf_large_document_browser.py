@@ -128,9 +128,7 @@ def test_large_pdf_keeps_rendering_bounded_and_snapshot_crops_correct(tmp_path, 
             canvas = page.locator('#pdf-canvas-wrapper > canvas:visible')
             geometry = canvas.evaluate('c => ({width: c.width, height: c.height, css: c.getBoundingClientRect().toJSON()})')
             assert geometry['width'] * geometry['height'] <= 8_000_000, geometry
-            # Fit Width now uses the layout viewport, independent of page height.
-            reader_width = page.evaluate('document.documentElement.clientWidth')
-            assert geometry['css']['width'] == reader_width * 4, geometry
+            assert geometry['css']['width'] == 600 * 4, geometry
             page.get_by_role('button', name='Annotate', exact=True).click()
             page.locator('button').filter(has_text='Snapshot').first.click()
             page.locator('[data-pdf-snapshot-overlay]').wait_for()
@@ -190,6 +188,9 @@ def test_large_pdf_keeps_rendering_bounded_and_snapshot_crops_correct(tmp_path, 
             zoom.press('Enter')
             page.wait_for_function("testCommands.includes('incremento_pdf_zoom:42:0.725')")
             expect(zoom).to_have_value('72.5')
+            # Keep part of the 580 px page below the viewport so the search
+            # location can also exercise the reference pane's scroll ratio.
+            page.set_viewport_size({'width': 1400, 'height': 500})
             page.get_by_role('button', name='Search', exact=True).click()
             page.get_by_placeholder('Search this PDF').fill('Repeated search marker')
             page.wait_for_function("""testCommands.includes(

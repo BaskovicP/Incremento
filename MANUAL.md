@@ -641,7 +641,8 @@ Main controls include:
 
 - previous / next page
 - zoom out / zoom in. Click the zoom percentage, enter a value such as 72.5, and press Enter. The range is 25% to 400%.
-- **Fit Width** beside the zoom controls fills the reader width and returns to the top of the current page. Scroll vertically to read the rest. It is available in compact and expanded controls, including side PDF readers, and keeps your marked-read progress unchanged. Zoom at 100% follows the reader width when the pane is resized; its height and toolbar size do not shrink the page.
+- Your zoom stays fixed when you resize the pane or toggle **PDF focus**. The page centers when there is spare room, and you can scroll horizontally if the pane is narrower than the page.
+- **Fit Width** beside the zoom controls sets the zoom for the current pane width, within the zoom range, and returns to the top of the page. Click it again after resizing to fit the new width. It is available in compact and expanded controls, including side PDF readers, and keeps your marked-read progress unchanged.
 - The Document Bookshelf loads without a modal progress window; duplicate analysis and cover decoding run in the background, and the grid fills progressively. Snapshot MathJax scans prepare PNG images in the background before recognition.
 - PDF text clicks reuse the current text-row geometry; scrolling, zooming, or replacing the text layer refreshes it. Entering and leaving Snapshot selection updates only the capture controls, without rebuilding saved highlights. Snapshot dragging updates only the selection frame, and PNG encoding runs asynchronously. A pending snapshot is discarded if its document or page changes.
 - **PDF appearance** with **Original**, neutral **Dark**, and warmer low-glare **Night** page modes; each PDF remembers its own choice, and the display filter does not alter the source PDF or snapshots

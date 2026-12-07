@@ -40,7 +40,7 @@ test('rendering keeps PDF spaces, narrow letters, and compressed OCR spans selec
     pdfPageTextSource,
     textLayerRef: { current: { style: { setProperty() {} }, querySelectorAll: () => spans } },
     cardIdRef: {current: 7},
-    readerWidth: () => 600, lastScaleRef: { current: 1 }, setRenderInfo() {},
+    centerTextLayer: () => 0, lastScaleRef: { current: 1 }, setRenderInfo() {},
     window: { pdfjsLib: { TextLayer: class { render() { return Promise.resolve(); } } } },
   };
   vm.runInNewContext(source.slice(start, end) + '\nglobalThis.render = renderTextLayer;', scope);
@@ -60,7 +60,7 @@ test('rendered PDF font emphasis is attached to selectable text for extraction',
     pdfPageTextSource,
     annotatePdfTextStyles,
     textLayerRef: { current: textLayer }, cardIdRef: {current: 7},
-    readerWidth: () => 600, lastScaleRef: { current: 1 }, setRenderInfo() {},
+    centerTextLayer: () => 0, lastScaleRef: { current: 1 }, setRenderInfo() {},
     window: { pdfjsLib: { TextLayer: class {
       textDivs = spans;
       render() { return Promise.resolve(); }
@@ -356,10 +356,14 @@ for (const [name, pageWidth, pageHeight, fittedWidth, fittedHeight] of [
     assert.equal(fitted.viewport.height, fittedHeight);
     assert.equal(fitted.viewport.width, fittedWidth);
     fitted.resolve(); await setImmediate();
-    assert.equal(h.state().zoom, 1);
+    const expectedZoom = fittedWidth / pageWidth;
+    assert.equal(h.state().zoom, expectedZoom);
     assert.equal(h.state().readPage, 8);
-    assert.deepEqual(h.commands, ['incremento_pdf_zoom:7:1']);
+    assert.deepEqual(h.commands, [`incremento_pdf_zoom:7:${expectedZoom}`]);
     assert.equal(h.scrolls.at(-1).top, 0);
+    h.resize(900); await setImmediate();
+    assert.equal(h.renders.length, 2, 'Fit Width is a one-time zoom adjustment');
+    assert.equal(h.state().renderInfo.tlLeft, 150);
   });
 }
 
@@ -372,6 +376,26 @@ test('width fitting stays unchanged when only the pane height or toolbar changes
   assert.equal(h.renders[0].viewport.width, 600);
   assert.equal(h.renders[0].viewport.height, 800);
   assert.equal(h.state().zoom, 1);
+});
+
+test('widening the reader centers the page at the same zoom and narrowing keeps its size', async () => {
+  const h = renderHarness();
+  h.document('book');
+  h.api.startViewer(7, 'book.pdf', 3, 1.2); await setImmediate();
+  const job = h.renders[0];
+  job.resolve(); await setImmediate();
+  h.commands.length = 0;
+
+  h.resize(1200); await setImmediate();
+  assert.equal(h.renders.length, 1, 'widening must not repaint or enlarge the page');
+  assert.equal(h.state().renderInfo.tlLeft, 240);
+  h.resize(400); await setImmediate();
+  assert.equal(h.renders.length, 1, 'narrowing must not repaint or shrink the page');
+  assert.equal(h.state().renderInfo.tlLeft, 0);
+  assert.equal(job.canvasContext.canvas.style.width, '720px');
+  assert.equal(h.state().zoom, 1.2);
+  assert.deepEqual(h.commands, []);
+  assert.deepEqual(h.scrolls, []);
 });
 
 test('Fit Width before a PDF loads leaves state and storage untouched', () => {
@@ -442,14 +466,14 @@ test('rapid page and zoom requests render only the latest pending destination at
   assert.ok(h.commands.includes('incremento_pdf_nav:7:3'));
 });
 
-test('a resize during rendering is queued and the newest width wins', async () => {
-  const h = renderHarness(); h.document('first');
+test('resizing during an in-flight first render centers it in the latest pane width', async () => {
+  const h = renderHarness({width: 1000}); h.document('first');
   h.api.startViewer(7, 'first.pdf', 1, 1); await setImmediate();
-  h.resize(500); h.resize(450);
+  h.resize(500); h.resize(900);
   h.renders[0].resolve(); await setImmediate();
-  assert.equal(h.renders.length, 2);
-  assert.equal(h.renders[1].viewport.width, 450);
-  h.renders[1].resolve(); await setImmediate();
+  assert.equal(h.renders.length, 1);
+  assert.equal(h.renders[0].viewport.width, 600);
+  assert.equal(h.state().renderInfo.tlLeft, 150);
   assert.equal(h.api.busyRef.current, false);
 });
 
@@ -530,17 +554,17 @@ test('superseded and failed pages release decoded resources after their renders 
 
 test('high zoom and display density keep the page geometry while bounding canvas memory', async () => {
   const h = renderHarness({pixelRatio: 3, width: 2400, height: 1800});
-  h.document('illustrated'); h.api.startViewer(7, 'illustrated.pdf', 1, 4);
+  h.document('illustrated', {pageWidth: 1200, pageHeight: 1600});
+  h.api.startViewer(7, 'illustrated.pdf', 1, 4);
   await setImmediate();
   const first = h.renders[0];
   const canvas = first.canvasContext.canvas;
-  // Zoom now uses the reader width as its 100% baseline, independent of height.
-  assert.equal(first.viewport.width, 9600, 'preserve CSS geometry for highlights and selection');
-  assert.equal(first.viewport.height, 12800);
+  assert.equal(first.viewport.width, 4800, 'preserve CSS geometry for highlights and selection');
+  assert.equal(first.viewport.height, 6400);
   assert.ok(canvas.width * canvas.height <= 8_000_000, 'cap each rendering surface at eight million pixels');
   assert.ok(canvas.width <= 8192 && canvas.height <= 8192);
   assert.ok(first.transform[0] < 1, 'reduce backing resolution, not the reader zoom');
-  assert.equal(canvas.style.width, '9600px');
+  assert.equal(canvas.style.width, '4800px');
   first.resolve(); await setImmediate();
   h.api.nav(1); await setImmediate();
   const second = h.renders[1];
@@ -562,7 +586,8 @@ test('the PDF.js bitmap budget preserves a full US letter scan at 300 dpi', asyn
 
 test('a zoomed snapshot rerenders only the selected rectangle at display density', async () => {
   const h = renderHarness({pixelRatio: 2, width: 1400});
-  h.document('scanned'); h.api.startViewer(7, 'scanned.pdf', 1, 4);
+  h.document('scanned', {pageWidth: 1000, pageHeight: 1200});
+  h.api.startViewer(7, 'scanned.pdf', 1, 4);
   await setImmediate();
   h.renders[0].resolve(); await setImmediate();
   assert.ok(h.renders[0].transform[0] < 1, 'full page is reduced by the canvas budget');
@@ -570,7 +595,7 @@ test('a zoomed snapshot rerenders only the selected rectangle at display density
   const capture = h.api.renderSnapshot({x: 100, y: 200, w: 300, h: 400}, () => output);
   await setImmediate();
   const render = h.renders[1];
-  assert.equal(render.viewport.width, 5600);
+  assert.equal(render.viewport.width, 4000);
   assert.deepEqual(Array.from(render.transform), [2, 0, 0, 2, -200, -400]);
   assert.equal(output.width, 600);
   assert.equal(output.height, 800);

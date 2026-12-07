@@ -92,14 +92,34 @@ def test_pdf_annotation_palette_recolors_and_dismisses_without_losing_metadata(t
             page.get_by_role('button', name='Zoom in', exact=True).click()
             page.get_by_role('button', name='Fit Width', exact=True).click()
             expect_fitted()
-            assert page.evaluate("testCommands.filter(c => c.startsWith('incremento_pdf_zoom:')).at(-1)") == 'incremento_pdf_zoom:42:1'
+            saved_zoom = page.evaluate("testCommands.filter(c => c.startsWith('incremento_pdf_zoom:42:')).at(-1)")
+            assert abs(float(saved_zoom.rsplit(':', 1)[1]) * 600 - 350) < .5
             page.get_by_role('button', name='Show controls', exact=True).click()
+            zoom_command_count = page.evaluate('command => testCommands.filter(c => c === command).length', saved_zoom)
             page.get_by_role('button', name='Fit Width', exact=True).click()
+            page.wait_for_function('([command, count]) => testCommands.filter(c => c === command).length > count',
+                arg=[saved_zoom, zoom_command_count])
             expect_fitted()
             page.set_viewport_size({'width': 350, 'height': 500})
             expect_fitted()
+            page.set_viewport_size({'width': 800, 'height': 500})
+            page.wait_for_function("""() => {
+                const canvas = [...document.querySelectorAll('#pdf-canvas-wrapper canvas')]
+                    .find(node => getComputedStyle(node).display !== 'none');
+                const box = canvas?.getBoundingClientRect();
+                const text = document.getElementById('pdf-text-layer').getBoundingClientRect();
+                return Math.abs(box?.width - 350) < .5
+                    && Math.abs(box.left - 225) < 1 && Math.abs(text.left - box.left) < 1;
+            }""")
             page.set_viewport_size({'width': 300, 'height': 500})
-            expect_fitted()
+            page.wait_for_function("""() => {
+                const canvas = [...document.querySelectorAll('#pdf-canvas-wrapper canvas')]
+                    .find(node => getComputedStyle(node).display !== 'none');
+                const box = canvas?.getBoundingClientRect();
+                return Math.abs(box?.width - 350) < .5 && Math.abs(box.left) < .5
+                    && document.documentElement.scrollWidth >= 350;
+            }""")
+            assert page.evaluate("testCommands.filter(c => c.startsWith('incremento_pdf_zoom:42:')).at(-1)") == saved_zoom
             page.set_viewport_size({'width': 350, 'height': 700})
             page.get_by_role('button', name='Minimize controls', exact=True).click()
             expect_fitted()

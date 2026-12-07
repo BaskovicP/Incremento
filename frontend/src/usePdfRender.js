@@ -59,7 +59,6 @@ export function usePdfRender() {
   const filenameRef        = useRef(null);
   const pageRef            = useRef(1);
   const zoomRef            = useRef(1.0);
-  const lastRenderWidthRef = useRef(0);
   const lastScaleRef       = useRef(1);
   const readPageRef        = useRef(0);
   const canvasARef         = useRef(null);
@@ -118,6 +117,12 @@ export function usePdfRender() {
     return Math.max(100, viewport - margin);
   }, []);
 
+  const centerTextLayer = useCallback(width => {
+    const left = Math.max(0, Math.round((readerWidth() - width) / 2));
+    textLayerRef.current.style.left = left + 'px';
+    return left;
+  }, [readerWidth]);
+
   const renderTextLayer = useCallback((pg, viewport) => {
     const tl  = textLayerRef.current;
     const lib = window.pdfjsLib;
@@ -129,9 +134,7 @@ export function usePdfRender() {
     tl.style.height   = viewport.height + 'px';
     tl.style.clipPath = 'inset(0)';
 
-    const wrapperW = Math.max(readerWidth(), viewport.width);
-    const tlLeft   = Math.round((wrapperW - viewport.width) / 2);
-    tl.style.left      = tlLeft + 'px';
+    const tlLeft = centerTextLayer(viewport.width);
     tl.style.top       = '0px';
     tl.style.transform = 'none';
 
@@ -159,7 +162,7 @@ export function usePdfRender() {
       if (typeof text.source?.then === 'function') text.source.then(show).catch(() => {});
       else show(text.source);
     } catch (_) {}
-  }, [readerWidth]);
+  }, [centerTextLayer]);
 
   const renderLinkAnnotations = useCallback(async (pg, viewport, sequence, pageNumber) => {
     try {
@@ -181,13 +184,13 @@ export function usePdfRender() {
   }, []);
 
   /* ── Render page ──────────────────────────────────────────────────────────── */
-  const renderPage = useCallback((num) => {
+  const renderPage = useCallback((num, {fit = false} = {}) => {
     const doc = pdfDocRef.current;
     if (!doc) return;
     pageWindowRef.current?.pause();
     const sequence = ++renderSequenceRef.current;
     snapshotTaskRef.current?.cancel();
-    pendingRenderRef.current = {doc, num, zoom: zoomRef.current, sequence,
+    pendingRenderRef.current = {doc, num, zoom: zoomRef.current, sequence, fit,
       cardId: cardIdRef.current};
     setLinkAnnotations([]);
     if (textLayerRef.current?._cancelTextLayer) {
@@ -220,11 +223,9 @@ export function usePdfRender() {
             backCvs = backId === 'a' ? canvasARef.current : canvasBRef.current;
             const frontCvs = backId === 'a' ? canvasBRef.current : canvasARef.current;
             if (!backCvs) continue;
-            const colW = readerWidth();
-            lastRenderWidthRef.current = colW;
-            const base = pg.getViewport({scale: 1});
-            let scale = (colW / base.width) * request.zoom;
-            if (!scale || scale <= 0) scale = 1;
+            const scale = request.fit
+              ? Math.max(ZOOM_MIN, Math.min(readerWidth() / pg.getViewport({scale: 1}).width, ZOOM_MAX))
+              : request.zoom;
             const viewport = pg.getViewport({scale});
             const dpr = window.devicePixelRatio || 1;
             const {pixels, canvasWidth, canvasHeight} = pdfCanvasPlan(viewport, dpr);
@@ -252,6 +253,12 @@ export function usePdfRender() {
             if (containerRef.current) containerRef.current.style.height = viewport.height + 'px';
             renderTextLayer(pg, viewport);
             renderLinkAnnotations(pg, viewport, request.sequence, request.num);
+            if (request.fit) {
+              zoomRef.current = scale;
+              setZoom(scale);
+              window.scrollTo({top: 0, left: 0, behavior: 'instant'});
+              window.pycmd('incremento_pdf_zoom:' + request.cardId + ':' + scale);
+            }
             const loadMetadata = loadMetadataRef.current;
             loadMetadataRef.current = null;
             loadMetadata?.();
@@ -406,7 +413,8 @@ export function usePdfRender() {
     cardIdRef.current   = Number.isFinite(normalizedCardId) && normalizedCardId > 0 ? normalizedCardId : 0;
     filenameRef.current = filename;
     pageRef.current     = startPage || 1;
-    const z = parseFloat(startZoom) || 1.0;
+    const savedZoom = parseFloat(startZoom);
+    const z = Number.isFinite(savedZoom) && savedZoom > 0 ? savedZoom : 1;
     zoomRef.current = z;
     setZoom(z);
     const rp = parseInt(startReadPage) || 0;
@@ -455,12 +463,7 @@ export function usePdfRender() {
   }, [applyZoom]);
 
   const fitWidth = useCallback(() => {
-    if (!pdfDocRef.current) return;
-    zoomRef.current = 1;
-    setZoom(1);
-    renderPage(pageRef.current);
-    window.scrollTo({top: 0, left: 0, behavior: 'instant'});
-    window.pycmd('incremento_pdf_zoom:' + cardIdRef.current + ':1');
+    renderPage(pageRef.current, {fit: true});
   }, [renderPage]);
 
   const setReadProgress = useCallback((readPageValue, anchor = null, notify = true) => {
@@ -497,28 +500,25 @@ export function usePdfRender() {
     };
   }, []);
 
-  /* ── Re-render when container is resized ─────────────────────────────────── */
+  /* ── Recenter the text and overlays when the canvas moves, without repainting ─ */
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
-    let timer;
     const resized = () => {
-      const newW = Math.round(readerWidth());
-      if (Math.abs(newW - lastRenderWidthRef.current) < 5) return;
-      clearTimeout(timer);
-      timer = setTimeout(() => {
-        if (pdfDocRef.current) renderPage(pageRef.current);
-      }, 150);
+      const canvas = (activeCvsRef.current === 'a' ? canvasARef : canvasBRef).current;
+      const width = canvas?.getBoundingClientRect().width;
+      if (!width || !textLayerRef.current) return;
+      const tlLeft = centerTextLayer(width);
+      setRenderInfo(info => info.tlLeft === tlLeft ? info : {...info, tlLeft});
     };
     const observer = new ResizeObserver(resized);
     observer.observe(container);
     window.addEventListener?.('resize', resized);
     return () => {
-      clearTimeout(timer);
       observer.disconnect();
       window.removeEventListener?.('resize', resized);
     };
-  }, [readerWidth, renderPage]);
+  }, [centerTextLayer]);
 
   return {
     // State (read-only)

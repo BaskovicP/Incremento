@@ -1005,6 +1005,12 @@ class TestPdfScrollRatio:
         pdf_manager.set_scroll_ratio(self.addon_dir, "TestProfile", card_id=16, scroll_ratio=-2)
         assert pdf_manager.get_scroll_ratio(self.addon_dir, "TestProfile", card_id=16) == 0.0
 
+    def test_fractional_fit_width_zoom_can_be_restored_at_the_same_scale(self):
+        scale = 350 / 600
+        pdf_manager.set_zoom(self.addon_dir, "TestProfile", card_id=17, zoom=scale)
+
+        assert pdf_manager.get_zoom(self.addon_dir, "TestProfile", card_id=17) == scale
+
     def test_updating_scroll_preserves_page_zoom_and_read_state(self):
         pdf_manager.set_page(self.addon_dir, "TestProfile", card_id=17, page=9)
         pdf_manager.set_zoom(self.addon_dir, "TestProfile", card_id=17, zoom=1.75)
