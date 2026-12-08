@@ -505,6 +505,14 @@ def test_reader_profile_preferences_redact_all_profile_names(setting) -> None:
     assert 'pdf_focus_mode' not in json.dumps(snapshot)
 
 
+def test_reading_queue_diagnostics_redact_profile_names_and_card_ids() -> None:
+    setting = 'bookshelf_reading_queue_by_profile'
+    snapshot = diagnostics.sanitize_config({setting: {
+        'Alice Private Profile': [1771491223100], 'pdf_focus_mode': [1771491223200],
+    }}, {setting: {}})
+    assert snapshot['settings'][setting] == {'redacted': True, 'kind': 'private_value', 'count': 2}
+
+
 def test_search_provider_diagnostics_redact_private_values() -> None:
     for private in PRIVATE_VALUES:
         snapshot = diagnostics.sanitize_config({"web_search_engine": private})

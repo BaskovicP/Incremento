@@ -356,6 +356,7 @@ _KNOWN_CONFIG_KEYS = {
     "add_card_topic_tags",
     "automatic_backups",
     "bookshelf_caption_fields",
+    "bookshelf_reading_queue_by_profile",
     "bookshelf_sort_by_profile",
     "auto_create_topics_deck",
     "auto_create_topics_deck_profiles",
@@ -593,6 +594,7 @@ _SENSITIVE_COLLECTION_KEYS = {
     "topic_card_tags",
 }
 _ALWAYS_REDACT_CONFIG_KEYS = {
+    "bookshelf_reading_queue_by_profile",
     "bookshelf_sort_by_profile",
     "reader_default_highlight_color_by_profile",
     "study_layout_by_profile",
