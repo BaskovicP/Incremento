@@ -252,6 +252,61 @@ def run_cover_scenario(tmp_path, body):
     run_scenario(tmp_path, COVER_SETUP + dedent(body))
 
 
+def test_reading_queue_paints_pdf_and_epub_covers_above_titles_independent_of_shelf_filters(tmp_path):
+    run_cover_scenario(tmp_path, """
+        from dataclasses import replace
+        from aqt.qt import QPalette
+
+        app.setStyle('Fusion')
+        pdf_path = root / 'Captured' / 'pdfs' / 'legacy.pdf'
+        pdf_path.write_bytes(b'%PDF-synthetic decoder fixture')
+        def render(path):
+            reads.append(path)
+            image = QImage(40, 60, QImage.Format.Format_RGB32)
+            image.fill(QColor('blue'))
+            return image
+        shelf._render_pdf_first_page = render
+        pdf = shelf._BookshelfEntry('Legacy PDF', 2, 'PDF', source_filename=pdf_path.name)
+        epub = replace(entry, title='Stored EPUB Cover', source_filename='book.epub')
+        shelf.mw.addonManager = types.SimpleNamespace(getConfig=lambda *_: {
+            'bookshelf_reading_queue_by_profile': {'Captured': [2, 1]}, 'bookshelf_caption_fields': [],
+        })
+
+        dialog = shelf._DocumentBookshelfDialog(addon_dir=str(root), entries=[pdf, epub])
+        dialog._kind_combo.setCurrentIndex(dialog._kind_combo.findData('EPUB'))
+        queue = dialog._queue_list
+        palette = queue.palette()
+        palette.setColor(QPalette.ColorRole.Text, QColor('#b052d4'))
+        queue.setPalette(palette)
+        dialog.show()
+        app.processEvents()
+        drain(dialog)
+        app.processEvents()
+
+        assert dialog._list.count() == 1
+        assert [queue.item(i).text() for i in range(queue.count())] == [pdf.title, epub.title]
+        assert sorted(reads) == sorted([str(pdf_path), str(media / 'cover.bmp')]), reads
+        assert queue.item(1).icon().cacheKey() == icon_key(dialog), 'The shelf and queue should share their decoded cover'
+
+        image = queue.viewport().grab().toImage()
+        ratio = image.devicePixelRatio()
+        for i, cover_color in enumerate(('#0000ff', '#ff0000')):
+            rect = queue.visualItemRect(queue.item(i))
+            cover_rows, title_rows = set(), set()
+            for y in range(int(rect.top() * ratio), min(image.height(), int((rect.bottom() + 1) * ratio))):
+                for x in range(int(rect.left() * ratio), min(image.width(), int((rect.right() + 1) * ratio))):
+                    color = image.pixelColor(x, y).name()
+                    if color == cover_color:
+                        cover_rows.add(y)
+                    if color == '#b052d4':
+                        title_rows.add(y)
+            assert len(cover_rows) >= 30 and title_rows and max(cover_rows) < min(title_rows)
+
+        dialog.reject()
+        assert all(queue.item(i).icon().isNull() for i in range(queue.count()))
+    """)
+
+
 @pytest.mark.parametrize("kind", ["EPUB", "PDF", "legacy_pdf"])
 def test_reopening_reuses_decoded_covers_before_showing_the_grid(tmp_path, kind):
     run_cover_scenario(tmp_path, """

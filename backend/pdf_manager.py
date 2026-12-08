@@ -573,6 +573,14 @@ def get_scroll_ratio(addon_dir: str, profile: str, card_id: int) -> float:
     return _normalize_scroll_ratio(row[0]) if row else 0.0
 
 
+def get_pdf_resume_position(addon_dir: str, profile: str, card_id: int) -> tuple[int, float]:
+    """Read the page and its scroll position from the same saved row."""
+    row = get_connection(addon_dir, profile).execute(
+        "SELECT page, scroll_ratio FROM pdf_progress WHERE card_id = ?", (card_id,)
+    ).fetchone()
+    return (max(1, row[0]), _normalize_scroll_ratio(row[1])) if row else (1, 0.0)
+
+
 def get_pdf_appearance_mode(
     addon_dir: str,
     profile: str,

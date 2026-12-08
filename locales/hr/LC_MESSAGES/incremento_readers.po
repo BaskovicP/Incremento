@@ -4892,6 +4892,48 @@ msgstr "Odabrani popisi ({count}/{maximum})"
 msgid "reader_library_list_matches"
 msgstr "Prikazano popisa: {count} od {total}"
 
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_title"
+msgstr "Red za čitanje"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_toggle"
+msgstr "Red za čitanje ({count})"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_add"
+msgstr "Dodaj odabrane knjige"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_next"
+msgstr "Čitaj sljedeću"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_hint"
+msgstr "Povucite knjige da ih preuredite. Čitaj sljedeću otvara prvu knjigu i premješta je na kraj."
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_empty"
+msgstr "Za dodavanje odaberite knjige na polici."
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_up"
+msgstr "Pomakni knjigu gore"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_down"
+msgstr "Pomakni knjigu dolje"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_unavailable"
+msgstr "Datoteka ove knjige nije dostupna."
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_changed"
+msgstr "Red za čitanje se promijenio. Pokušajte ponovno."
+
+#: frontend/document_details.py
 msgid "reader_library_remove_selected_lists"
 msgstr "Ukloni odabrano"
 

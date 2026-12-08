@@ -90,6 +90,37 @@ def test_asset_redirects_rebase_css_and_repeated_images_are_fetched_once(assets)
     assert assets.calls.count("https://cdn.test/assets/photo.png") == 1
 
 
+@pytest.mark.parametrize("base, destination, metadata, label", [
+    ("https://example.test/guide", "/docs/guide", 'aria-label="Open &lt;guide&gt;"', "Open <guide>"),
+    ("https://example.test/guide", "/docs/guide", "", "docs / guide"),
+    ("https://web.archive.org/web/20041122060700/http://example.test/article", "/docs/guide.php", "", "docs / guide"),
+], ids=["accessible-label", "website-destination", "archive-destination"])
+def test_unavailable_image_only_link_gets_a_visible_label(assets, base, destination, metadata, label):
+    html = f'<a href="{destination}" {metadata}><img src="missing.jpg" alt="" width="131" height="20"></a>'
+    snapshot = webpage_resources.build_offline_webpage_html(html, base)
+    anchor = BeautifulSoup(snapshot, "html.parser").a
+
+    assert anchor.get_text(strip=True) == label
+    assert anchor["href"] == base.rsplit("/", 1)[0] + destination
+    assert anchor.img is None
+    assert assets.calls == [base.rsplit("/", 1)[0] + "/missing.jpg"]
+
+
+def test_missing_image_replacement_preserves_existing_link_content(assets):
+    assets.files["https://example.test/loaded.png"] = ("image/png", PNG)
+    html = '''<a href="/loaded"><img src="loaded.png"></a>
+    <a href="/text"><img src="missing.png">Read the guide</a>
+    <a href="/vector"><img src="missing.png"><svg><path d="M0 0 L6 6"></path></svg></a>
+    <a href="file:///private"><img src="missing.png"></a>'''
+    snapshot = webpage_resources.build_offline_webpage_html(html, "https://example.test/")
+    loaded, text, vector, invalid = BeautifulSoup(snapshot, "html.parser").find_all("a")
+
+    assert loaded.img["src"].startswith("data:image/png;base64,")
+    assert text.get_text(strip=True) == "Read the guide"
+    assert vector.svg.path["d"] == "M0 0 L6 6"
+    assert not invalid.has_attr("href") and not invalid.get_text(strip=True)
+
+
 def test_snapshot_recovers_both_uses_of_a_diagram_after_a_refused_connection(assets, monkeypatch):
     source = "https://web.archive.org/web/20041122060700/http://example.test/article.html"
     diagram = "https://web.archive.org/web/20041122060700im_/http://example.test/diagram.gif"

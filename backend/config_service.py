@@ -32,6 +32,7 @@ BOOKSHELF_CAPTION_FIELDS = (*DEFAULT_BOOKSHELF_CAPTION_FIELDS, "lists", "reason"
 DEFAULT_REVIEWER_BUTTON_VISIBILITY = {
     "done": True,
     "postpone": True,
+    "skip": True,
     "extract": True,
 }
 PDF_APPEARANCE_MODES = frozenset({"original", "dark", "night"})
@@ -117,6 +118,16 @@ def normalize_bookshelf_sort_preferences(value: Any) -> dict:
             'random_seed': seed if type(seed) is int and 0 <= seed < 2**63 else 0,
         }
     return result
+
+
+def normalize_bookshelf_reading_queues(value: Any) -> dict[str, list[int]]:
+    if not isinstance(value, Mapping):
+        return {}
+    return {
+        profile: list(dict.fromkeys(card_id for card_id in queue if type(card_id) is int and 0 < card_id < 2**63))
+        for profile, queue in value.items()
+        if isinstance(profile, str) and 0 < len(profile) <= 255 and isinstance(queue, list)
+    }
 
 
 def normalize_pdf_controls_preferences(value: Any) -> dict:
@@ -475,6 +486,8 @@ def normalize_config(raw: Mapping[str, Any] | None) -> dict:
     config['study_workspace_enabled'] = configured_study_workspace_enabled(config)
     config['bookshelf_caption_fields'] = normalize_bookshelf_caption_fields(config.get('bookshelf_caption_fields'))
     config['bookshelf_sort_by_profile'] = normalize_bookshelf_sort_preferences(config.get('bookshelf_sort_by_profile'))
+    config['bookshelf_reading_queue_by_profile'] = normalize_bookshelf_reading_queues(
+        config.get('bookshelf_reading_queue_by_profile'))
     config["config_schema_version"] = CONFIG_SCHEMA_VERSION
     config["extract_default_type"] = configured_extract_default_type(config)
     config["topic_done_tag"] = configured_topic_done_tag(config)

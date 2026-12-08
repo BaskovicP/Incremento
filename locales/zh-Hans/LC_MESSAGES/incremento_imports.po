@@ -1332,6 +1332,10 @@ msgid "reviewer_visibility_show_postpone"
 msgstr "显示推迟按钮"
 
 #. Reviewer menu and overlay
+msgid "reviewer_visibility_show_skip"
+msgstr "显示跳过按钮"
+
+#. Reviewer menu and overlay
 msgid "reviewer_visibility_show_extract"
 msgstr "显示提取按钮"
 
@@ -1469,6 +1473,16 @@ msgstr "网站打印布局（维基百科 PDF）"
 #. Webpage PDF export options
 msgid "imports_webpage_dynamic"
 msgstr "加载 JavaScript 添加的内容"
+
+#. Webpage PDF page-load time limit
+msgid "imports_webpage_load_limit"
+msgstr "页面加载时限（秒）"
+
+msgid "imports_webpage_load_limit_auto"
+msgstr "自动"
+
+msgid "imports_webpage_load_limit_help"
+msgstr "限制页面及图片的加载时间。自动模式在离线抓取时允许 45 秒，加载 JavaScript 内容时允许 90 秒。页面就绪后可提前开始导出。"
 
 #. Webpage PDF export options
 msgid "imports_webpage_browser_setup"

@@ -135,7 +135,7 @@ msgid "settings_done"
 msgstr "Dovršeno"
 
 msgid "settings_done_appears_on_topic_cards_postpone_appears_only_when"
-msgstr "Dovršeno se prikazuje na tematskim karticama; Odgodi samo kada je odgoda tema omogućena."
+msgstr "Gotovo se prikazuje na tematskim karticama. Odgodi se prikazuje kad je odgoda tema omogućena. Preskoči se prikazuje uz Prikaži odgovor kad je omogućeno preskakanje stavki."
 
 msgid "settings_done_tag"
 msgstr "Oznaka dovršenosti"
@@ -238,6 +238,9 @@ msgstr "Spremite izbor, zatim ponovno pokrenite Anki kako biste primijenili jezi
 
 msgid "settings_language_tab"
 msgstr "Jezik / Language"
+
+msgid "settings_search_placeholder"
+msgstr "Pretraži postavke…"
 
 msgid "settings_leave_blank_for_all_profiles_or_enter_one_profile"
 msgstr "Ostavite prazno za sve profile ili unesite jedan naziv profila po retku"

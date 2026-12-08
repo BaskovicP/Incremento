@@ -99,6 +99,7 @@ def test_real_renderer_keeps_styles_images_and_large_html_without_browser_networ
         assets = {
             origin + '/site.css': ('text/css', b'h1 {color: #123456} .hidden {display: none} img {width: 120px; height: 80px} @media print { .screen-only {display: none} }'),
             expected_photo: ('image/png', png),
+            origin + '/missing-menu.jpg': ('text/html', b'Image unavailable'),
             **dict.fromkeys(gif_replays.values(), ('application/octet-stream', gif)),
         }
         calls = []
@@ -123,6 +124,7 @@ def test_real_renderer_keeps_styles_images_and_large_html_without_browser_networ
         html = ('<html><head><link rel="stylesheet" href="/site.css"></head><body>'
                 '<h1>Styled article heading</h1><p>Preserved article text</p>'
                 '<p class="screen-only">SCREEN MEDIA TEXT</p>'
+                '<a href="/docs/guide"><img src="/missing-menu.jpg" alt=""></a>'
                 f'<p class="hidden">HIDDEN NAVIGATION</p><img src="{asset_path}">{diagrams}'
                 '<script>document.body.textContent="SCRIPT EXECUTED"</script></body></html>')
         def fetch_webpage(url, *, timeout_sec):
@@ -189,6 +191,8 @@ def test_real_renderer_keeps_styles_images_and_large_html_without_browser_networ
             assert "Preserved article text" in text
             assert "HIDDEN NAVIGATION" not in text
             assert "SCRIPT EXECUTED" not in text
+            assert "docs / guide" in text
+            assert any(link.get('uri', '').endswith('/docs/guide') for page in doc for link in page.get_links())
             assert ("SCREEN MEDIA TEXT" in text) == (sys.argv[2] == "website"), text
             spans = [span for block in doc[0].get_text("dict")["blocks"] if "lines" in block
                      for line in block["lines"] for span in line["spans"]]

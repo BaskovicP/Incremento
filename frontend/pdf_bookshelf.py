@@ -77,11 +77,13 @@ except ImportError:
 
 try:
     from ..backend.paths import get_active_profile as _active_profile
+    from ..backend.reading_queue import READING_QUEUES_KEY, rotate_reading_queue
     from ..backend import document_lists as _document_lists
     from ..backend import bookshelf_cover_cache as _cover_cache
     from ..backend.config_service import load_addon_config, save_addon_config, normalize_bookshelf_caption_fields
 except ImportError:
     from paths import get_active_profile as _active_profile
+    from reading_queue import READING_QUEUES_KEY, rotate_reading_queue
     import document_lists as _document_lists
     import bookshelf_cover_cache as _cover_cache
     from config_service import load_addon_config, save_addon_config, normalize_bookshelf_caption_fields
@@ -138,6 +140,8 @@ _SUMMARY_FIELDS = frozenset({"read_progress", "cards_created", "page_count"})
 _PREVIEW_HEIGHT = 220
 _TILE_WIDTH = 172
 _TILE_HEIGHT = 280
+_QUEUE_TILE_WIDTH = 144
+_QUEUE_COVER_SIZE = (76, 104)
 _REASON_ROW_HEIGHT = 170
 # UI-thread-only, shared across shelf dialogs; never persisted or unbounded.
 _THUMBNAIL_CACHE = ByteLRU(24 * 1024 * 1024)
@@ -987,6 +991,10 @@ def _bookshelf_summary_text(summary, fields=None, entry=None, *, reason_view=Fal
 class _BookshelfItemDelegate(QStyledItemDelegate):
     """Paint attachment status above Qt's cover/selection rendering."""
 
+    def __init__(self, parent, *, compact_covers: bool = False):
+        super().__init__(parent)
+        self._compact_covers = compact_covers
+
     def paint(self, painter, option, index) -> None:
         entry = index.data(Qt.ItemDataRole.UserRole)
         custom_icon_rect = self._paint_book(painter, option, index, entry) if isinstance(entry, _BookshelfEntry) else None
@@ -1066,8 +1074,11 @@ class _BookshelfItemDelegate(QStyledItemDelegate):
         initialized = QStyleOptionViewItem(option)
         self.initStyleOption(initialized, index)
         view = initialized.widget
-        reason_view = view is not None and view.viewMode() == QListView.ViewMode.ListMode
+        reason_view = not self._compact_covers and view is not None and view.viewMode() == QListView.ViewMode.ListMode
         rect = initialized.rect.adjusted(4, 4, -4, -4)
+        if self._compact_covers:
+            rect.setWidth(min(rect.width(), _QUEUE_TILE_WIDTH))
+            rect.moveCenter(initialized.rect.center())
         palette = initialized.palette
         base = palette.color(QPalette.ColorRole.Base)
         accent = palette.color(QPalette.ColorRole.Highlight)
@@ -1084,8 +1095,9 @@ class _BookshelfItemDelegate(QStyledItemDelegate):
             painter.setBrush(background)
             painter.setPen(QPen(accent if selected else palette.color(QPalette.ColorRole.Mid), 1.5 if selected else .5))
             painter.drawRoundedRect(rect.adjusted(1, 1, -1, -1), 7, 7)
+            cover_width, cover_height = _QUEUE_COVER_SIZE if self._compact_covers else (100, 138)
             icon_rect = (QRect(rect.left()+10, rect.top()+12, 44, 66) if reason_view else
-                         QRect(rect.center().x()-50, rect.top()+12, 100, 138))
+                         QRect(rect.center().x()-cover_width//2, rect.top()+12, cover_width, cover_height))
             pixmap = initialized.icon.pixmap(icon_rect.size())
             # QIcon returns physical pixels at the screen's device pixel ratio.
             # Layout and drawPixmap's target rectangle use logical coordinates.
@@ -1624,11 +1636,13 @@ class _DocumentBookshelfDialog(QDialog):
         self._caption_fields = normalize_bookshelf_caption_fields(config.get("bookshelf_caption_fields"))
         self._selection_only = bool(selection_only)
         self._reference_mode = "main"
+        self._queued_entry: _BookshelfEntry | None = None
         try:
             self._profile = str(_active_profile() or "")
         except Exception:
             self._profile = ""
         sort_preferences = config.get("bookshelf_sort_by_profile", {}).get(self._profile, {})
+        self._queue_ids = config.get(READING_QUEUES_KEY, {}).get(self._profile, [])
         self._random_seed = sort_preferences.get("random_seed", 0)
         self._entries = (
             list(entries)
@@ -1644,9 +1658,10 @@ class _DocumentBookshelfDialog(QDialog):
         self._selection_revision = 0
         self._selection_restore_ids: set[int] = set()
         self._thumbnail_generation = 0
-        self._thumbnail_queue: deque[tuple[QListWidgetItem, _BookshelfEntry]] = deque()
+        self._thumbnail_queue: deque[_BookshelfEntry] = deque()
         self._thumbnail_cache = _THUMBNAIL_CACHE
-        self._thumbnail_visible = set()
+        self._thumbnail_visible: dict[int, QListWidgetItem] = {}
+        self._queue_thumbnail_visible: dict[int, QListWidgetItem] = {}
         self._thumbnail_attempted = set()
         self._thumbnail_busy = False
         self._duplicate_matches: Mapping[int, tuple[_BookshelfEntry, ...]] = {}
@@ -1982,7 +1997,9 @@ class _DocumentBookshelfDialog(QDialog):
         details_layout.addLayout(save_row)
         details_layout.addStretch(1)
         self._splitter.addWidget(details_panel)
-        self._splitter.setSizes([170, 790, 310])
+        if not self._selection_only:
+            self._setup_reading_queue(heading)
+        self._splitter.setSizes([170, 790, 310, 270] if not self._selection_only else [170, 790, 310])
         details_panel.hide()
         qconnect(self._details_button.toggled, details_panel.setVisible)
 
@@ -1995,6 +2012,9 @@ class _DocumentBookshelfDialog(QDialog):
         self._thumbnail_timer.setInterval(80)
         qconnect(self._thumbnail_timer.timeout, self._prioritize_thumbnails)
         qconnect(self._list.verticalScrollBar().valueChanged, lambda _value: self._thumbnail_timer.start())
+        if not self._selection_only:
+            qconnect(self._queue_list.verticalScrollBar().valueChanged, lambda _value: self._thumbnail_timer.start())
+            qconnect(self._queue_button.toggled, lambda _visible: self._thumbnail_timer.start())
         qconnect(self._search.textChanged, lambda _text: self._filter_timer.start())
         qconnect(self._kind_combo.currentIndexChanged, self._refresh)
         qconnect(self._view_combo.currentIndexChanged, self._refresh)
@@ -2031,6 +2051,188 @@ class _DocumentBookshelfDialog(QDialog):
         self._reload_library_lists()
         self._sort_changed(remember=False)
         self._search.setFocus()
+
+    def _setup_reading_queue(self, heading) -> None:
+        self._queue_button = QPushButton()
+        self._queue_button.setCheckable(True)
+        self._queue_button.setAutoDefault(False)
+        heading.addWidget(self._queue_button)
+
+        self._queue_panel = QWidget()
+        self._queue_panel.setMinimumWidth(240)
+        layout = QVBoxLayout(self._queue_panel)
+        self._queue_hint = QLabel()
+        self._queue_hint.setWordWrap(True)
+        layout.addWidget(self._queue_hint)
+
+        self._queue_next_button = QPushButton(t("reader_bookshelf_queue_next"))
+        self._queue_next_button.setAutoDefault(False)
+        qconnect(self._queue_next_button.clicked, lambda: self._accept_queue_item(self._queue_list.item(0)))
+        layout.addWidget(self._queue_next_button)
+
+        self._queue_add_button = QPushButton(t("reader_bookshelf_queue_add"))
+        self._queue_add_button.setAutoDefault(False)
+        qconnect(self._queue_add_button.clicked, self._add_to_reading_queue)
+        layout.addWidget(self._queue_add_button)
+
+        self._queue_list = QListWidget()
+        self._queue_list.setAccessibleName(t("reader_bookshelf_queue_title"))
+        self._queue_list.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        self._queue_list.setDragDropOverwriteMode(False)
+        self._queue_list.setUniformItemSizes(True)
+        self._queue_list.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self._queue_list.setSpacing(4)
+        self._queue_list.setItemDelegate(_BookshelfItemDelegate(self._queue_list, compact_covers=True))
+        self._queue_list.model().rowsMoved.connect(self._queue_reordered, Qt.ConnectionType.QueuedConnection)
+        qconnect(self._queue_list.currentRowChanged, self._update_queue_actions)
+        qconnect(self._queue_list.itemDoubleClicked, self._accept_queue_item)
+
+        manage = QHBoxLayout()
+        self._queue_up_button = QPushButton()
+        self._queue_down_button = QPushButton()
+        for button, icon, key, offset in (
+            (self._queue_up_button, QStyle.StandardPixmap.SP_ArrowUp, "reader_bookshelf_queue_up", -1),
+            (self._queue_down_button, QStyle.StandardPixmap.SP_ArrowDown, "reader_bookshelf_queue_down", 1),
+        ):
+            # Keep localized labels available even where only icons fit.
+            button.setIcon(button.style().standardIcon(icon))
+            label = t(key)
+            button.setToolTip(label)
+            button.setAccessibleName(label)
+            button.setAutoDefault(False)
+            qconnect(button.clicked, lambda _checked=False, step=offset: self._move_queue_item(step))
+            manage.addWidget(button)
+        self._queue_remove_button = QPushButton(t("common_remove"))
+        self._queue_remove_button.setAutoDefault(False)
+        qconnect(self._queue_remove_button.clicked, self._remove_queue_item)
+        manage.addWidget(self._queue_remove_button, 1)
+        layout.addLayout(manage)
+        layout.addWidget(self._queue_list, 1)
+
+        self._splitter.addWidget(self._queue_panel)
+        self._splitter.setCollapsible(self._splitter.indexOf(self._queue_panel), False)
+        qconnect(self._queue_button.toggled, self._queue_panel.setVisible)
+        self._queue_button.setChecked(bool(self._queue_ids))
+        self._queue_panel.setVisible(self._queue_button.isChecked())
+
+    def _refresh_reading_queue(self) -> None:
+        if self._selection_only:
+            return
+        selected = self._queue_list.currentItem()
+        selected_id = selected.data(Qt.ItemDataRole.UserRole).card_id if selected is not None else None
+        queued = set(self._queue_ids)
+        self._queue_entries = {entry.card_id: entry for entry in self._entries if entry.card_id in queued} if queued else {}
+        self._queue_thumbnail_visible.clear()
+        self._queue_list.clear()
+        row_size = QSize(_QUEUE_TILE_WIDTH, _QUEUE_COVER_SIZE[1] + 38 + 2 * self._queue_list.fontMetrics().height())
+        placeholder = self.style().standardIcon(QStyle.StandardPixmap.SP_FileIcon)
+        for card_id in self._queue_ids:
+            entry = self._queue_entries.get(card_id)
+            if entry is None:
+                continue
+            item = QListWidgetItem(placeholder, entry.title)
+            tooltip_text = t("reader_bookshelf_basic_tooltip", title=entry.title, kind=entry.kind)
+            item.setToolTip("<qt>" + html.escape(tooltip_text).replace("\n", "<br>") + "</qt>")
+            item.setData(Qt.ItemDataRole.UserRole, entry)
+            item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsDropEnabled)
+            item.setSizeHint(row_size)
+            self._queue_list.addItem(item)
+            if card_id == selected_id:
+                self._queue_list.setCurrentItem(item)
+        count = self._queue_list.count()
+        self._queue_button.setText(t("reader_bookshelf_queue_toggle", count=count))
+        self._queue_hint.setText(t("reader_bookshelf_queue_hint") if count else t("reader_bookshelf_queue_empty"))
+        self._update_queue_actions()
+        if self._queue_list.isVisible():
+            self._thumbnail_timer.start()
+
+    def _update_queue_actions(self, *_args) -> None:
+        if self._selection_only:
+            return
+        row, count = self._queue_list.currentRow(), self._queue_list.count()
+        self._queue_next_button.setEnabled(count > 0)
+        self._queue_up_button.setEnabled(row > 0)
+        self._queue_down_button.setEnabled(0 <= row < count - 1)
+        self._queue_remove_button.setEnabled(row >= 0)
+        self._queue_add_button.setEnabled(any(
+            entry.card_id not in self._queue_entries and entry.source_filename
+            for entry in self._selected_library_entries()
+        ))
+
+    def _save_reading_queue(self, order: list[int]) -> None:
+        if order == self._queue_ids or not self._profile or self._profile != _active_profile():
+            return
+        parent = self if self.isVisible() else mw
+        try:
+            config = load_addon_config(mw.addonManager, _ADDON_PKG)
+            saved = config[READING_QUEUES_KEY]
+            current = saved.get(self._profile, [])
+            if current != self._queue_ids:
+                self._queue_ids = current
+                tooltip(t("reader_bookshelf_queue_changed"), parent=parent)
+                return
+            save_addon_config(mw.addonManager, _ADDON_PKG, {
+                **config, READING_QUEUES_KEY: {**saved, self._profile: order},
+            })
+            self._queue_ids = order
+        except Exception:
+            tooltip(t("settings_save_failed"), parent=parent)
+
+    def _add_to_reading_queue(self) -> None:
+        if not self._library_current():
+            return
+        queued = set(self._queue_ids)
+        added = [entry.card_id for entry in self._selected_library_entries()
+                 if entry.source_filename and entry.card_id not in queued]
+        self._save_reading_queue(self._queue_ids + added)
+        self._refresh_reading_queue()
+
+    def _queue_reordered(self, *_args) -> None:
+        if not self._library_current():
+            return
+        order = [self._queue_list.item(row).data(Qt.ItemDataRole.UserRole).card_id for row in range(self._queue_list.count())]
+        # Keep removed Anki documents recoverable through Anki Undo.
+        order.extend(card_id for card_id in self._queue_ids if card_id not in self._queue_entries)
+        self._save_reading_queue(order)
+        if order != self._queue_ids:
+            self._refresh_reading_queue()
+        else:
+            self._update_queue_actions()
+            self._thumbnail_timer.start()
+
+    def _move_queue_item(self, offset: int) -> None:
+        row = self._queue_list.currentRow()
+        target = row + offset
+        if row >= 0 and 0 <= target < self._queue_list.count():
+            item = self._queue_list.takeItem(row)
+            self._queue_list.insertItem(target, item)
+            self._queue_list.setCurrentItem(item)
+            self._queue_reordered()
+
+    def _remove_queue_item(self) -> None:
+        item = self._queue_list.currentItem()
+        if item is not None and self._library_current():
+            card_id = item.data(Qt.ItemDataRole.UserRole).card_id
+            self._save_reading_queue([queued for queued in self._queue_ids if queued != card_id])
+            self._refresh_reading_queue()
+
+    def _accept_queue_item(self, item: QListWidgetItem | None) -> None:
+        if item is None or not self._library_current():
+            return
+        entry = item.data(Qt.ItemDataRole.UserRole)
+        if not _bookshelf_source_path(entry, profile=self._profile):
+            tooltip(t("reader_bookshelf_queue_unavailable"), parent=self)
+            return
+        self._queued_entry = entry
+        self._reference_mode = "queue"
+        self.accept()
+        if self.result() != QDialog.DialogCode.Accepted:
+            self._queued_entry = None
+            self._reference_mode = "main"
+
+    def advance_reading_queue(self, card_id: int) -> None:
+        """Rotate only after the selected reader has opened."""
+        self._save_reading_queue(rotate_reading_queue(self._queue_ids, card_id))
 
     def _configure_display(self, *_args) -> None:
         if not self._library_current():
@@ -2089,6 +2291,7 @@ class _DocumentBookshelfDialog(QDialog):
         self._entries = [replace(e, list_names=tuple(names[i] for i in e.list_ids if i in names))
                          for e in self._entries]
         self._refresh_library_sidebar()
+        self._refresh_reading_queue()
 
     def _refresh_library_sidebar(self) -> None:
         if not hasattr(self, "_list_sidebar"):
@@ -2210,6 +2413,7 @@ class _DocumentBookshelfDialog(QDialog):
         self._open_button.setEnabled(entry is not None)
         self._add_to_list_button.setEnabled(bool(selected) and all(e.source_filename for e in selected)
                                            and self._library_current() and not self._list_update_pending)
+        self._update_queue_actions()
 
     def _book_details_changed(self) -> None:
         entry = self._selected_entry()
@@ -2830,7 +3034,7 @@ class _DocumentBookshelfDialog(QDialog):
                 cached = self._thumbnail_cache.get(source[2]) if source else None
                 item.setIcon(cached if cached is not None else placeholder)
                 if cached is not None:
-                    self._thumbnail_visible.add(self._list.count())
+                    self._thumbnail_visible[entry.card_id] = item
                 self._list.addItem(item)
                 if entry.card_id in selected_card_ids and selection_revision == self._selection_revision:
                     item.setSelected(True)
@@ -3091,6 +3295,7 @@ class _DocumentBookshelfDialog(QDialog):
                 replace(candidate, title=name) if candidate.note_id == entry.note_id else candidate
                 for candidate in self._entries
             ]
+            self._refresh_reading_queue()
             # Supersede metadata snapshots that still contain the old name.
             self._duplicate_matches = {}
             self._metadata_scan_pending = True
@@ -3272,6 +3477,7 @@ class _DocumentBookshelfDialog(QDialog):
             entry.card_id for entry in self._entries if entry.note_id in deleted
         }
         self._entries = _without_bookshelf_notes(self._entries, note_ids)
+        self._refresh_reading_queue()
         self._attachment_checked_card_ids.difference_update(deleted_card_ids)
         for card_id in deleted_card_ids:
             self._attachment_counts.pop(card_id, None)
@@ -3292,11 +3498,10 @@ class _DocumentBookshelfDialog(QDialog):
         """Keep selected entry data for the opener, without retaining its pixels."""
         self._thumbnail_timer.stop()
         self._thumbnail_queue.clear()
-        for row in self._thumbnail_visible:
-            item = self._list.item(row)
-            if item is not None:
+        for visible in (self._thumbnail_visible, self._queue_thumbnail_visible):
+            for item in visible.values():
                 item.setIcon(QIcon())
-        self._thumbnail_visible.clear()
+            visible.clear()
         self._book_cover.clear()
 
     def _thumbnail_source(self, entry: _BookshelfEntry) -> tuple[str, bool, tuple] | None:
@@ -3361,20 +3566,15 @@ class _DocumentBookshelfDialog(QDialog):
         columns = 1 if reason_view else max(1, viewport.width() // _TILE_WIDTH)
         first_row = self._list.verticalScrollBar().value() // row_height
         rows = max(1, math.ceil(viewport.height() / row_height))
-        window = set(thumbnail_window(self._list.count(), columns=columns, first_row=first_row, visible_rows=rows))
-        placeholder = self.style().standardIcon(QStyle.StandardPixmap.SP_FileIcon)
-        for index in self._thumbnail_visible - window:
-            item = self._list.item(index)
-            if item is not None:
-                item.setIcon(placeholder)
-        self._thumbnail_visible = window
-        self._thumbnail_queue.clear()
+        window = thumbnail_window(self._list.count(), columns=columns, first_row=first_row, visible_rows=rows)
+        shelf_items = {}
         missing_summaries = []
-        for index in sorted(window):
+        for index in window:
             item = self._list.item(index)
             if item is None:
                 continue
             entry = item.data(Qt.ItemDataRole.UserRole)
+            shelf_items[entry.card_id] = item
             summary = _bookshelf_summary_text(self._book_summaries.get(entry.card_id),
                 self._caption_fields, entry, reason_view=reason_view)
             previous = item.data(_BOOK_SUMMARY_ROLE)
@@ -3385,19 +3585,36 @@ class _DocumentBookshelfDialog(QDialog):
                 item.setData(_BOOK_SUMMARY_ROLE, summary)
             if entry.card_id not in self._book_summaries:
                 missing_summaries.append(entry)
+
+        queue_items = self._visible_queue_tiles()
+        placeholder = self.style().standardIcon(QStyle.StandardPixmap.SP_FileIcon)
+        for previous_items, current_items in ((self._thumbnail_visible, shelf_items),
+                                               (self._queue_thumbnail_visible, queue_items)):
+            for card_id in previous_items.keys() - current_items.keys():
+                previous_items[card_id].setIcon(placeholder)
+        self._thumbnail_visible = shelf_items
+        self._queue_thumbnail_visible = queue_items
+        self._thumbnail_queue.clear()
+        for item in (queue_items | shelf_items).values():
+            entry = item.data(Qt.ItemDataRole.UserRole)
             key = (entry.kind, entry.card_id)
             source = self._thumbnail_source(entry)
             cached = self._thumbnail_cache.get(source[2]) if source else None
-            if cached is not None:
-                item.setIcon(cached)
-                if item is self._list.currentItem() and hasattr(self, "_book_cover"):
-                    self._book_cover.setPixmap(cached.pixmap(QSize(70, 96)))
-            else:
-                item.setIcon(placeholder)
-                if key not in self._thumbnail_attempted:
-                    self._thumbnail_queue.append((item, entry))
+            self._set_thumbnail(entry.card_id, cached if cached is not None else placeholder)
+            if cached is None and key not in self._thumbnail_attempted:
+                self._thumbnail_queue.append(entry)
         self._load_next_thumbnail(self._thumbnail_generation)
         self._start_book_summary_scan(missing_summaries[:40])
+
+    def _visible_queue_tiles(self) -> dict[int, QListWidgetItem]:
+        if self._selection_only or not self._queue_list.isVisible() or not self._queue_list.count():
+            return {}
+        view = self._queue_list
+        row_height = view.item(0).sizeHint().height() + 2 * view.spacing()
+        window = thumbnail_window(view.count(), columns=1, first_row=view.verticalScrollBar().value() // row_height,
+                                  visible_rows=math.ceil(view.viewport().height() / row_height))
+        items = (view.item(row) for row in window)
+        return {item.data(Qt.ItemDataRole.UserRole).card_id: item for item in items}
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -3411,15 +3628,17 @@ class _DocumentBookshelfDialog(QDialog):
             return
 
         while self._thumbnail_queue:
-            item, entry = self._thumbnail_queue.popleft()
-            self._thumbnail_attempted.add((entry.kind, entry.card_id))
+            entry = self._thumbnail_queue.popleft()
+            entry_key = (entry.kind, entry.card_id)
+            self._thumbnail_attempted.add(entry_key)
             source = self._thumbnail_source(entry)
             if source is None:
                 continue
             source_path, stored_cover, cache_key = source
             cached = self._thumbnail_cache.get(cache_key)
             if cached is not None:
-                self._set_thumbnail(item, entry, cached, generation)
+                self._thumbnail_attempted.discard(entry_key)
+                self._set_thumbnail(entry.card_id, cached)
                 continue
 
             addon_dir, profile, media_dir = self._addon_dir, self._profile, self._media_dir
@@ -3445,12 +3664,14 @@ class _DocumentBookshelfDialog(QDialog):
                                        rgba.constBits().asstring(rgba.sizeInBytes()))
                 return image
 
-            def finished(future, current_item=item, current_entry=entry, current=generation):
+            captured_collection = getattr(mw, "col", None)
+
+            def finished(future):
                 self._thumbnail_busy = False
-                if current != self._thumbnail_generation:
-                    self._thumbnail_timer.start()
+                if not self._library_current() or not self.isVisible() or getattr(mw, "col", None) is not captured_collection:
                     return
-                if not self.isVisible() or self._profile != str(_active_profile() or ""):
+                if generation != self._thumbnail_generation:
+                    self._thumbnail_timer.start()
                     return
                 try:
                     image = future.result()
@@ -3458,18 +3679,18 @@ class _DocumentBookshelfDialog(QDialog):
                     image = None
                 if image is not None:
                     # A file replaced during decoding must not poison warm opens.
-                    latest = self._thumbnail_source(current_entry)
+                    latest = self._thumbnail_source(entry)
+                    self._thumbnail_attempted.discard(entry_key)
                     if latest == source:
                         icon = QIcon(QPixmap.fromImage(image))
                         self._thumbnail_cache.put(cache_key, icon, _PREVIEW_WIDTH * _PREVIEW_WIDTH * 2 * 4)
-                        self._set_thumbnail(current_item, current_entry, icon, current)
-                    else:
-                        self._thumbnail_attempted.discard((current_entry.kind, current_entry.card_id))
-                        if latest is not None:
-                            self._thumbnail_queue.append((current_item, current_entry))
+                        self._set_thumbnail(entry.card_id, icon)
+                    elif latest is not None and (entry.card_id in self._thumbnail_visible
+                                                 or entry.card_id in self._queue_thumbnail_visible):
+                        self._thumbnail_queue.append(entry)
                 QTimer.singleShot(
                     0,
-                    lambda active=current: self._load_next_thumbnail(active),
+                    lambda: self._load_next_thumbnail(generation),
                 )
 
             taskman = getattr(mw, "taskman", None)
@@ -3483,25 +3704,10 @@ class _DocumentBookshelfDialog(QDialog):
 
         # No preview is available for remaining placeholder entries.
 
-    def _set_thumbnail(
-        self,
-        item: QListWidgetItem,
-        entry: _BookshelfEntry,
-        icon: QIcon,
-        generation: int,
-    ) -> None:
-        if generation != self._thumbnail_generation:
-            return
-        current_entry = item.data(Qt.ItemDataRole.UserRole)
-        if not isinstance(current_entry, _BookshelfEntry):
-            return
-        if (current_entry.kind, current_entry.card_id) != (
-            entry.kind,
-            entry.card_id,
-        ):
-            return
-        self._thumbnail_attempted.discard((entry.kind, entry.card_id))
-        if self._list.row(item) in self._thumbnail_visible:
+    def _set_thumbnail(self, card_id: int, icon: QIcon) -> None:
+        if (item := self._queue_thumbnail_visible.get(card_id)) is not None:
+            item.setIcon(icon)
+        if (item := self._thumbnail_visible.get(card_id)) is not None:
             item.setIcon(icon)
             if item is self._list.currentItem() and hasattr(self, "_book_cover"):
                 self._book_cover.setPixmap(icon.pixmap(QSize(70, 96)))
@@ -3550,21 +3756,22 @@ class _DocumentBookshelfDialog(QDialog):
 
     @property
     def selected_card_id(self) -> int | None:
-        entry = self._selected_entry()
+        entry = self._queued_entry or self._selected_entry()
         return int(entry.card_id) if entry is not None else None
 
     @property
     def selected_card_type(self) -> str:
-        entry = self._selected_entry()
+        entry = self._queued_entry or self._selected_entry()
         return str(entry.kind) if entry is not None else ""
 
     @property
     def preserve_history(self) -> bool:
         return bool(
-            self.selected_card_type == _KIND_PDF
+            self._queued_entry is None
+            and self.selected_card_type == _KIND_PDF
             and self._preserve_history_cb.isChecked()
         )
 
     @property
     def open_card_to_study(self) -> bool:
-        return bool(self._study_card_cb.isChecked())
+        return self._queued_entry is None and self._study_card_cb.isChecked()

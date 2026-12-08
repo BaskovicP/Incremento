@@ -33,7 +33,17 @@ def test_browser_pdf_includes_javascript_content_links_and_screen_or_article_lay
         from pathlib import Path
         sys.path[:0] = [sys.argv[1], sys.argv[2]]
         import webpage_browser as module
+        from playwright.async_api import Page
         calls = []
+        image_wait_budgets = []
+        original_evaluate = Page.evaluate
+
+        async def measure_image_wait(self, expression, arg=None):
+            if expression == module._PREPARE_PAGE:
+                image_wait_budgets.append(arg)
+            return await original_evaluate(self, expression, arg)
+
+        Page.evaluate = measure_image_wait
         diagram = 'https://93.184.216.34/older/diagram.gif'
         gif = base64.b64decode(
             'R0lGODlhKAAYAPABAAAA/////yH5BAAAAAAALAAAAAAoABgAAAJPjI+py+0P4wOyNoCtPrhv63nfJIoj01Fcdiqpy7bG'
@@ -65,11 +75,15 @@ def test_browser_pdf_includes_javascript_content_links_and_screen_or_article_lay
                 '</article><script src="/dynamic.js"></script></body></html>')
         for style in ('website', 'article'):
             request = dict(url='https://93.184.216.34/article', html=html, style=style,
-                           include_links=True, links_heading='Links', timeout_sec=15)
+                           include_links=True, links_heading='Links', timeout_sec=45,
+                           extend_image_wait=(style == 'website'))
             pdf = module._capture(request, sys.argv[3])
             Path(sys.argv[4], style + '.pdf').write_bytes(pdf)
         assert calls.count('https://93.184.216.34/dynamic.js') == 2, calls
         assert calls.count('https://93.184.216.34/api') == 2, calls
+        assert len(image_wait_budgets) == 3, image_wait_budgets
+        assert image_wait_budgets[0] > 20000, image_wait_budgets
+        assert all(budget <= 20000 for budget in image_wait_budgets[1:]), image_wait_budgets
         print('Dynamic capture verified')
     ''')
     root = Path(__file__).resolve().parents[1]

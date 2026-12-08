@@ -20,6 +20,15 @@ def test_bookshelf_sort_preferences_normalize_without_mutating_input(value, expe
     assert config_service.normalize_config(normalized) == normalized
 
 
+def test_bookshelf_reading_queues_keep_valid_card_ids_in_profile_order():
+    queues = {'A': [8, 3, 8, True, -4, None, 2**63, 2], 'B': [2, 8], '': [7], 'Invalid': '3'}
+    raw = {'bookshelf_reading_queue_by_profile': queues}
+    normalized = config_service.normalize_config(raw)
+    assert normalized['bookshelf_reading_queue_by_profile'] == {'A': [8, 3, 2], 'B': [2, 8]}
+    assert queues['A'] == [8, 3, 8, True, -4, None, 2**63, 2]
+    assert config_service.normalize_config(normalized) == normalized
+
+
 @pytest.mark.parametrize('value,expected', [
     (None, ['read_progress', 'cards_created', 'page_count']),
     ('tags', ['read_progress', 'cards_created', 'page_count']),
@@ -628,22 +637,22 @@ def test_normalize_config_repairs_reviewer_priority_badge_card_types():
     }
 
 
-def test_reviewer_button_visibility_defaults_visible_and_preserves_one_disabled_choice():
+def test_reviewer_button_visibility_defaults_visible_and_preserves_disabled_choices():
     assert config_service.configured_reviewer_button_visibility({}) == {
-        "done": True, "postpone": True, "extract": True,
+        "done": True, "postpone": True, "skip": True, "extract": True,
     }
     normalized = config_service.normalize_config({
         "reviewer_button_visibility": {
-            "done": "false", "postpone": True, "extract": 0, "future": "keep",
+            "done": "false", "postpone": True, "skip": "false", "extract": 0, "future": "keep",
         },
         "other_setting": "untouched",
     })
     assert normalized["reviewer_button_visibility"] == {
-        "done": False, "postpone": True, "extract": False, "future": "keep",
+        "done": False, "postpone": True, "skip": False, "extract": False, "future": "keep",
     }
     assert normalized["other_setting"] == "untouched"
     assert config_service.configured_reviewer_button_visibility(normalized) == {
-        "done": False, "postpone": True, "extract": False,
+        "done": False, "postpone": True, "skip": False, "extract": False,
     }
 
 
@@ -656,7 +665,7 @@ def test_reviewer_button_group_toggle_normalizes_without_changing_individual_cho
     assert normalized["reviewer_button_group_visible"] is False
     assert config_service.configured_reviewer_button_group_visible(normalized) is False
     assert config_service.configured_reviewer_button_visibility(normalized) == {
-        "done": False, "postpone": True, "extract": True,
+        "done": False, "postpone": True, "skip": True, "extract": True,
     }
 
 

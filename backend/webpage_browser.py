@@ -240,8 +240,10 @@ async def _capture_async(request: dict, executable: str) -> bytes:
             await context.route("**/*", route_request)
             async def prepare_page():
                 # Leave time for serialization/printing when the capture is nearly out of time.
-                remaining = resources.deadline - time.monotonic()
-                await page.evaluate(_PREPARE_PAGE, int(max(0, min(20, remaining - 3)) * 1000))
+                remaining = max(0, resources.deadline - time.monotonic() - 3)
+                if not request.get("extend_image_wait"):
+                    remaining = min(20, remaining)
+                await page.evaluate(_PREPARE_PAGE, int(remaining * 1000))
 
             try:
                 await page.goto(source, wait_until="domcontentloaded", timeout=max(1000, request["timeout_sec"] * 1000))
@@ -304,15 +306,18 @@ async def _capture_async(request: dict, executable: str) -> bytes:
 
 
 def render_browser_pdf(url: str, html: str, *, style: str, include_links: bool,
-                       links_heading: str, timeout_sec: float, cancel_event=None) -> bytes:
+                       links_heading: str, timeout_sec: float, cancel_event=None, extend_image_wait: bool = False) -> bytes:
     return _run_browser_capture(url, html, style=style, include_links=include_links,
-                                links_heading=links_heading, timeout_sec=timeout_sec, cancel_event=cancel_event)
+                                links_heading=links_heading, timeout_sec=timeout_sec, cancel_event=cancel_event,
+                                extend_image_wait=extend_image_wait)
 
 
-def capture_browser_html(url: str, html: str, *, timeout_sec: float, cancel_event=None) -> tuple[str, str]:
+def capture_browser_html(url: str, html: str, *, timeout_sec: float, cancel_event=None,
+                         extend_image_wait: bool = False) -> tuple[str, str]:
     """Capture hydrated DOM for offline sanitizing and user-directed cleanup."""
     result = _run_browser_capture(url, html, style="website", include_links=False, links_heading="",
-                                  timeout_sec=timeout_sec, cancel_event=cancel_event, output_kind="html").decode("utf-8")
+                                  timeout_sec=timeout_sec, cancel_event=cancel_event, output_kind="html",
+                                  extend_image_wait=extend_image_wait).decode("utf-8")
     final_url, separator, captured = result.partition("\n")
     if not separator or not captured.strip():
         raise ValueError("The browser returned an empty webpage.")
@@ -320,7 +325,8 @@ def capture_browser_html(url: str, html: str, *, timeout_sec: float, cancel_even
 
 
 def _run_browser_capture(url: str, html: str, *, style: str, include_links: bool,
-                         links_heading: str, timeout_sec: float, cancel_event=None, output_kind: str = "pdf") -> bytes:
+                         links_heading: str, timeout_sec: float, cancel_event=None, output_kind: str = "pdf",
+                         extend_image_wait: bool = False) -> bytes:
     runtime = browser_runtime()
     if runtime is None:
         raise RuntimeError("Webpage browser component is unavailable.")
@@ -330,7 +336,8 @@ def _run_browser_capture(url: str, html: str, *, style: str, include_links: bool
         raise ValueError("Unknown webpage PDF style.")
     python, executable = runtime
     request = dict(url=url, html=html, style=style, include_links=include_links,
-                   links_heading=links_heading, timeout_sec=max(1, timeout_sec - 2), output_kind=output_kind)
+                   links_heading=links_heading, timeout_sec=max(1, timeout_sec - 2), output_kind=output_kind,
+                   extend_image_wait=extend_image_wait)
     env = os.environ.copy()
     env.pop("PYTHONHOME", None)
     env.pop("PYTHONPATH", None)

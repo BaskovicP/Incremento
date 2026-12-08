@@ -135,7 +135,7 @@ msgid "settings_done"
 msgstr "完成"
 
 msgid "settings_done_appears_on_topic_cards_postpone_appears_only_when"
-msgstr "“完成”用于主题卡片；只有启用主题推迟功能时才显示“推迟”。"
+msgstr "“完成”用于主题卡片。启用主题推迟后会显示“推迟”。启用“跳过知识项”中的定时跳过后，“跳过”会显示在“显示答案”旁。"
 
 msgid "settings_done_tag"
 msgstr "完成标签"
@@ -238,6 +238,9 @@ msgstr "保存选择后，请重新启动 Anki 以应用语言。重新启动前
 
 msgid "settings_language_tab"
 msgstr "语言 / Language"
+
+msgid "settings_search_placeholder"
+msgstr "搜索设置…"
 
 msgid "settings_leave_blank_for_all_profiles_or_enter_one_profile"
 msgstr "留空以用于所有用户配置，或每行输入一个用户配置名称"

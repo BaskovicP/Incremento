@@ -577,6 +577,7 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
   }, [cardIdRef]);
   const [linkBackHistory, setLinkBackHistory] = useState([]);
   const [documentBackAvailable, setDocumentBackAvailable] = useState(false);
+  const [queueNext, setQueueNext] = useState(null);
   const [coverage, setCoverage] = useState(null);
   const [passageUnavailable, setPassageUnavailable] = useState(false);
   useEffect(() => {
@@ -601,6 +602,12 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
     setDocumentBackAvailable(window._incDocumentBackAvailable === true);
     return () => {delete window.incrementoSetDocumentBackAvailable;};
   }, []);
+  useEffect(() => {
+    if (readingOnly) return;
+    window.incrementoSetPdfReadingQueueNext = setQueueNext;
+    setQueueNext(window._incPdfReadingQueueNext ?? null);
+    return () => {delete window.incrementoSetPdfReadingQueueNext;};
+  }, [readingOnly]);
   const [linkBackScrollNonce, setLinkBackScrollNonce] = useState(0);
   const [appearanceMode, setAppearanceMode] = useState('original');
   const pageAppearance = pdfPageAppearance(appearanceMode);
@@ -2332,6 +2339,13 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
           }))}
           {passageUnavailable && ` · ${tr('reader_passage_unavailable')}`}
         </div>}
+        {!readingOnly && queueNext && queueNext.cardId === pageLinksDocument.cardId && queueNext.label && (
+          <div className="reader-control-row">
+            <button type="button" onClick={() => window.pycmd?.(`incremento_pdf_read_next:${queueNext.cardId}`)}>
+              {queueNext.label}
+            </button>
+          </div>
+        )}
         {controlsCollapsed && (
           <div className="reader-essential-controls">
             <div className="reader-control-row reader-navigation">

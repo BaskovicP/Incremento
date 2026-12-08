@@ -457,7 +457,7 @@ def test_bookshelf_reference_choice_accepts_dialog_with_a_distinct_open_mode(mon
     assert accepted == [True]
 
 
-@pytest.mark.parametrize("mode", ["preview", "beside", "window", "main"])
+@pytest.mark.parametrize("mode", ["preview", "beside", "window", "main", "queue", "queue-epub", "queue-error"])
 @pytest.mark.parametrize('stale_callback', [None, 'success', 'failure'])
 def test_bookshelf_root_opens_reference_only_after_modal_picker_exits(monkeypatch, mode, stale_callback):
     import ast
@@ -474,27 +474,34 @@ def test_bookshelf_root_opens_reference_only_after_modal_picker_exits(monkeypatc
         def run_in_background(self): pass
     class Dialog:
         selected_card_id = 8
-        selected_card_type = "PDF"
-        reference_mode = mode
+        selected_card_type = "EPUB" if mode == "queue-epub" else "PDF"
+        reference_mode = "queue" if mode.startswith("queue") else mode
         open_card_to_study = True
         preserve_history = False
         def __init__(self, *args, **kwargs): pass
         def exec(self):
             calls.append("modal exited")
             return True
+        def advance_reading_queue(self, card_id):
+            calls.append(("advanced queue", card_id))
+    def open_pdf(card_id, **kwargs):
+        if mode == 'queue-error':
+            raise RuntimeError('unavailable')
+        calls.append(("primary replaced", card_id, kwargs))
     monkeypatch.setitem(sys.modules, "aqt.operations", SimpleNamespace(QueryOp=Query))
     tree = ast.parse((ROOT / '__init__.py').read_text())
     node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == '_open_document_bookshelf')
     namespace = dict(_active_profile=lambda: profile[0], _ADDON_DIR="/unused", mw=object(),
         _last_opened_document_cid=7, _DocumentBookshelfDialog=Dialog, _t=lambda key, **kw: key,
-        _open_pdf_card=lambda *a, **kw: calls.append("primary replaced"),
-        _open_epub_card=lambda *a, **kw: calls.append("epub"),
+        _refresh_reading_queue_controls=lambda: None,
+        _open_pdf_card=open_pdf,
+        _open_epub_card=lambda cid, **kw: calls.append(("epub", cid, kw)),
         addPdfFunction=lambda: calls.append("import pdf"),
         addEpubFunction=lambda: calls.append("import epub"),
         start_quick_open_review=lambda *a: calls.append("study started"),
         _pdf_dock_mod=SimpleNamespace(_pdf_dock="primary"),
         _pdf_reference_workspace_mod=SimpleNamespace(open_reference=lambda *a, **kw: calls.append((a, kw))),
-        showInfo=lambda message: pytest.fail(message))
+        showInfo=lambda message: calls.append(message))
     exec(compile(ast.Module(body=[node], type_ignores=[]), '<bookshelf-route>', 'exec'), namespace)
     namespace['_open_document_bookshelf']()
     if stale_callback:
@@ -503,11 +510,52 @@ def test_bookshelf_root_opens_reference_only_after_modal_picker_exits(monkeypatc
         assert calls == []
         return
     pending[0]['success'](([], {}, {}))
-    expected = ["modal exited", "primary replaced", "study started"] if mode == 'main' else [
+    expected = ["modal exited", ("primary replaced", 8, {"preserve_history": False}), "study started"] if mode == 'main' else [
         "modal exited", ((8,), {"beside": mode == 'beside', "owner": "primary"})]
     if mode == 'window':
         expected = ['modal exited', ((8,), {'new_window': True, 'owner': 'primary'})]
+    elif mode == 'queue':
+        expected = ['modal exited', ('primary replaced', 8, {'preserve_history': False,
+                    'reading_queue': True}), ('advanced queue', 8)]
+    elif mode == 'queue-epub':
+        expected = ['modal exited', ('epub', 8, {'reading_queue': True}), ('advanced queue', 8)]
+    elif mode == 'queue-error':
+        expected = ['modal exited', 'root_document_open_failed']
     assert calls == expected
+
+
+@pytest.mark.parametrize('kind', ['pdf', 'epub'])
+def test_reading_queue_reuses_the_progress_saving_reader_in_tabbed_workspaces(kind):
+    import ast
+
+    opened, placed = [], []
+    workspace = SimpleNamespace(tabbed=True, add_as_tab=placed.append)
+    dock = object()
+    def open_reader(*args, **kwargs):
+        opened.append((args, kwargs))
+    name = f'_open_{kind}_card'
+    tree = ast.parse((ROOT / '__init__.py').read_text())
+    node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name)
+    collection = SimpleNamespace(get_card=lambda cid: SimpleNamespace(nid=cid + 1),
+                                 get_note=lambda _nid: {'PDF_Filename': 'book.pdf', 'EPUB_Filename': 'book.epub'})
+    namespace = dict(mw=SimpleNamespace(col=collection), _active_profile=lambda: 'Reading', _ADDON_DIR='/unused',
+        EPUB_FILE_FIELD='EPUB_Filename', _workspace_layouts=workspace,
+        get_page=lambda *_: 12, get_zoom=lambda *_: 1.2, get_read_page=lambda *_: 10,
+        get_epub_progress=lambda *_: (4, .3, False),
+        _pdf_dock_mod=SimpleNamespace(show_pdf_in_dock=open_reader, _pdf_dock=dock),
+        _epub_dock_mod=SimpleNamespace(show_epub_in_dock=open_reader, _epub_dock=dock))
+    exec(compile(ast.Module(body=[node], type_ignores=[]), '<bookshelf-reader>', 'exec'), namespace)
+
+    namespace[name](7, reading_queue=True)
+
+    assert placed == [dock]
+    args, kwargs = opened[0]
+    assert kwargs['offer_due_review_prompt'] is False
+    if kind == 'pdf':
+        assert args == (7, 'book.pdf', 12, 1.2)
+    else:
+        assert args == (7, 'book.epub')
+        assert (kwargs['section_index'], kwargs['scroll_ratio']) == (4, .3)
 
 
 class _FakeNote:

@@ -1338,6 +1338,10 @@ msgid "reviewer_visibility_show_postpone"
 msgstr "Show Postpone button"
 
 #. Reviewer menu and overlay
+msgid "reviewer_visibility_show_skip"
+msgstr "Show Skip button"
+
+#. Reviewer menu and overlay
 msgid "reviewer_visibility_show_extract"
 msgstr "Show Extract button"
 
@@ -1475,6 +1479,16 @@ msgstr "Website print layout (Wikipedia PDF)"
 #. Webpage PDF export options
 msgid "imports_webpage_dynamic"
 msgstr "Load content added by JavaScript"
+
+#. Webpage PDF page-load time limit
+msgid "imports_webpage_load_limit"
+msgstr "Page load limit (seconds)"
+
+msgid "imports_webpage_load_limit_auto"
+msgstr "Automatic"
+
+msgid "imports_webpage_load_limit_help"
+msgstr "Maximum time to load the page and its images. Automatic allows 45 seconds for offline capture and 90 seconds with JavaScript. Export starts when the page is ready."
 
 #. Webpage PDF export options
 msgid "imports_webpage_browser_setup"

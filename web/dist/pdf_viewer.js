@@ -13223,6 +13223,7 @@
     }, [cardIdRef]);
     const [linkBackHistory, setLinkBackHistory] = reactExports.useState([]);
     const [documentBackAvailable, setDocumentBackAvailable] = reactExports.useState(false);
+    const [queueNext, setQueueNext] = reactExports.useState(null);
     const [coverage, setCoverage] = reactExports.useState(null);
     const [passageUnavailable, setPassageUnavailable] = reactExports.useState(false);
     reactExports.useEffect(() => {
@@ -13259,6 +13260,14 @@
         delete window.incrementoSetDocumentBackAvailable;
       };
     }, []);
+    reactExports.useEffect(() => {
+      if (readingOnly) return;
+      window.incrementoSetPdfReadingQueueNext = setQueueNext;
+      setQueueNext(window._incPdfReadingQueueNext ?? null);
+      return () => {
+        delete window.incrementoSetPdfReadingQueueNext;
+      };
+    }, [readingOnly]);
     const [linkBackScrollNonce, setLinkBackScrollNonce] = reactExports.useState(0);
     const [appearanceMode, setAppearanceMode] = reactExports.useState("original");
     const pageAppearance = pdfPageAppearance(appearanceMode);
@@ -14880,6 +14889,10 @@
                     ]
                   }
                 ),
+                !readingOnly && queueNext && queueNext.cardId === pageLinksDocument.cardId && queueNext.label && /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "reader-control-row", children: /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", onClick: () => {
+                  var _a;
+                  return (_a = window.pycmd) == null ? void 0 : _a.call(window, `incremento_pdf_read_next:${queueNext.cardId}`);
+                }, children: queueNext.label }) }),
                 controlsCollapsed && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "reader-essential-controls", children: [
                   /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "reader-control-row reader-navigation", children: [
                     /* @__PURE__ */ jsxRuntimeExports.jsx(

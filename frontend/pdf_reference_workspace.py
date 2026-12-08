@@ -16,7 +16,7 @@ try:
     from ..backend.paths import get_active_profile
     from ..backend.pdf_reader_state import PdfReaderState, maximum_reference_page as _maximum_reference_page
     from ..backend.pdf_reference import resolve_pdf_reference
-    from ..backend.pdf_manager import get_pdf_daily_limit_status
+    from ..backend.pdf_manager import get_pdf_daily_limit_status, get_pdf_resume_position
     from .reader_links import make_reader_anchor_html, set_reader_anchor_clipboard, show_reader_anchor_context_menu
 except ImportError:
     from backend.document_passages import normalize_passage
@@ -24,7 +24,7 @@ except ImportError:
     from backend.paths import get_active_profile
     from backend.pdf_reader_state import PdfReaderState, maximum_reference_page as _maximum_reference_page
     from backend.pdf_reference import resolve_pdf_reference
-    from backend.pdf_manager import get_pdf_daily_limit_status
+    from backend.pdf_manager import get_pdf_daily_limit_status, get_pdf_resume_position
     from frontend.reader_links import make_reader_anchor_html, set_reader_anchor_clipboard, show_reader_anchor_context_menu
 
 _ADDON_DIR = str(Path(__file__).resolve().parent.parent)
@@ -543,9 +543,9 @@ def _reveal_open_source(snapshot, profile, page, scroll_ratio, page_y, excerpt, 
     return False
 
 
-def open_reference(card_id, page=1, *, scroll_ratio=0, beside=False, owner=None, is_current=lambda: True,
+def open_reference(card_id, page=None, *, scroll_ratio=None, beside=False, owner=None, is_current=lambda: True,
                    excerpt='', page_y=None, passage=None, new_window=False, reuse_source=False, zoom=1):
-    """Resolve under serialized read-only collection access, then create Qt UI."""
+    """Open at an explicit page or resume the saved position for this PDF."""
     try:
         try:
             from ..backend.document_passages import normalize_passage
@@ -573,31 +573,39 @@ def open_reference(card_id, page=1, *, scroll_ratio=0, beside=False, owner=None,
         return (profile == get_active_profile() and generation == _request
                 and collection is getattr(mw, 'col', None)
                 and (new_window or request == _slot_requests[beside]))
-    if type(page) is not int or page < 1:
+    if page is not None and (type(page) is not int or page < 1):
         page = 1
     if type(scroll_ratio) not in (float, int) or not 0 <= scroll_ratio <= 1:
-        scroll_ratio = 0
+        scroll_ratio = None
     if page_y is not None and (type(page_y) not in (float, int) or not 0 <= page_y <= 1):
         page_y = None
     def load(col):
         if not request_current():
             return None
         snapshot = resolve_pdf_reference(_ADDON_DIR, profile, col, card_id)
+        if page is None:
+            saved_page, saved_scroll = get_pdf_resume_position(_ADDON_DIR, profile, card_id)
+        else:
+            saved_page, saved_scroll = None, 0.0
         status = get_pdf_daily_limit_status(_ADDON_DIR, profile, card_id,
+                                           current_page=saved_page,
                                            count_current_page=False, persist_usage=False)
-        return snapshot, _maximum_reference_page(status)
+        maximum = _maximum_reference_page(status)
+        if saved_page is not None and saved_page > maximum:
+            return snapshot, maximum, maximum, 0.0
+        return snapshot, maximum, page or saved_page, saved_scroll if scroll_ratio is None else scroll_ratio
     def ready(result):
         if new_window and token not in _pending_windows:
             return
         _pending_windows.discard(token)
         if not request_current() or not is_current() or result is None:
             return
-        snapshot, maximum = result
+        snapshot, maximum, target_page, target_scroll = result
         if reuse_source:
-            if page > maximum:
+            if target_page > maximum:
                 tooltip(t('reader_reference_unavailable'))
                 return
-            if _reveal_open_source(snapshot, profile, page, scroll_ratio, page_y, str(excerpt or '')[:2000],
+            if _reveal_open_source(snapshot, profile, target_page, target_scroll, page_y, str(excerpt or '')[:2000],
                                    maximum=maximum, is_current=lambda: request_current() and is_current()):
                 return
         # Explicit windows coexist. Only legacy, unplaced previews are replaced.
@@ -611,7 +619,7 @@ def open_reference(card_id, page=1, *, scroll_ratio=0, beside=False, owner=None,
         if len(_windows) + len(_pending_windows) >= _MAX_WINDOWS:
             tooltip(t('workspace_pdf_window_limit', count=_MAX_WINDOWS))
             return
-        window = ReferenceWindow(snapshot, profile=profile, page=page, scroll_ratio=scroll_ratio,
+        window = ReferenceWindow(snapshot, profile=profile, page=target_page, scroll_ratio=target_scroll,
                                  max_page=maximum, beside=beside, owner=owner,
                                  excerpt=str(excerpt or '')[:2000], page_y=page_y, independent=new_window, zoom=zoom,
                                  **({'passage': passage} if passage else {}))

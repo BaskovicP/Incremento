@@ -23,6 +23,7 @@ from aqt.qt import (
     QProgressBar,
     QSizePolicy,
     QComboBox,
+    QSpinBox,
     QCheckBox,
     QApplication,
     QTimer,
@@ -122,7 +123,8 @@ def _disable_unneeded_web_capabilities(settings, *, allow_javascript: bool) -> N
 
 def _prepare_webpage(source_url: str, html_text: str, timeout_sec: float,
                      style: str = "print", dynamic: bool = False, include_links: bool = False,
-                     cancel_event=None, prefer_snapshot: bool = False, capture_html: bool = False) -> tuple[str, bytes | None]:
+                     cancel_event=None, prefer_snapshot: bool = False, capture_html: bool = False,
+                     extend_image_wait: bool = False) -> tuple[str, bytes | None]:
     if style not in {"print", "website", "article"}:
         raise ValueError(_t("imports_webpage_invalid_style"))
     if prefer_snapshot:
@@ -145,12 +147,13 @@ def _prepare_webpage(source_url: str, html_text: str, timeout_sec: float,
                 return "", wikipedia_pdf
     if dynamic:
         try:
+            browser_options = dict(timeout_sec=max(1.0, deadline - time.monotonic()),
+                                   cancel_event=cancel_event, extend_image_wait=extend_image_wait)
             if capture_html:
-                source_url, html_text = capture_browser_html(source_url, html_text, timeout_sec=max(1.0, deadline-time.monotonic()),
-                                                            cancel_event=cancel_event)
+                source_url, html_text = capture_browser_html(source_url, html_text, **browser_options)
             else:
                 return "", render_browser_pdf(source_url, html_text, style=style, include_links=include_links,
-                                               links_heading=_t("imports_webpage_links_heading"), timeout_sec=max(1.0, deadline-time.monotonic()), cancel_event=cancel_event)
+                                               links_heading=_t("imports_webpage_links_heading"), **browser_options)
         except InterruptedError:
             raise RuntimeError(_t("imports_webpage_cancelled")) from None
         except TimeoutError:
@@ -176,7 +179,8 @@ def _prepare_webpage(source_url: str, html_text: str, timeout_sec: float,
 
 def _prepare_in_background(source_url: str, html_text: str, timeout_ms: int,
                            style: str = "print", dynamic: bool = False, include_links: bool = False,
-                           cancel_event=None, prefer_snapshot: bool = False, capture_html: bool = False) -> tuple[str, bytes | None]:
+                           cancel_event=None, prefer_snapshot: bool = False, capture_html: bool = False,
+                           extend_image_wait: bool = False) -> tuple[str, bytes | None]:
     """Retain the synchronous bridge API while leaving Qt responsive to cancellation."""
     from aqt import mw
 
@@ -220,7 +224,10 @@ def _prepare_in_background(source_url: str, html_text: str, timeout_ms: int,
     cancelled.start(100)
     try:
         mw.taskman.run_in_background(
-            lambda: _prepare_webpage(source_url, html_text, max(1.0, timeout_ms / 1000.0), style, dynamic, include_links, cancel_event, prefer_snapshot, capture_html),
+            lambda: _prepare_webpage(
+                source_url, html_text, max(1.0, timeout_ms / 1000.0), style, dynamic, include_links,
+                cancel_event, prefer_snapshot, capture_html, extend_image_wait,
+            ),
             complete,
             uses_collection=False,
         )
@@ -241,6 +248,7 @@ def render_webpage_to_pdf(
     html: str = "",
     wait_ms: int = 1200,
     timeout_ms: int = 45000,
+    extend_image_wait: bool = False,
     style: str = "print",
     dynamic: bool = False,
     include_links: bool = False,
@@ -258,7 +266,10 @@ def render_webpage_to_pdf(
     # Keep the originating window across capture's event loop/app switches.
     if edit_before_save and parent is None:
         parent = QApplication.activeWindow()
-    html_text, wikipedia_pdf = _prepare_in_background(source_url, html_text, timeout_ms, style, dynamic, include_links, cancel_event, prefer_snapshot, edit_before_save)
+    html_text, wikipedia_pdf = _prepare_in_background(
+        source_url, html_text, timeout_ms, style, dynamic, include_links,
+        cancel_event, prefer_snapshot, edit_before_save, extend_image_wait,
+    )
     if _active_profile() != profile:
         raise RuntimeError(_t("imports_topic_profile_changed"))
     if wikipedia_pdf is not None:
@@ -575,6 +586,23 @@ class WebpageToPdfDialog(QDialog):
         self._setup_btn.setVisible(not ready)
         self._setup_btn.clicked.connect(self._setup_browser)
         layout.addWidget(self._setup_btn)
+
+        load_row = QHBoxLayout()
+        load_label = QLabel(_t("imports_webpage_load_limit"))
+        load_label.setWordWrap(True)
+        self._load_time_limit = QSpinBox()
+        self._load_time_limit.setRange(0, 300)
+        self._load_time_limit.setSingleStep(15)
+        self._load_time_limit.setSpecialValueText(_t("imports_webpage_load_limit_auto"))
+        self._load_time_limit.setAccessibleName(load_label.text())
+        load_help = _t("imports_webpage_load_limit_help")
+        load_label.setToolTip(load_help)
+        self._load_time_limit.setToolTip(load_help)
+        load_label.setBuddy(self._load_time_limit)
+        load_row.addWidget(load_label, 1)
+        load_row.addWidget(self._load_time_limit)
+        layout.addLayout(load_row)
+
         self._links_check = QCheckBox(_t("imports_webpage_link_appendix"))
         layout.addWidget(self._links_check)
 
@@ -655,7 +683,7 @@ class WebpageToPdfDialog(QDialog):
         self._book_details.setEnabled(not busy)
         # Older callers construct the conversion adapter without the queue UI.
         for name in ("_url_edit", "_title_edit", "_tag_edit", "_pin_tags", "_style_combo",
-                     "_links_check", "_queue", "_queue_add", "_queue_remove"):
+                     "_load_time_limit", "_links_check", "_queue", "_queue_add", "_queue_remove"):
             control = getattr(self, name, None)
             if control is not None and hasattr(control, "setEnabled"):
                 control.setEnabled(not busy)
@@ -885,10 +913,10 @@ class WebpageToPdfDialog(QDialog):
             browser_pdf_handoffs.cancel(ticket)
         self._handoff_ticket = None
 
-    def _start_browser_handoff(self, url, title, style, include_links, generation, profile) -> None:
+    def _start_browser_handoff(self, url, title, style, include_links, generation, profile, timeout_ms) -> None:
         self._stop_browser_handoff()
         self._handoff_ticket = browser_pdf_handoffs.create(url, profile)
-        self._handoff_context = (url, title, style, include_links, generation, profile,
+        self._handoff_context = (url, title, style, include_links, generation, profile, timeout_ms,
                                  bool(getattr(self, "_requested_cleanup", False)))
         self._browser_handoff_tags = list(self._tag_edit.tags())
         self._status_lbl.setText(_t("imports_webpage_browser_waiting"))
@@ -906,7 +934,7 @@ class WebpageToPdfDialog(QDialog):
         ticket = getattr(self, "_handoff_ticket", None)
         if not ticket:
             return
-        url, title, style, include_links, generation, profile, cleanup = self._handoff_context
+        url, title, style, include_links, generation, profile, timeout_ms, cleanup = self._handoff_context
         if not self._import_current(generation, profile):
             self._stop_browser_handoff()
             self._set_busy(False)
@@ -927,7 +955,7 @@ class WebpageToPdfDialog(QDialog):
             pdf_path = temporary.name
         try:
             render_webpage_to_pdf(pdf_path, url=url, html=html, style=style, include_links=include_links,
-                                  prefer_snapshot=True, cancel_event=self._capture_cancel,
+                                  prefer_snapshot=True, cancel_event=self._capture_cancel, timeout_ms=timeout_ms,
                                   edit_before_save=cleanup, parent=self)
             if not self._import_current(generation, profile):
                 os.remove(pdf_path)
@@ -965,6 +993,8 @@ class WebpageToPdfDialog(QDialog):
         title = self._title_edit.text().strip() or url
         style = self._style_combo.currentData()
         dynamic = self._dynamic_check.isChecked()
+        load_seconds = self._load_time_limit.value()
+        timeout_ms = 1000 * (load_seconds or (90 if dynamic else 45))
         include_links = self._links_check.isChecked()
         self._requested_cleanup = bool(style == "website" and getattr(self, "_cleanup_check", None) is not None
                                        and self._cleanup_check.isChecked())
@@ -986,7 +1016,7 @@ class WebpageToPdfDialog(QDialog):
             pdf_path = temporary.name
         try:
             render_webpage_to_pdf(pdf_path, url=url, style=style, dynamic=dynamic, include_links=include_links,
-                                  cancel_event=cancel_event, timeout_ms=90000 if dynamic else 45000,
+                                  cancel_event=cancel_event, timeout_ms=timeout_ms, extend_image_wait=bool(load_seconds),
                                   edit_before_save=self._requested_cleanup, parent=self)
         except Exception as exc:
             try:
@@ -997,7 +1027,8 @@ class WebpageToPdfDialog(QDialog):
                 return
             if isinstance(exc, WebpageVerificationRequired) or (isinstance(exc, HTTPError) and exc.code in {403, 429}):
                 try:
-                    self._start_browser_handoff(url, title, style, include_links, generation, profile)
+                    self._start_browser_handoff(url, title, style, include_links, generation, profile,
+                                                1000 * (load_seconds or 45))
                     return
                 except Exception:
                     self._status_lbl.setText(_t("imports_webpage_browser_handoff_failed"))

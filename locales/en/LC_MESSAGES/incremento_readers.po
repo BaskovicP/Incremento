@@ -4846,6 +4846,48 @@ msgstr "Selected lists ({count}/{maximum})"
 msgid "reader_library_list_matches"
 msgstr "{count} of {total} lists shown"
 
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_title"
+msgstr "Reading queue"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_toggle"
+msgstr "Reading queue ({count})"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_add"
+msgstr "Add selected books"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_next"
+msgstr "Read next"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_hint"
+msgstr "Drag to reorder. Read next opens the first book and moves it to the end."
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_empty"
+msgstr "Select books on the shelf to add them here."
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_up"
+msgstr "Move book up"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_down"
+msgstr "Move book down"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_unavailable"
+msgstr "This book's file is unavailable."
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_changed"
+msgstr "The reading queue changed. Please try again."
+
+#: frontend/document_details.py
 msgid "reader_library_remove_selected_lists"
 msgstr "Remove selected"
 

@@ -14,6 +14,7 @@ except ImportError:
 _BUTTONS = (
     ("done", "reviewer_visibility_show_done", "incremento-topic-done-cell"),
     ("postpone", "reviewer_visibility_show_postpone", "incremento-topic-postpone-cell"),
+    ("skip", "reviewer_visibility_show_skip", "incremento-item-skip-cell"),
     ("extract", "reviewer_visibility_show_extract", "incremento-reviewer-extract-cell"),
 )
 _STYLE_ID = "incremento-reviewer-button-visibility"
@@ -37,14 +38,18 @@ def add_reviewer_button_visibility_menu(
         group_action.triggered.connect(lambda checked=False: on_group_toggle(bool(checked)))
         submenu.addSeparator()
     for key, label_id, _cell_id in _BUTTONS:
-        available = topic_card or key == "extract"
+        required_card_type = None
+        if topic_card and key == "skip":
+            required_card_type = t("settings_item_and_other_cards")
+        elif not topic_card and key in ("done", "postpone"):
+            required_card_type = t("settings_topic_cards")
         label = t(label_id)
-        if not available:
-            label = t("reviewer_visibility_card_type_hint", label=label, card_type=t("settings_topic_cards"))
+        if required_card_type is not None:
+            label = t("reviewer_visibility_card_type_hint", label=label, card_type=required_card_type)
         action = submenu.addAction(label)
         action.setCheckable(True)
         action.setChecked(bool(visibility.get(key, True)))
-        action.setEnabled(group_visible and available)
+        action.setEnabled(group_visible and required_card_type is None)
         action.triggered.connect(
             lambda checked=False, button=key: on_toggle(button, bool(checked))
         )
@@ -83,12 +88,29 @@ def build_reviewer_button_visibility_js(visibility: Mapping[str, bool]) -> str:
 
 def build_topic_postpone_button_js(command: str | None, due: str = "") -> str:
     """Place Postpone beside the native question or answer controls."""
+    return _build_timed_button_js(
+        command, due, cell_id="incremento-topic-postpone-cell", button_id="incremento-postpone-but",
+        anchor="#middle :is(#ansbut, button[data-ease])", label=t("settings_postpone"),
+    )
+
+
+def build_item_skip_button_js(command: str | None, due: str = "") -> str:
+    """Place Skip beside Show Answer on an item question."""
+    return _build_timed_button_js(
+        command, due, cell_id="incremento-item-skip-cell", button_id="incremento-item-skip-but",
+        anchor="#middle #ansbut", label=t("root_reviewer_skip"),
+    )
+
+
+def _build_timed_button_js(
+    command: str | None, due: str, *, cell_id: str, button_id: str, anchor: str, label: str,
+) -> str:
     return """(() => {
   const command = %s;
-  const cellId = "incremento-topic-postpone-cell";
+  const cellId = %s;
   document.getElementById(cellId)?.remove();
   if (!command) return;
-  const row = document.querySelector("#middle :is(#ansbut, button[data-ease])")?.closest("tr");
+  const row = document.querySelector(%s)?.closest("tr");
   if (!row) return;
 
   const cell = document.createElement("td");
@@ -96,7 +118,7 @@ def build_topic_postpone_button_js(command: str | None, due: str = "") -> str:
   cell.className = "stat2";
   cell.setAttribute("align", "center");
   const button = document.createElement("button");
-  button.id = "incremento-postpone-but";
+  button.id = %s;
   button.type = "button";
   button.textContent = %s;
   button.onclick = () => pycmd(command);
@@ -106,4 +128,7 @@ def build_topic_postpone_button_js(command: str | None, due: str = "") -> str:
   button.appendChild(duration);
   cell.appendChild(button);
   row.insertBefore(cell, row.querySelector("#incremento-reviewer-extract-cell"));
-})();""" % (json.dumps(command), json.dumps(t("settings_postpone")), json.dumps(due))
+})();""" % (
+        json.dumps(command), json.dumps(cell_id), json.dumps(anchor),
+        json.dumps(button_id), json.dumps(label), json.dumps(due),
+    )

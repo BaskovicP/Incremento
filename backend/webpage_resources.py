@@ -5,18 +5,21 @@ from __future__ import annotations
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from http.client import IncompleteRead
+from posixpath import splitext
 import re
 from threading import Lock
 import time
-from urllib.parse import urldefrag, unquote_to_bytes, urljoin, urlsplit
+from urllib.parse import urldefrag, unquote, unquote_to_bytes, urljoin, urlsplit
 from urllib.error import URLError
 from urllib.request import Request
 
 from bs4 import BeautifulSoup
 
 try:
+    from .content_safety import external_plain_text
     from .network_safety import open_public_http, read_response_limited, validate_public_http_url
 except ImportError:
+    from content_safety import external_plain_text
     from network_safety import open_public_http, read_response_limited, validate_public_http_url
 
 
@@ -38,6 +41,10 @@ _WAYBACK_REPLAY = re.compile(r"(https?://web\.archive\.org/web/[0-9]{1,14})(?:[a
 _CSP = (
     "default-src 'none'; img-src data:; style-src 'unsafe-inline' data:; "
     "font-src data:; base-uri 'none'; form-action 'none'; frame-src 'none'"
+)
+_IMAGE_LINK_STYLE = (
+    "display:inline-block;box-sizing:border-box;max-width:100%;overflow-wrap:anywhere;"
+    "padding:1px 4px;background:#fff;color:#163b66;font:12px/1.2 sans-serif;text-decoration:underline"
 )
 
 
@@ -92,6 +99,27 @@ def _declared_image_area(image) -> int:
     if all(0 < len(value) <= 5 and value.isascii() and value.isdecimal() for value in (width, height)):
         return int(width) * int(height)
     return 0
+
+
+def _image_link_label(anchor, images, target: str) -> str:
+    def clean(value) -> str:
+        return " ".join(external_plain_text(value, max_chars=80).split())
+
+    for value in (anchor.get("aria-label"), *(img.get("alt") for img in images),
+                  anchor.get("title"), *(img.get("title") for img in images)):
+        label = clean(value)
+        if label:
+            return label
+    replay = _WAYBACK_REPLAY.fullmatch(target)
+    try:
+        parts = urlsplit(replay[2] if replay else target)
+    except ValueError:
+        return ""
+    segments = parts.path.strip("/").rsplit("/", 2)[-2:]
+    if segments[-1]:
+        segments[-1] = splitext(segments[-1])[0]
+        return clean(" / ".join(unquote(part).replace("_", " ").replace("-", " ") for part in segments))
+    return clean(unquote(parts.fragment) or parts.hostname)
 
 
 class _DeadlineResponse:
@@ -340,6 +368,16 @@ def build_offline_webpage_html(html: str, base_url: str, *, timeout_sec: float =
             target = href if href.startswith("#") else resources.absolute(href, base_url)
             if target:
                 tag["href"] = target
+                if not tag.get_text(strip=True) and not tag.find(["svg", "canvas"]):
+                    linked_images = tag.find_all("img")
+                    if linked_images and not any(img.get("src") for img in linked_images):
+                        label = _image_link_label(tag, linked_images, target)
+                        if label:
+                            fallback = soup.new_tag("span", style=_IMAGE_LINK_STYLE)
+                            fallback.string = label
+                            resources.claim_output(len(str(fallback).encode("utf-8")))
+                            tag.clear()
+                            tag.append(fallback)
             else:
                 del tag.attrs["href"]
     if soup.html is None:

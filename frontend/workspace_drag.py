@@ -27,7 +27,7 @@ def edge_placement(point, area, margin=28):
 
 
 class PaneTitleBar(QWidget):
-    def __init__(self, dock, controller):
+    def __init__(self, dock, controller, *, close=None):
         super().__init__(dock)
         self.dock, self.controller = dock, controller
         self.setAccessibleName(t('workspace_drag_title'))
@@ -50,7 +50,7 @@ class PaneTitleBar(QWidget):
         row.addWidget(find_tabs)
         for key, icon, callback in (
             ('workspace_float', QStyle.StandardPixmap.SP_TitleBarNormalButton, self.toggle_float),
-            ('workspace_close', QStyle.StandardPixmap.SP_TitleBarCloseButton, dock.close),
+            ('workspace_close', QStyle.StandardPixmap.SP_TitleBarCloseButton, close or dock.close),
         ):
             button = QToolButton(self)
             button.setIcon(self.style().standardIcon(icon))
@@ -167,12 +167,19 @@ class WorkspaceDrag(QObject):
         QApplication.instance().installEventFilter(self)
         self.refresh()
 
+    def _install_title_bar(self, dock):
+        if self.manager.is_workspace_pane(dock) and dock.titleBarWidget() is None:
+            dock.setTitleBarWidget(PaneTitleBar(dock, self))
+
+    def create_focus_title_bar(self, dock, close):
+        self._install_title_bar(dock)
+        return PaneTitleBar(dock, self, close=close)
+
     def refresh(self):
         self._refresh_pending = False
         self.manager.adopt_new_panes()
         for dock in self.manager.main.findChildren(QDockWidget):
-            if self.manager.is_workspace_pane(dock) and dock.titleBarWidget() is None:
-                dock.setTitleBarWidget(PaneTitleBar(dock, self))
+            self._install_title_bar(dock)
             if isinstance(dock.titleBarWidget(), PaneTitleBar):
                 if not hasattr(dock, '_workspace_resize_handles'):
                     left, right, top, bottom = Qt.Edge.LeftEdge, Qt.Edge.RightEdge, Qt.Edge.TopEdge, Qt.Edge.BottomEdge
@@ -244,7 +251,8 @@ class WorkspaceDrag(QObject):
             return
         self.cancel()
         self.active_dock, self.bar, self._start = dock, bar, QPoint(point)
-        self._offset = point - dock.mapToGlobal(QPoint(0, 0))
+        origin = dock if bar is dock.titleBarWidget() else bar
+        self._offset = point - origin.mapToGlobal(QPoint(0, 0))
         self._moved = False
 
     def press_resize(self, dock, handle, point):
@@ -290,6 +298,8 @@ class WorkspaceDrag(QObject):
             dock.setFloating(True)
             dock.showNormal()
             dock.show()
+        # Leaving focus hides its title bar. Continue the drag on the dock's bar.
+        self.bar = dock.titleBarWidget()
         self.bar.grabMouse()
 
     def _drop_target(self, point):
@@ -403,9 +413,11 @@ class WorkspaceDrag(QObject):
         if not dock.features() & QDockWidget.DockWidgetFeature.DockWidgetFloatable:
             return
         self.manager._remember(self.manager.visible_panes())
+        focus = getattr(self.manager.main, '_incremento_document_focus', None)
+        floating = not dock.isFloating() or (focus is not None and focus.dock is dock)
         with QSignalBlocker(dock):
             self.manager._leave_focus([dock])
-            dock.setFloating(not dock.isFloating())
+            dock.setFloating(floating)
             dock.show()
         keep = getattr(dock, 'keep_window', None)
         if callable(keep):

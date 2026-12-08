@@ -405,6 +405,30 @@ def test_pdf_bridge_rejects_static_prefix_and_stale_card(monkeypatch):
     assert messages == [pdf_dock._MSG_OPEN_ADD_CARD]
 
 
+def test_pdf_read_next_dispatches_only_from_the_visible_authenticated_current_reader(monkeypatch):
+    page = types.SimpleNamespace(_bridge_nonce='current', _bridge_card_id=42)
+    old_page = types.SimpleNamespace(_bridge_nonce='old', _bridge_card_id=42)
+    visible, requests = [True], []
+    monkeypatch.setattr(pdf_dock, '_current_pdf_card_id', 42)
+    monkeypatch.setattr(pdf_dock, '_pdf_dock', types.SimpleNamespace(
+        _view=types.SimpleNamespace(page=lambda: page), isVisible=lambda: visible[0]))
+    monkeypatch.setattr(pdf_dock, '_cb_reading_queue_next', lambda cid, *, is_current: requests.append((cid, is_current)))
+
+    def send(from_page, nonce, card_id):
+        pdf_dock._dispatch_pdf_bridge_message(from_page, f'{pdf_dock._PYCMD_BRIDGE}{nonce}:incremento_pdf_read_next:{card_id}')
+
+    send(page, 'wrong', 42)
+    send(page, 'current', 17)
+    send(old_page, 'old', 42)
+    assert requests == []
+    send(page, 'current', 42)
+    assert len(requests) == 1 and requests[0][0] == 42 and requests[0][1]()
+    visible[0] = False
+    assert not requests[0][1]()
+    send(page, 'current', 42)
+    assert len(requests) == 1
+
+
 def test_pdf_appearance_policy_uses_saved_mode_unless_force_is_enabled():
     assert pdf_dock.resolve_pdf_appearance_mode(
         "night",

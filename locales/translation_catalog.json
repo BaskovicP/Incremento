@@ -8245,6 +8245,30 @@
     },
     {
       "component": "addon",
+      "key": "imports_webpage_load_limit",
+      "form": "",
+      "source": "Page load limit (seconds)",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "imports_webpage_load_limit_auto",
+      "form": "",
+      "source": "Automatic",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "imports_webpage_load_limit_help",
+      "form": "",
+      "source": "Maximum time to load the page and its images. Automatic allows 45 seconds for offline capture and 90 seconds with JavaScript. Export starts when the page is ready.",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
       "key": "imports_webpage_main_content",
       "form": "",
       "source": "Main article",
@@ -12678,6 +12702,88 @@
       "tokens": [
         "{value}"
       ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_queue_add",
+      "form": "",
+      "source": "Add selected books",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_queue_changed",
+      "form": "",
+      "source": "The reading queue changed. Please try again.",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_queue_down",
+      "form": "",
+      "source": "Move book down",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_queue_empty",
+      "form": "",
+      "source": "Select books on the shelf to add them here.",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_queue_hint",
+      "form": "",
+      "source": "Drag to reorder. Read next opens the first book and moves it to the end.",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_queue_next",
+      "form": "",
+      "source": "Read next",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_queue_title",
+      "form": "",
+      "source": "Reading queue",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_queue_toggle",
+      "form": "",
+      "source": "Reading queue ({count})",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_queue_unavailable",
+      "form": "",
+      "source": "This book's file is unavailable.",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_queue_up",
+      "form": "",
+      "source": "Move book up",
+      "tokens": [],
       "markup": []
     },
     {
@@ -24421,6 +24527,14 @@
     },
     {
       "component": "addon",
+      "key": "reviewer_visibility_show_skip",
+      "form": "",
+      "source": "Show Skip button",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
       "key": "reviewer_visibility_source_hint",
       "form": "",
       "source": "Source reference on this card opens the document.",
@@ -31760,7 +31874,7 @@
       "component": "addon",
       "key": "settings_done_appears_on_topic_cards_postpone_appears_only_when",
       "form": "",
-      "source": "Done appears on topic cards; Postpone appears only when topic postponement is enabled.",
+      "source": "Done appears on topic cards. Postpone appears when enabled for topics. Skip appears beside Show Answer when enabled under Item Skip.",
       "tokens": [],
       "markup": []
     },
@@ -32734,6 +32848,14 @@
       "key": "settings_scroll_to_top_when_going_to_the_next_pdf",
       "form": "",
       "source": "Scroll to top when going to the next PDF page",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "settings_search_placeholder",
+      "form": "",
+      "source": "Search settings…",
       "tokens": [],
       "markup": []
     },

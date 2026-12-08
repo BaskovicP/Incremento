@@ -4800,6 +4800,48 @@ msgstr "已选列表（{count}/{maximum}）"
 msgid "reader_library_list_matches"
 msgstr "显示 {count} 个列表，共 {total} 个"
 
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_title"
+msgstr "阅读队列"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_toggle"
+msgstr "阅读队列（{count}）"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_add"
+msgstr "添加所选书籍"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_next"
+msgstr "阅读下一本"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_hint"
+msgstr "拖动书籍可调整顺序。点击“阅读下一本”会打开第一本书，并将它移到队尾。"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_empty"
+msgstr "在书架上选择要添加的书籍。"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_up"
+msgstr "上移书籍"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_down"
+msgstr "下移书籍"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_unavailable"
+msgstr "找不到这本书的文件。"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_changed"
+msgstr "阅读队列已更改，请重试。"
+
+#: frontend/document_details.py
 msgid "reader_library_remove_selected_lists"
 msgstr "移除所选列表"
 

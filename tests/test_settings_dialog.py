@@ -405,9 +405,11 @@ _qt_module = types.ModuleType("aqt.qt")
 _qt_module.QButtonGroup = _ButtonGroup
 _qt_module.QCheckBox = _CheckBox
 _qt_module.QComboBox = _ComboBox
+_qt_module.QCompleter = _BaseWidget
 _qt_module.QDialog = _Dialog
 _qt_module.QDialogButtonBox = _DialogButtonBox
 _qt_module.QFormLayout = _Layout
+_qt_module.QFrame = _Widget
 _qt_module.QGridLayout = _Layout
 _qt_module.QHBoxLayout = _Layout
 _qt_module.QKeySequence = _KeySequence
@@ -425,8 +427,10 @@ _qt_module.QTabWidget = _TabWidget
 _qt_module.QToolButton = _ToolButton
 _qt_module.QTime = _Time
 _qt_module.QTimeEdit = _TimeEdit
+_qt_module.QTimer = _BaseWidget
 _qt_module.QVBoxLayout = _Layout
 _qt_module.QWidget = _Widget
+_qt_module.Qt = types.SimpleNamespace()
 
 _aqt_module = types.ModuleType("aqt")
 _aqt_module.qt = _qt_module
@@ -461,6 +465,12 @@ IncrementoSettingsDialog = _MOD.IncrementoSettingsDialog
 default_shortcuts = _MOD.default_shortcuts
 resolved_runtime_shortcuts = _MOD.resolved_runtime_shortcuts
 SHORTCUT_ACTION_SPECS = _MOD.SHORTCUT_ACTION_SPECS
+
+
+@pytest.fixture(autouse=True)
+def _stub_qt_settings_search(monkeypatch):
+    # Navigation is exercised with real Qt in test_settings_layout.py.
+    monkeypatch.setattr(IncrementoSettingsDialog, "_make_settings_search", lambda self: _Widget())
 
 
 def test_review_settings_can_restore_and_toggle_the_study_workspace():
@@ -542,6 +552,7 @@ def test_settings_cutoff_changes_only_on_ok_and_preserves_presets(accepted, save
         "epub_focus_mode": True,
         "study_workspace_enabled": False,
         "bookshelf_caption_fields": ['tags'],
+        "bookshelf_reading_queue_by_profile": {'A': [1, 2]},
         "reader_default_highlight_color_by_profile": {'A': 'yellow', 'B': 'purple'},
     })
     original = copy.deepcopy(saved)
@@ -558,6 +569,7 @@ def test_settings_cutoff_changes_only_on_ok_and_preserves_presets(accepted, save
         saved['epub_controls_collapsed_by_profile'] = {'A': {'main': False}}
         saved['bookshelf_caption_fields'] = ['reason']
         saved['bookshelf_sort_by_profile'] = {'A': {'mode': 'priority', 'reverse': True, 'random_seed': 0}}
+        saved['bookshelf_reading_queue_by_profile'] = {'A': [2, 1]}
         saved['reader_default_highlight_color_by_profile']['A'] = '#abcdef'
         saved['pdf_link_preview_size_by_profile'] = {'A': {'width': 760, 'height': 500}}
         saved['study_layout_by_profile'] = {'A': {'book': {'focus': True, 'horizontal': .65}}}
@@ -612,6 +624,7 @@ def test_settings_cutoff_changes_only_on_ok_and_preserves_presets(accepted, save
     assert saved == {**original, 'pdf_controls_collapsed_by_profile': {'A': {'main': False, 'side': True}},
                      'bookshelf_caption_fields': ['reason'],
                      'bookshelf_sort_by_profile': {'A': {'mode': 'priority', 'reverse': True, 'random_seed': 0}},
+                     'bookshelf_reading_queue_by_profile': {'A': [2, 1]},
                      'pdf_link_preview_size_by_profile': {'A': {'width': 760, 'height': 500}},
                      'reader_default_highlight_color_by_profile': {'A': '#abcdef', 'B': 'purple'},
                      'epub_controls_collapsed_by_profile': {'A': {'main': False}},
@@ -629,6 +642,7 @@ def test_settings_cutoff_changes_only_on_ok_and_preserves_presets(accepted, save
         assert stored['bookshelf_caption_fields'] == (
             ['read_progress', 'cards_created', 'page_count'] if edit_bookshelf_display else ['reason'])
         assert stored['bookshelf_sort_by_profile'] == saved['bookshelf_sort_by_profile']
+        assert stored['bookshelf_reading_queue_by_profile'] == {'A': [2, 1]}
         assert stored['study_workspace_enabled'] is True
         namespace['_study_workspace_mod'].apply_settings.assert_called_once_with(stored)
         assert stored['reader_default_highlight_color_by_profile'] == {
@@ -1182,14 +1196,26 @@ class TestIncrementoSettingsDialogReviewerButtons:
         )
         assert dialog.reviewer_button_group_visible is False
         assert dialog.reviewer_button_visibility == {
-            "done": False, "postpone": True, "extract": True,
+            "done": False, "postpone": True, "skip": True, "extract": True,
         }
         dialog._reviewer_button_group_cb.setChecked(True)
         assert dialog.reviewer_button_group_visible is True
         dialog._reviewer_extract_button_cb.setChecked(False)
         assert dialog.reviewer_button_visibility == {
-            "done": False, "postpone": True, "extract": False,
+            "done": False, "postpone": True, "skip": True, "extract": False,
         }
+
+    def test_review_settings_restore_skip_visibility_and_keep_the_timed_skip_configuration(self):
+        dialog = IncrementoSettingsDialog(
+            {}, current_reviewer_button_visibility={"skip": False},
+            current_item_skip_enabled=True, current_item_skip_minutes=45,
+        )
+
+        assert dialog.reviewer_button_visibility["skip"] is False
+        dialog._reviewer_skip_button_cb.setChecked(True)
+
+        assert dialog.reviewer_button_visibility["skip"] is True
+        assert dialog.item_skip_enabled and dialog.item_skip_minutes == 45
 
     def test_settings_wiring_refreshes_current_review_bar(self):
         import ast

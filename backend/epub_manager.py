@@ -248,7 +248,9 @@ def get_epub_extract_dir(stored_filename: str, *, profile: str | None = None) ->
     return os.path.join(get_epub_extract_root(profile), safe)
 
 
-def epub_storage_abspath(stored_filename: str, *, profile: str | None = None) -> str:
+def epub_storage_abspath(
+    stored_filename: str, *, profile: str | None = None, addon_dir: str | None = None,
+) -> str:
     raw = str(stored_filename or "").strip().replace("\\", "/")
     if not raw:
         return ""
@@ -257,7 +259,8 @@ def epub_storage_abspath(stored_filename: str, *, profile: str | None = None) ->
     elif raw.startswith("epubs/"):
         raw = raw[len("epubs/"):]
 
-    root = Path(get_epub_dir(profile)).resolve()
+    root = (Path(get_epub_dir(profile)) if addon_dir is None else
+            _paths.get_epub_dir(addon_dir, profile or _paths.get_active_profile())).resolve()
     raw_path = Path(raw)
     candidate = raw_path.resolve() if raw_path.is_absolute() else (root / raw_path).resolve()
     try:

@@ -1344,6 +1344,10 @@ msgid "reviewer_visibility_show_postpone"
 msgstr "Prikaži gumb Odgodi"
 
 #. Reviewer menu and overlay
+msgid "reviewer_visibility_show_skip"
+msgstr "Prikaži gumb Preskoči"
+
+#. Reviewer menu and overlay
 msgid "reviewer_visibility_show_extract"
 msgstr "Prikaži gumb Izdvoji"
 
@@ -1481,6 +1485,16 @@ msgstr "Izgled za ispis (Wikipedia PDF)"
 #. Webpage PDF export options
 msgid "imports_webpage_dynamic"
 msgstr "Učitaj sadržaj dodan JavaScriptom"
+
+#. Webpage PDF page-load time limit
+msgid "imports_webpage_load_limit"
+msgstr "Rok za učitavanje (sekunde)"
+
+msgid "imports_webpage_load_limit_auto"
+msgstr "Automatski"
+
+msgid "imports_webpage_load_limit_help"
+msgstr "Najdulje vrijeme učitavanja stranice i slika. Automatska postavka dopušta 45 sekundi za izvanmrežno snimanje i 90 sekundi uz JavaScript. Izvoz počinje čim je stranica spremna."
 
 #. Webpage PDF export options
 msgid "imports_webpage_browser_setup"

@@ -89,6 +89,7 @@ except ImportError:
 
 try:
     from ..backend.paths import get_active_profile as _active_profile, get_pdf_annotation_reader_path
+    from ..backend.reading_queue import reading_queue_candidates
     from ..backend.content_safety import external_plain_text_to_anki_html
     from ..backend.config_service import (
         configured_reader_default_highlight_color,
@@ -118,6 +119,7 @@ try:
     from ..backend.anki_compat import show_reviewer_question
 except ImportError:
     from paths import get_active_profile as _active_profile, get_pdf_annotation_reader_path
+    from reading_queue import reading_queue_candidates
     from content_safety import external_plain_text_to_anki_html  # type: ignore
     from config_service import (  # type: ignore
         configured_reader_default_highlight_color,
@@ -1332,6 +1334,7 @@ _cb_get_add_card_dock = None  # () -> QDockWidget | None
 _cb_pdf_view_started = None  # (card_id: int) -> None
 _cb_pdf_view_stopped = None  # (card_id: int | None) -> None
 _cb_open_current_document_search_results = None  # () -> bool
+_cb_reading_queue_next = None
 
 
 def register_add_card_callbacks(open_fn, fill_fn, get_dock_fn) -> None:
@@ -1356,6 +1359,28 @@ def register_pdf_view_callbacks(start_fn, stop_fn) -> None:
 def register_current_document_search_results_callback(open_fn) -> None:
     global _cb_open_current_document_search_results
     _cb_open_current_document_search_results = open_fn
+
+
+def register_reading_queue_next_callback(open_fn) -> None:
+    global _cb_reading_queue_next
+    _cb_reading_queue_next = open_fn
+
+
+def _pdf_reading_queue_js(card_id: int) -> str:
+    candidates = reading_queue_candidates(_config(), _active_profile(), card_id)
+    state = {"cardId": card_id, "label": t("reader_bookshelf_queue_next") if candidates else ""}
+    return (f"window._incPdfReadingQueueNext = {json.dumps(state)};"
+            "window.incrementoSetPdfReadingQueueNext?.(window._incPdfReadingQueueNext);")
+
+
+def refresh_pdf_reading_queue() -> None:
+    card_id = current_pdf_card_id()
+    if _pdf_dock is None or card_id is None or _pdf_showing_missing_screen:
+        return
+    try:
+        _pdf_dock._view.page().runJavaScript(_pdf_reading_queue_js(card_id))
+    except (AttributeError, RuntimeError):
+        pass
 
 
 def _add_card_source_for_new_note() -> str:
@@ -1947,6 +1972,7 @@ _MSG_FIND = "incremento_pdf_find:"
 _MSG_FIND_NAV = "incremento_pdf_find_nav:"
 _MSG_OPEN_FIND_DIALOG = "incremento_pdf_open_find_dialog"
 _MSG_OPEN_LINK = "incremento_pdf_open_link:"
+_MSG_READ_NEXT = "incremento_pdf_read_next:"
 
 
 def _refresh_pdf_bridge(page) -> None:
@@ -3598,6 +3624,17 @@ def _dispatch_pdf_bridge_message(page, message: str) -> None:
     ):
         return
     command = message[len(expected_prefix):]
+    if command.startswith(_MSG_READ_NEXT):
+        dock = _pdf_dock
+
+        def current():
+            return (dock is not None and _pdf_dock is dock and current_pdf_card_id() == active_card_id
+                    and _pdf_reader_is_visible() and dock._view.page() is page
+                    and page._bridge_nonce and expected_prefix == f"{_PYCMD_BRIDGE}{page._bridge_nonce}:")
+
+        if active_card_id > 0 and command == f"{_MSG_READ_NEXT}{active_card_id}" and _cb_reading_queue_next and current():
+            _cb_reading_queue_next(active_card_id, is_current=current)
+        return
     ranges = getattr(page, '_range_bridge', None)
     if ranges is not None and ranges.handle(command):
         return
@@ -3956,13 +3993,24 @@ def _build_pdf_dock():
             position,
         ),
     )
+
+    def _on_visibility_changed(visible: bool = False) -> None:
+        global _pdf_find_jobs
+        if visible or not dock.isHidden():
+            # Qt emits False for an inactive tab; the document is still open.
+            return
+        if _pdf_find_jobs is not None and not _pdf_reader_is_visible():
+            _pdf_find_jobs.close()
+            _pdf_find_jobs = None
+        _stop_current_pdf_view()
+
     try:
         from .pdf_focus_mode import PdfFocusMode
     except ImportError:
         from pdf_focus_mode import PdfFocusMode
     dock._pdf_focus_mode = PdfFocusMode(
         mw, dock, view, enabled=configured_pdf_focus_mode(), save_preference=save_pdf_focus_mode,
-        state_changed=_push_pdf_focus_state,
+        state_changed=_push_pdf_focus_state, on_close=_on_visibility_changed,
     )
     dock._pdf_profile = profile
     dock._pdf_request_interceptor = interceptor
@@ -3979,17 +4027,6 @@ def _build_pdf_dock():
     page.installEventFilter(_pdf_key_filter)
 
     mw.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
-
-    def _on_visibility_changed(visible: bool) -> None:
-        global _pdf_find_jobs
-        if visible or not dock.isHidden():
-            # Qt emits False for an inactive tab; the document is still open.
-            return
-        if _pdf_find_jobs is not None and not _pdf_reader_is_visible():
-            _pdf_find_jobs.close()
-            _pdf_find_jobs = None
-        _stop_current_pdf_view()
-
     dock.visibilityChanged.connect(_on_visibility_changed)
 
     # Inject the nonce-bound bridge after every local viewer load.
@@ -4340,6 +4377,7 @@ def show_pdf_in_dock(
 
     js = (
         _pdf_focus_state_js() +
+        _pdf_reading_queue_js(normalized_card_id) +
         f"window._pdfWorkerSrc    = {json.dumps(_WORKER_URL)};"
         f"window._pdfFileUrl      = {json.dumps(pdf_file_url)};"
         f"window._incPdfByteRange = {json.dumps(getattr(secured_page, 'byte_range_descriptor', None))};"

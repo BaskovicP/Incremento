@@ -19,7 +19,7 @@ from anki import hooks as _anki_hooks
 from anki import lang as _anki_language
 from aqt.errors import show_exception
 from aqt.reviewer import Reviewer
-from aqt.utils import showInfo, tooltip, tr
+from aqt.utils import showInfo, tooltip
 from aqt.operations.scheduling import bury_cards as _bury_cards_op
 from aqt.qt import (
     QAction,
@@ -85,6 +85,12 @@ from .backend.writing_manager import (
     WRITING_NOTE_TYPE,
     add_writing_card,
     build_writing_relpath,
+)
+from .backend.reading_queue import (
+    READING_QUEUES_KEY,
+    first_readable_book,
+    reading_queue_candidates,
+    rotate_reading_queue,
 )
 from .backend.local_file_manager import LOCAL_FILE_NOTE_TYPE, add_local_file_card
 from .backend.note_metadata import (
@@ -285,6 +291,7 @@ from .frontend.reviewer_extract_button import build_reviewer_extract_button_js
 from .frontend.reviewer_button_style import build_reviewer_button_style_js
 from .frontend.reviewer_button_visibility import (
     add_reviewer_button_visibility_menu,
+    build_item_skip_button_js,
     build_reviewer_button_visibility_js,
     build_topic_postpone_button_js,
     effective_reviewer_button_visibility,
@@ -806,8 +813,8 @@ def _reviewer_topic_postpone_enabled(card, config: dict | None = None) -> bool:
     return _configured_topic_postpone_enabled(config) and _reviewer_topic_card(card)
 
 
-def _reviewer_item_skip_enabled(card) -> bool:
-    return bool(card is not None and not _reviewer_topic_card(card) and _configured_item_skip_enabled())
+def _reviewer_item_skip_enabled(card, config: dict | None = None) -> bool:
+    return _configured_item_skip_enabled(config) and card is not None and not _reviewer_topic_card(card)
 
 
 def _topic_review_buttons(_buttons, _reviewer, card):
@@ -1425,34 +1432,7 @@ def _incremento_op_executed(self, changes, handler, focused) -> bool:
 
 
 def _incremento_show_answer_button(self) -> None:
-    card = getattr(self, "card", None)
-    if not _reviewer_item_skip_enabled(card):
-        _ORIGINAL_REVIEWER_SHOW_ANSWER_BUTTON(self)
-        _sync_reviewer_extract_button(self)
-        return
-
-    show_answer_key = tr.actions_shortcut_key(val=tr.studying_space())
-    middle = """
-<table cellpadding=0 cellspacing=8><tr>
-<td class=stat2 align=center>
-<button title="{show_answer_key}" id="ansbut" onclick='pycmd("ans");'>{show_answer}<span class=stattxt>{remaining}</span></button>
-</td>
-<td class=stat2 align=center>
-<button id="incremento-item-skip-but" onclick='pycmd("incremento_item_skip");'>{skip_label}<span class=stattxt>{skip_due}</span></button>
-</td>
-</tr></table>
-""".format(
-        show_answer_key=show_answer_key,
-        show_answer=tr.studying_show_answer(),
-        remaining=self._remaining(),
-        skip_due=_item_skip_due_label(),
-        skip_label=_t("root_reviewer_skip"),
-    )
-    if self.card.should_show_timer():
-        maxTime = self.card.time_limit() / 1000
-    else:
-        maxTime = 0
-    self.bottom.web.eval("showQuestion(%s,%d);" % (json.dumps(middle), maxTime))
+    _ORIGINAL_REVIEWER_SHOW_ANSWER_BUTTON(self)
     _sync_reviewer_extract_button(self)
 
 
@@ -1562,6 +1542,12 @@ def _sync_reviewer_button_visibility(reviewer) -> None:
             ))
         else:
             reviewer.bottom.web.eval(build_topic_postpone_button_js(None))
+        if reviewer.state == "question" and _reviewer_item_skip_enabled(card, cfg):
+            reviewer.bottom.web.eval(build_item_skip_button_js(
+                f"incremento_item_skip:{card.id}", _item_skip_due_label(cfg)
+            ))
+        else:
+            reviewer.bottom.web.eval(build_item_skip_button_js(None))
     except Exception:
         pass
 
@@ -1573,6 +1559,7 @@ def _add_reviewer_button_visibility_menu(reviewer, menu) -> None:
     config = _load_addon_config(mw.addonManager, __name__)
     preferences = configured_reviewer_button_visibility(config)
     preferences["postpone"] = preferences["postpone"] and _configured_topic_postpone_enabled(config)
+    preferences["skip"] = preferences["skip"] and _configured_item_skip_enabled(config)
     menu.addSeparator()
 
     def on_toggle(key: str, checked: bool) -> None:
@@ -1587,6 +1574,8 @@ def _add_reviewer_button_visibility_menu(reviewer, menu) -> None:
         updated["reviewer_button_visibility"] = visibility
         if key == "postpone" and checked:
             updated["topic_postpone_enabled"] = True
+        if key == "skip" and checked:
+            updated["item_skip_enabled"] = True
         _save_addon_config(mw.addonManager, __name__, updated)
         _sync_reviewer_button_visibility(reviewer)
 
@@ -1647,11 +1636,15 @@ def _incremento_link_handler(self, url: str) -> None:
         ):
             _perform_topic_postpone(self, card)
         return
-    if url == "incremento_item_skip":
+    if url.startswith("incremento_item_skip:"):
         card = getattr(self, "card", None)
-        if self.state == "question" and _reviewer_item_skip_enabled(card):
+        if (
+            mw.state == "review" and mw.reviewer is self and self.state == "question"
+            and card is not None and url == f"incremento_item_skip:{card.id}"
+            and _reviewer_item_skip_enabled(card)
+        ):
             _perform_item_skip_after_bury(self, card)
-            return
+        return
     _ORIGINAL_REVIEWER_LINK_HANDLER(self, url)
 
 
@@ -3964,7 +3957,12 @@ def _open_document_bookshelf(*, new_window: bool = False) -> None:
         )
         if new_window:
             dlg.setWindowTitle(_t('workspace_open_pdf_window'))
-        if not dlg.exec() or captured_profile != _active_profile():
+        accepted = dlg.exec()
+        if captured_profile != _active_profile():
+            return
+        if not new_window:
+            _refresh_reading_queue_controls()
+        if not accepted:
             return
         card_id = dlg.selected_card_id
         if card_id is None:
@@ -3978,11 +3976,16 @@ def _open_document_bookshelf(*, new_window: bool = False) -> None:
                 _pdf_reference_workspace_mod.open_reference(
                     card_id, beside=dlg.reference_mode == "beside", owner=_pdf_dock_mod._pdf_dock)
                 return
+            queued = dlg.reference_mode == "queue"
+            # The main readers save each book's position as the queue rotates.
+            reader_options = {"reading_queue": True} if queued else {}
             if dlg.selected_card_type == "EPUB":
-                _open_epub_card(card_id)
+                _open_epub_card(card_id, **reader_options)
             else:
-                _open_pdf_card(card_id, preserve_history=dlg.preserve_history)
-            if dlg.open_card_to_study:
+                _open_pdf_card(card_id, preserve_history=dlg.preserve_history, **reader_options)
+            if queued:
+                dlg.advance_reading_queue(card_id)
+            elif dlg.open_card_to_study:
                 start_quick_open_review(card_id)
         except Exception as exc:
             showInfo(_t("root_document_open_failed", error=exc))
@@ -4052,6 +4055,8 @@ def _open_pdf_card(
     search_query: str = "",
     jump_excerpt: str = "",
     preserve_history: bool = False,
+    *,
+    reading_queue: bool = False,
 ) -> None:
     global _last_opened_document_cid, _last_opened_pdf_cid
     card = mw.col.get_card(card_id)
@@ -4062,7 +4067,7 @@ def _open_pdf_card(
     read_page = get_read_page(_ADDON_DIR, _active_profile(), card_id)
     _last_opened_pdf_cid = card_id
     _last_opened_document_cid = card_id
-    if _workspace_layouts.tabbed:
+    if _workspace_layouts.tabbed and not reading_queue:
         _pdf_reference_workspace_mod.open_reference(card_id, open_page, new_window=True,
             owner=_pdf_dock_mod._pdf_dock, excerpt=jump_excerpt or search_query, zoom=zoom,
             scroll_ratio=get_scroll_ratio(_ADDON_DIR, _active_profile(), card_id) if page is None else 0)
@@ -4076,7 +4081,10 @@ def _open_pdf_card(
         search_query=search_query,
         jump_excerpt=jump_excerpt,
         preserve_history=preserve_history,
+        offer_due_review_prompt=not reading_queue,
     )
+    if _workspace_layouts.tabbed:
+        _workspace_layouts.add_as_tab(_pdf_dock_mod._pdf_dock)
 
 
 def _open_epub_card(
@@ -4085,13 +4093,14 @@ def _open_epub_card(
     *,
     focus_offset: int = -1,
     search_query: str = "",
+    reading_queue: bool = False,
 ) -> None:
     global _last_opened_document_cid
     card = mw.col.get_card(card_id)
     note = mw.col.get_note(card.nid)
     filename = note[EPUB_FILE_FIELD]
     current_section, current_ratio, _is_finished = get_epub_progress(_ADDON_DIR, _active_profile(), card_id)
-    if _workspace_layouts.tabbed:
+    if _workspace_layouts.tabbed and not reading_queue:
         _epub_reference_workspace_mod.open_reference(dict(card_id=card_id,
             section=current_section if section_index is None else int(section_index),
             offset=focus_offset, scroll=current_ratio), owner=_epub_dock_mod._epub_dock,
@@ -4105,8 +4114,90 @@ def _open_epub_card(
         scroll_ratio=current_ratio,
         focus_offset=focus_offset,
         search_query=search_query,
+        offer_due_review_prompt=not reading_queue,
     )
     _last_opened_document_cid = card_id
+    if _workspace_layouts.tabbed:
+        _workspace_layouts.add_as_tab(_epub_dock_mod._epub_dock)
+
+
+_reading_queue_open_is_current = None
+
+
+def _refresh_reading_queue_controls() -> None:
+    _pdf_dock_mod.refresh_pdf_reading_queue()
+    _epub_dock_mod.refresh_epub_reading_queue()
+
+
+def _read_next_queued_book(card_id: int, *, is_current) -> None:
+    from aqt.operations import QueryOp
+
+    global _reading_queue_open_is_current
+    if not is_current() or (_reading_queue_open_is_current and _reading_queue_open_is_current()):
+        return
+    profile, collection = _active_profile(), mw.col
+    if not profile or collection is None:
+        return
+    try:
+        config = _load_addon_config(mw.addonManager, __name__)
+    except Exception as exc:
+        showInfo(_t("root_document_open_failed", error=exc))
+        return
+    candidates = reading_queue_candidates(config, profile, card_id)
+    if not candidates:
+        _refresh_reading_queue_controls()
+        return
+    order = list(config[READING_QUEUES_KEY][profile])
+
+    def current():
+        return (profile == _active_profile() and mw.col is collection and is_current())
+
+    def load(col):
+        if col is collection:
+            return first_readable_book(_ADDON_DIR, profile, col, candidates)
+        return None
+
+    def ready(book):
+        global _reading_queue_open_is_current
+        if _reading_queue_open_is_current is not current:
+            return
+        try:
+            if not current():
+                return
+            latest = _load_addon_config(mw.addonManager, __name__)
+            if latest[READING_QUEUES_KEY].get(profile) != order:
+                _refresh_reading_queue_controls()
+                tooltip(_t("reader_bookshelf_queue_changed"))
+                return
+            if book is None:
+                tooltip(_t("reader_bookshelf_queue_unavailable"))
+                return
+            target_id, kind = book
+            opener = _open_epub_card if kind == "EPUB" else _open_pdf_card
+            opener(target_id, reading_queue=True)
+            if profile == _active_profile() and mw.col is collection:
+                latest = _load_addon_config(mw.addonManager, __name__)
+                queues = latest[READING_QUEUES_KEY]
+                rotated = rotate_reading_queue(order, card_id, target_id)
+                if queues.get(profile) == order and rotated != order:
+                    _save_addon_config(mw.addonManager, __name__, {
+                        **latest, READING_QUEUES_KEY: {**queues, profile: rotated},
+                    })
+        except Exception as exc:
+            showInfo(_t("root_document_open_failed", error=exc))
+        finally:
+            if _reading_queue_open_is_current is current:
+                _reading_queue_open_is_current = None
+
+    _reading_queue_open_is_current = current
+    try:
+        QueryOp(parent=mw, op=load, success=ready).failure(lambda _error: ready(None)).run_in_background()
+    except Exception:
+        ready(None)
+
+
+_pdf_dock_mod.register_reading_queue_next_callback(_read_next_queued_book)
+_epub_dock_mod.register_reading_queue_next_callback(_read_next_queued_book)
 
 
 def _open_search_all(initial_query: str = "") -> None:
@@ -7296,7 +7387,7 @@ def openSettingsFunction() -> None:
     # Reader controls and study layouts are saved directly, independently of Settings.
     latest_reader_config = _load_addon_config(mw.addonManager, __name__)
     for reader_preference in ('pdf_controls_collapsed_by_profile', 'epub_controls_collapsed_by_profile',
-                              'bookshelf_sort_by_profile',
+                              'bookshelf_sort_by_profile', 'bookshelf_reading_queue_by_profile',
                               'study_layout_by_profile', 'workspace_layouts', 'workspace_last_sessions',
                               'reader_default_highlight_color_by_profile', 'pdf_link_preview_size_by_profile'):
         cfg[reader_preference] = copy.deepcopy(latest_reader_config.get(reader_preference, {}))

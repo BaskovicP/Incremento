@@ -31,7 +31,8 @@ def test_native_pdf_panes_are_visible_and_horizontal_after_pin(floating_primary)
             'PyQt6.QtWebEngineCore': types.SimpleNamespace(QWebEnginePage=QObject,
                 QWebEngineProfile=object, QWebEngineSettings=object),
             'PyQt6.QtWebEngineWidgets': types.SimpleNamespace(QWebEngineView=QWidget),
-            'backend.pdf_manager': types.SimpleNamespace(get_pdf_daily_limit_status=lambda *a, **kw: {}),
+            'backend.pdf_manager': types.SimpleNamespace(get_pdf_daily_limit_status=lambda *a, **kw: {},
+                get_pdf_resume_position=lambda *a: (1, 0)),
         }.items():
             sys.modules[name] = module
         spec = importlib.util.spec_from_file_location('_reference_layout', 'frontend/pdf_reference_workspace.py')
@@ -147,7 +148,8 @@ def test_destination_actions_and_pdf_bytes_cross_the_injected_javascript_bridge(
                 QWebEngineProfile=lambda parent: types.SimpleNamespace(setUrlRequestInterceptor=lambda value: None),
                 QWebEngineSettings=types.SimpleNamespace(WebAttribute=types.SimpleNamespace(LocalContentCanAccessFileUrls=1))),
             'PyQt6.QtWebEngineWidgets': types.SimpleNamespace(QWebEngineView=View),
-            'backend.pdf_manager': types.SimpleNamespace(get_pdf_daily_limit_status=lambda *a, **kw: {}),
+            'backend.pdf_manager': types.SimpleNamespace(get_pdf_daily_limit_status=lambda *a, **kw: {},
+                get_pdf_resume_position=lambda *a: (1, 0)),
             'frontend.pdf_dock': types.SimpleNamespace(_PdfRequestInterceptor=Interceptor,
                 _WORKER_URL='file:///synthetic-worker.js', _DOCK_HTML='file:///synthetic-reader.html'),
         }.items(): sys.modules[name] = module
@@ -203,7 +205,8 @@ def test_link_target_page_bounds_use_real_pdf_metadata_in_a_worker():
             'aqt': types.SimpleNamespace(mw=None),
             'aqt.operations': types.SimpleNamespace(QueryOp=object),
             'aqt.utils': types.SimpleNamespace(tooltip=lambda text: None),
-            'backend.pdf_manager': types.SimpleNamespace(get_pdf_daily_limit_status=lambda *a, **kw: {}),
+            'backend.pdf_manager': types.SimpleNamespace(get_pdf_daily_limit_status=lambda *a, **kw: {},
+                get_pdf_resume_position=lambda *a: (1, 0)),
         }.items():
             sys.modules[name] = module
         spec = importlib.util.spec_from_file_location('_page_count', 'frontend/pdf_page_links.py')

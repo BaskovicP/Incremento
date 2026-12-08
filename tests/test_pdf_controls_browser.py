@@ -32,6 +32,13 @@ def test_pdf_essential_controls_and_drawers_fit_narrow_and_wide_readers(tmp_path
                 window.incrementoPdfStart(42,'synthetic.pdf',1,1,0,1);
             }""")
             controls = page.locator('#pdf-controls')
+            read_next = controls.get_by_role('button', name='Read next', exact=True)
+            assert read_next.count() == 0
+            page.evaluate("window.incrementoSetPdfReadingQueueNext({cardId:99,label:'Read next'})")
+            assert read_next.count() == 0
+            page.evaluate("window.incrementoSetPdfReadingQueueNext({cardId:42,label:'Read next'})")
+            read_next.click()
+            assert page.evaluate("testCommands.includes('incremento_pdf_read_next:42')")
             for width in (900,350):
                 page.set_viewport_size({'width':width, 'height':700})
                 for label in ('Read to here','Extract','Review All'):
@@ -52,6 +59,7 @@ def test_pdf_essential_controls_and_drawers_fit_narrow_and_wide_readers(tmp_path
                 assert controls.get_by_role('combobox', name='PDF appearance', exact=True).is_visible()
                 controls.get_by_role('button', name='More', exact=True).click()
             controls.get_by_role('button', name='Show controls', exact=True).click()
+            assert read_next.is_visible()
             assert controls.get_by_role('button', name='Minimize controls', exact=True).is_visible()
             assert page.evaluate("testCommands.filter(c=>c.startsWith('incremento_pdf_controls:'))") == ['incremento_pdf_controls:{"cardId":42,"collapsed":false}']
             assert controls.bounding_box()['height'] <= 350
@@ -84,6 +92,8 @@ def test_pdf_essential_controls_and_drawers_fit_narrow_and_wide_readers(tmp_path
             # Annotation reloads reuse the viewer and must retain the workspace view.
             page.evaluate("window.incrementoPdfStart(42,'synthetic.pdf',1,1,0,1)")
             controls.get_by_role('button', name='Minimize controls', exact=True).wait_for()
+            page.evaluate("window.incrementoPdfStart(43,'other.pdf',1,1,0,1)")
+            read_next.wait_for(state='hidden')
             browser.close()
     ''')
     result = subprocess.run([runtime[0], '-I', '-c', script, str(_runtime_dir()/'packages'), runtime[1], str(scale)],

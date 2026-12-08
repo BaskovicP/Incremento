@@ -7,6 +7,7 @@
     "onboarding_completed_version": 0,
     "bookshelf_caption_fields": ["read_progress", "cards_created", "page_count"],
     "bookshelf_sort_by_profile": {},
+    "bookshelf_reading_queue_by_profile": {},
     "mcp_enabled": false,
     "mcp_allow_writes": false,
     "scheduler_presets": {},
@@ -54,6 +55,7 @@
     "reviewer_button_visibility": {
         "done": true,
         "postpone": true,
+        "skip": true,
         "extract": true
     },
     "reviewer_button_group_visible": true,

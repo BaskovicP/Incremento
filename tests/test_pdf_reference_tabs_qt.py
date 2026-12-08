@@ -66,6 +66,7 @@ def test_open_beside_from_second_pdf_tab_keeps_source_and_opens_another_tab(plac
             return dict(card_id=cid, filename=str(cid)+'.pdf', path='/unused/'+str(cid)+'.pdf', title='PDF '+str(cid))
         references.resolve_pdf_reference = links.resolve_pdf_reference = snapshot
         references.get_pdf_daily_limit_status = links.get_pdf_daily_limit_status = lambda *a, **kw: {}
+        references.get_pdf_resume_position = lambda *a: (17, .65)
         links.pdf_page_count = lambda path: 20
         links.writing_links = lambda *a, **kw: []
         references.ReferenceWindow.reader_config = lambda self, result: dict(path=self._source_path)
@@ -80,6 +81,7 @@ def test_open_beside_from_second_pdf_tab_keeps_source_and_opens_another_tab(plac
         references.open_reference(2, beside=True, owner=primary)
         drain()
         source = references._windows[0]
+        assert (source.state.page, source.state.scroll_ratio) == (17, .65)
         source_view = source.view
     ''') + f'placed = {placed!r}\n' + dedent('''
         if placed: source.keep_window()

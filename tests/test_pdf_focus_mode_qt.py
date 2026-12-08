@@ -48,7 +48,7 @@ def test_pdf_focus_toggle_preserves_review_controls_and_restores_card_layout(flo
         main.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
         mode = PdfFocusMode(main, dock, view)
         dock._pdf_focus_mode = mode
-        assert dock.widget() is view, 'The PDF must have no extra title/button row above it'
+        assert dock.widget() is view, 'The dock must keep the original reader widget'
         dock.setFloating(FLOATING)
         main.show()
         dock.show()
@@ -138,6 +138,120 @@ def test_pdf_focus_toggle_preserves_review_controls_and_restores_card_layout(flo
     ''').replace('FLOATING', repr(floating)).replace('REVIEWING', repr(reviewing))
     result = subprocess.run(
         [sys.executable, '-c', script], cwd=Path(__file__).resolve().parents[1],
+        env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen'}, capture_output=True, text=True, timeout=20,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize('reader', ['pdf', 'epub'])
+def test_focused_reader_keeps_workspace_title_and_controls_at_the_top(reader):
+    script = dedent('''
+        import sys, types
+        from unittest.mock import patch
+        from PyQt6 import QtCore, QtGui, QtWidgets
+        from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt
+        from PyQt6.QtWidgets import (
+            QApplication, QDialog, QDockWidget, QLabel, QListWidget, QMainWindow,
+            QToolButton, QVBoxLayout, QWidget,
+        )
+        qt = types.ModuleType('aqt.qt')
+        for module in (QtCore, QtGui, QtWidgets):
+            for name in dir(module):
+                setattr(qt, name, getattr(module, name))
+        sys.modules['aqt'] = types.ModuleType('aqt')
+        sys.modules['aqt.qt'] = qt
+        from frontend.pdf_focus_mode import PdfFocusMode
+        from frontend.workspace import WorkspaceLayouts
+        from backend.i18n import t
+
+        app = QApplication([])
+        main = QMainWindow()
+        main.resize(900, 700)
+        main.setCentralWidget(QWidget())
+        layout = QVBoxLayout(main.centralWidget())
+        main.web, main.bottomWeb = QLabel('Card'), QLabel('Answers')
+        layout.addWidget(main.web, 1)
+        layout.addWidget(main.bottomWeb)
+        reader = sys.argv[1]
+        dock = QDockWidget(main)
+        dock.setObjectName('incremento_' + reader + '_dock')
+        main.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
+        if reader == 'epub':
+            dock.setFloating(True)
+        view = QLabel('Live reader')
+        closed = []
+        mode = PdfFocusMode(main, dock, view, enabled=True, on_close=lambda: closed.append('reader closed'))
+        setattr(dock, '_' + reader + '_focus_mode', mode)
+        workspace = WorkspaceLayouts(main)
+        workspace.enable_dragging()
+        main.show()
+
+        mode.present(eligible=True, title='Read <this> document')
+        app.processEvents()
+        title_bar = layout.itemAt(0).widget()
+        assert title_bar is not view, 'A title bar must appear above the focused reader'
+        assert title_bar.isVisible() and layout.itemAt(1).widget() is view
+        assert title_bar.geometry().bottom() < view.geometry().top()
+        assert title_bar.findChild(QLabel).text() == 'Read <this> document'
+        assert title_bar.findChild(QLabel).textFormat() == Qt.TextFormat.PlainText
+        assert main.bottomWeb.isVisible()
+        assert dock.isHidden()
+
+        mode.present(eligible=True, title='Next document')
+        assert title_bar.findChild(QLabel).text() == 'Next document'
+        buttons = {button.accessibleName(): button for button in title_bar.findChildren(QToolButton)}
+        assert list(buttons) == [t('workspace_switch_tabs'), t('workspace_float'), t('workspace_close')]
+
+        opened = []
+        def choose_current(dialog):
+            listing = dialog.findChild(QListWidget)
+            opened.append([listing.item(i).text() for i in range(listing.count())])
+            return QDialog.DialogCode.Accepted
+        with patch.object(QDialog, 'exec', choose_current):
+            buttons[t('workspace_switch_tabs')].click()
+        assert len(opened) == 1 and len(opened[0]) == 1
+        assert opened[0][0].startswith('Next document')
+        assert mode.active and dock.isHidden()
+
+        buttons[t('workspace_float')].click()
+        app.processEvents()
+        assert not mode.active and dock.isFloating() and dock.isVisible()
+        assert dock.widget() is view and main.web.isVisible()
+        assert layout.count() == 2 and not title_bar.isVisible()
+        assert workspace.restore()
+        app.processEvents()
+        assert mode.active and title_bar.isVisible()
+
+        start = title_bar.mapToGlobal(QPoint(12, title_bar.height() // 2))
+        target = start + QPoint(100, 40)
+        def mouse(bar, kind, position, button, pressed):
+            event = QtGui.QMouseEvent(kind, QPointF(bar.mapFromGlobal(position)), QPointF(position),
+                                      button, pressed, Qt.KeyboardModifier.NoModifier)
+            QApplication.sendEvent(bar, event)
+        left = Qt.MouseButton.LeftButton
+        no_button = Qt.MouseButton.NoButton
+        with patch.object(workspace._drag, '_drop_target', return_value=None):
+            mouse(title_bar, QEvent.Type.MouseButtonPress, start, left, left)
+            mouse(title_bar, QEvent.Type.MouseMove, target, no_button, left)
+            normal_bar = dock.titleBarWidget()
+            assert dock.isFloating() and normal_bar.isVisible() and not title_bar.isVisible()
+            mouse(normal_bar, QEvent.Type.MouseButtonRelease, target, left, no_button)
+        assert workspace.restore() and mode.active
+        assert layout.itemAt(0).widget() is title_bar
+
+        buttons[t('workspace_close')].click()
+        app.processEvents()
+        assert not mode.is_visible() and not mode.available
+        assert dock.isHidden() and dock.widget() is view
+        assert layout.count() == 2 and main.web.isVisible() and main.bottomWeb.isVisible()
+        assert closed == ['reader closed']
+        assert mode.enabled, 'Closing keeps the saved focus preference'
+        main.close()
+        from PyQt6 import sip
+        sip.delete(main)
+    ''')
+    result = subprocess.run(
+        [sys.executable, '-c', script, reader], cwd=Path(__file__).resolve().parents[1],
         env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen'}, capture_output=True, text=True, timeout=20,
     )
     assert result.returncode == 0, result.stdout + result.stderr

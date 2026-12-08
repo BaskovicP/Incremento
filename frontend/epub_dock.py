@@ -107,12 +107,14 @@ except ImportError:
 
 try:
     from ..backend.paths import get_active_profile as _active_profile
+    from ..backend.reading_queue import reading_queue_candidates
     from ..backend.content_safety import external_plain_text_to_anki_html
     from ..backend.config_service import (load_addon_config, save_addon_config, configured_epub_controls_collapsed,
         configured_reader_default_highlight_color, save_reader_default_highlight_color)
     from ..backend.anki_compat import show_reviewer_question
 except ImportError:
     from paths import get_active_profile as _active_profile
+    from reading_queue import reading_queue_candidates
     from content_safety import external_plain_text_to_anki_html  # type: ignore
     from config_service import (load_addon_config, save_addon_config, configured_epub_controls_collapsed,
         configured_reader_default_highlight_color, save_reader_default_highlight_color)  # type: ignore
@@ -258,6 +260,7 @@ _cb_get_add_card_dock = None
 _cb_epub_view_started = None
 _cb_epub_view_stopped = None
 _cb_open_current_document_search_results = None
+_cb_reading_queue_next = None
 _epub_shortcuts_registered = False
 _epub_shortcuts = []
 _epub_key_filter = None
@@ -769,6 +772,27 @@ def register_epub_view_callbacks(start_fn, stop_fn) -> None:
 def register_current_document_search_results_callback(open_fn) -> None:
     global _cb_open_current_document_search_results
     _cb_open_current_document_search_results = open_fn
+
+
+def register_reading_queue_next_callback(open_fn) -> None:
+    global _cb_reading_queue_next
+    _cb_reading_queue_next = open_fn
+
+
+def refresh_epub_reading_queue() -> None:
+    button = getattr(_epub_dock, "_read_next_book_btn", None)
+    if button is not None:
+        button.setVisible(bool(reading_queue_candidates(_config(), _active_profile(), current_epub_card_id())))
+
+
+def _read_next_epub_queued_book() -> None:
+    dock, card_id = _epub_dock, current_epub_card_id()
+
+    def current():
+        return _epub_dock is dock and current_epub_card_id() == card_id and _epub_reader_is_visible()
+
+    if card_id and _cb_reading_queue_next and current():
+        _cb_reading_queue_next(card_id, is_current=current)
 
 
 def _add_card_source_for_new_note() -> str:
@@ -4586,6 +4610,11 @@ def _build_epub_dock() -> None:
     controls_layout = QVBoxLayout(controls_host)
     controls_layout.setContentsMargins(6, 5, 6, 6)
     controls_layout.setSpacing(5)
+    queue_next_label = t("reader_bookshelf_queue_next")
+    dock._read_next_book_btn = _make_epub_button(controls_host, queue_next_label, queue_next_label)
+    dock._read_next_book_btn.hide()
+    qconnect(dock._read_next_book_btn.clicked, _read_next_epub_queued_book)
+    controls_layout.addWidget(dock._read_next_book_btn, 0, Qt.AlignmentFlag.AlignLeft)
 
     controls_expanded = QWidget(controls_host)
     expanded_layout = QVBoxLayout(controls_expanded)
@@ -4973,16 +5002,7 @@ def _build_epub_dock() -> None:
     dock._controls_scroll = controls_scroll
     layout.addWidget(controls_scroll)
 
-    try:
-        from .pdf_focus_mode import PdfFocusMode
-    except ImportError:
-        from pdf_focus_mode import PdfFocusMode
-    dock._epub_focus_mode = PdfFocusMode(mw, dock, container,
-        enabled=configured_epub_focus_mode(), save_preference=save_epub_focus_mode,
-        state_changed=_sync_epub_focus_buttons)
-    mw.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
-
-    def _on_visibility_changed(visible: bool) -> None:
+    def _on_visibility_changed(visible: bool = False) -> None:
         global _epub_find_jobs
         if visible or not dock.isHidden():
             # Qt emits False for an inactive tab; the document is still open.
@@ -4997,6 +5017,14 @@ def _build_epub_dock() -> None:
             except Exception:
                 pass
 
+    try:
+        from .pdf_focus_mode import PdfFocusMode
+    except ImportError:
+        from pdf_focus_mode import PdfFocusMode
+    dock._epub_focus_mode = PdfFocusMode(mw, dock, container,
+        enabled=configured_epub_focus_mode(), save_preference=save_epub_focus_mode,
+        state_changed=_sync_epub_focus_buttons, on_close=_on_visibility_changed)
+    mw.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
     dock.visibilityChanged.connect(_on_visibility_changed)
 
     qconnect(dock._prev_btn.clicked, lambda: _jump_relative(-1))
@@ -6740,6 +6768,7 @@ def show_epub_in_dock(
     _update_sources_panel()
     _sync_epub_find_bar()
     _sync_epub_link_back_buttons()
+    refresh_epub_reading_queue()
     mode = getattr(_epub_dock, '_epub_focus_mode', None)
     if mode is not None:
         mode.set_enabled(configured_epub_focus_mode())

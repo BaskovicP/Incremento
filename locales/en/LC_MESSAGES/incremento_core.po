@@ -135,7 +135,7 @@ msgid "settings_done"
 msgstr "Done"
 
 msgid "settings_done_appears_on_topic_cards_postpone_appears_only_when"
-msgstr "Done appears on topic cards; Postpone appears only when topic postponement is enabled."
+msgstr "Done appears on topic cards. Postpone appears when enabled for topics. Skip appears beside Show Answer when enabled under Item Skip."
 
 msgid "settings_done_tag"
 msgstr "Done tag"
@@ -238,6 +238,9 @@ msgstr "Save your choice, then restart Anki to apply the language. Your current 
 
 msgid "settings_language_tab"
 msgstr "Language"
+
+msgid "settings_search_placeholder"
+msgstr "Search settings…"
 
 msgid "settings_leave_blank_for_all_profiles_or_enter_one_profile"
 msgstr "Leave blank for all profiles, or enter one profile name per line"

@@ -1,9 +1,7 @@
 """The composition-root menus use the same catalog as their runtime translator."""
 
 import ast
-import json
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -19,27 +17,6 @@ def test_about_license_in_shipped_catalog_grants_agpl_rights(locale):
     assert "AGPL-3.0-or-later" in license_text
     assert "LICENSE" in license_text
     assert "THIRD_PARTY_NOTICES.txt" in license_text
-
-
-@pytest.mark.parametrize('locale,skip', [('hr', 'Preskoči'), ('zh-Hans', '跳过')])
-def test_reviewer_question_skip_button_uses_selected_language(locale, skip):
-    source = ast.parse((ROOT / '__init__.py').read_text(encoding='utf-8'))
-    node = next(n for n in source.body if isinstance(n, ast.FunctionDef) and n.name == '_incremento_show_answer_button')
-    emitted = []
-    namespace = {
-        'json': json, '_t': Translator(locale).t,
-        'tr': SimpleNamespace(actions_shortcut_key=lambda val: val, studying_space=lambda: 'Space', studying_show_answer=lambda: 'Native answer'),
-        '_reviewer_item_skip_enabled': lambda card: True,
-        '_item_skip_due_label': lambda: '2m',
-        '_sync_reviewer_extract_button': lambda reviewer: None,
-    }
-    exec(compile(ast.Module(body=[node], type_ignores=[]), '<reviewer>', 'exec'), namespace)
-    reviewer = SimpleNamespace(card=SimpleNamespace(should_show_timer=lambda: False), _remaining=lambda: '', bottom=SimpleNamespace(web=SimpleNamespace(eval=emitted.append)))
-    namespace['_incremento_show_answer_button'](reviewer)
-    html = json.loads(emitted[-1][len('showQuestion('):].rsplit(',0);', 1)[0])
-    assert f'>{skip}<span' in html
-    assert 'pycmd("incremento_item_skip")' in html
-    assert '>Native answer<' in html
 
 
 def test_root_menu_labels_translate_without_changing_action_identity():

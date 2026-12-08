@@ -292,6 +292,8 @@ def _browser_fallback_dialog(monkeypatch, tmp_path):
     state._style_combo = SimpleNamespace(currentData=lambda: "article")
     state._dynamic_check = SimpleNamespace(isChecked=lambda: False)
     state._links_check = SimpleNamespace(isChecked=lambda: False)
+    state._load_time_limit = Control()
+    state._load_time_limit.value = lambda: 0
     state._cleanup_check = Control()
     state._cleanup_check.isChecked = lambda: False
     state._profile = "First"
@@ -377,7 +379,8 @@ def test_browser_verification_automatically_finishes_the_original_import(monkeyp
     if outcome == "success":
         assert calls == [{"url": "https://example.org/article", "html": "<article>Verified article</article>",
                           "style": "article", "include_links": False, "prefer_snapshot": True,
-                          "cancel_event": state._capture_cancel, "edit_before_save": False, "parent": state}]
+                          "cancel_event": state._capture_cancel, "timeout_ms": 45000,
+                          "edit_before_save": False, "parent": state}]
         assert state.browser_handoff_completed
         assert state.title_text == "My article" and state.tags_to_apply == ["topic", "reading"]
         Path(state.pdf_path).unlink()
@@ -595,6 +598,13 @@ def test_browser_fallback_guidance_fits_in_all_bundled_languages(tmp_path):
                 app.setFont(QFont('Arial', font_size))
                 for width in (None, 760):
                     dialog = module.WebpageToPdfDialog(addon_dir=sys.argv[1])
+                    limit = dialog._load_time_limit
+                    assert limit.value() == limit.minimum() == 0
+                    assert limit.maximum() == 300
+                    assert limit.specialValueText() == i18n.t('imports_webpage_load_limit_auto')
+                    assert limit.accessibleName() == i18n.t('imports_webpage_load_limit')
+                    limit.setValue(120)
+                    assert limit.value() == 120
                     dialog._status_lbl.setText(i18n.t('imports_webpage_access_blocked', status=429))
                     if width is not None:
                         dialog.resize(width, dialog.sizeHint().height())
@@ -980,8 +990,11 @@ def test_fetch_wikipedia_article_pdf_rejects_html_response(monkeypatch):
         webpage_snapshot.fetch_wikipedia_article_pdf(
             "https://en.wikipedia.org/wiki/Missing"
         )
-@pytest.mark.parametrize("closed", [False, True])
-def test_import_routes_selected_options_and_drops_results_after_closing(tmp_path, monkeypatch, closed):
+@pytest.mark.parametrize("closed, dynamic, seconds, expected_timeout", [
+    (False, False, 0, 45000), (False, True, 0, 90000),
+    (False, False, 120, 120000), (True, True, 150, 150000),
+])
+def test_import_routes_selected_options_and_drops_results_after_closing(tmp_path, monkeypatch, closed, dynamic, seconds, expected_timeout):
     path = Path(__file__).resolve().parents[1] / "frontend/webpage_dialog.py"
     dialog = next(node for node in ast.parse(path.read_text()).body if isinstance(node, ast.ClassDef) and node.name == "WebpageToPdfDialog")
     function = next(node for node in dialog.body if isinstance(node, ast.FunctionDef) and node.name == "_on_import")
@@ -990,7 +1003,8 @@ def test_import_routes_selected_options_and_drops_results_after_closing(tmp_path
     control = SimpleNamespace(setEnabled=lambda *_a: None, setVisible=lambda *_a: None, setText=lambda *_a: None)
     state = SimpleNamespace(_url_edit=SimpleNamespace(text=lambda: "https://example.org/a"),
         _title_edit=SimpleNamespace(text=lambda: "Article"), _style_combo=SimpleNamespace(currentData=lambda: "article"),
-        _dynamic_check=SimpleNamespace(isChecked=lambda: True), _links_check=SimpleNamespace(isChecked=lambda: True),
+        _dynamic_check=SimpleNamespace(isChecked=lambda: dynamic), _links_check=SimpleNamespace(isChecked=lambda: True),
+        _load_time_limit=SimpleNamespace(value=lambda: seconds),
         _import_generation=0, _import_btn=control, _progress=control, _status_lbl=control,
         _set_busy=lambda _busy: None,
         _capture_document_details=lambda: True,
@@ -1011,9 +1025,10 @@ def test_import_routes_selected_options_and_drops_results_after_closing(tmp_path
 
     output, options = calls[0]
     assert options["style"] == "article"
-    assert options["dynamic"] is True
+    assert options["dynamic"] is dynamic
     assert options["include_links"] is True
-    assert options["timeout_ms"] == 90000
+    assert options["timeout_ms"] == expected_timeout
+    assert options["extend_image_wait"] is bool(seconds)
     assert options["parent"] is state
     assert bool(accepted) is not closed
     assert Path(output).exists() is not closed
@@ -1022,10 +1037,11 @@ def test_import_routes_selected_options_and_drops_results_after_closing(tmp_path
         Path(output).unlink()
 
 
-def test_cleanup_choice_is_retained_through_verification_even_if_controls_change(monkeypatch, tmp_path):
+def test_cleanup_choice_and_load_limit_survive_verification_even_if_controls_change(monkeypatch, tmp_path):
     state, namespace, _profile, _opened, accepted, _pending, _finish = _browser_fallback_dialog(monkeypatch, tmp_path)
     state._style_combo.currentData = lambda: "website"
     state._cleanup_check.isChecked = lambda: True
+    state._load_time_limit.value = lambda: 150
     calls = []
     def render(path, **options):
         calls.append(options)
@@ -1036,10 +1052,12 @@ def test_cleanup_choice_is_retained_through_verification_even_if_controls_change
 
     state._on_import()
     state._cleanup_check.isChecked = lambda: False
+    state._load_time_limit.value = lambda: 30
     namespace["browser_pdf_handoffs"].submit(state._handoff_ticket, "https://example.org/article", "<article>Verified article</article>")
     state._poll_browser_handoff()
 
     assert [options["edit_before_save"] for options in calls] == [True, True]
+    assert [options["timeout_ms"] for options in calls] == [150000, 150000]
     assert all(options["parent"] is state for options in calls)
     assert accepted == [True]
     Path(state.pdf_path).unlink()
