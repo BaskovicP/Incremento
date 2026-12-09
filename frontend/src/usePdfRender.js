@@ -330,7 +330,8 @@ export function usePdfRender() {
     setContents([]);
     setContentsReady(false);
     setTotalPages(0);
-    setRenderInfo({scale: 1, tlLeft: 0, pageWidth: 0});
+    // Keep the visible canvas laid out while its replacement renders.
+    setRenderInfo(({scale, tlLeft, pageWidth}) => ({scale, tlLeft, pageWidth}));
     loadMetadataRef.current = null;
     retireRender();
     setError('');
