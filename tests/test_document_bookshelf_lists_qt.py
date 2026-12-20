@@ -306,8 +306,16 @@ def test_pdf_source_typing_uses_loaded_shortcuts_and_refreshes_bindings_on_setti
         assert triggered == [True, True]
         assert reads == []
         assert settings_action.shortcut() == QKeySequence('Alt+8')
+        # Retire both Python event filters before Qt tears down the application.
         app.removeEventFilter(shortcut_filter)
+        hover_filter = app._incremento_button_hover_help
+        app.removeEventFilter(hover_filter)
+        del app._incremento_button_hover_help
         dialog.reject()
+        dialog.deleteLater()
+        shortcut_filter.deleteLater()
+        hover_filter.deleteLater()
+        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     ''')
     result = subprocess.run([sys.executable, "-c", script, str(tmp_path)],
         cwd=Path(__file__).resolve().parents[1],
