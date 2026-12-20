@@ -622,6 +622,8 @@ or closed with the reader.
 Annotation edits appear immediately. Saving those edits into the PDF waits briefly
 for rapid changes to settle, then runs in a separate process so native PDF work
 does not hold up Anki's interface. **Sync now** starts immediately.
+If sync refreshes the displayed PDF, the current page keeps its zoomed layout
+while the replacement renders.
 Unchanged files reuse verified page-content fingerprints while still checking for
 external file changes. The worker uses the compatible Python interpreter and
 PyMuPDF installation described under **Dependencies**; missing dependencies are

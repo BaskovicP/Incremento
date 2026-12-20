@@ -99,3 +99,63 @@ def test_pdf_essential_controls_and_drawers_fit_narrow_and_wide_readers(tmp_path
     result = subprocess.run([runtime[0], '-I', '-c', script, str(_runtime_dir()/'packages'), runtime[1], str(scale)],
         cwd=Path(__file__).resolve().parents[1], env=dict(os.environ), capture_output=True, text=True, timeout=35)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_pdf_refresh_keeps_a_zoomed_page_in_place_until_its_replacement_is_ready():
+    from webpage_browser import browser_runtime, _runtime_dir
+
+    runtime = browser_runtime()
+    if runtime is None:
+        pytest.skip('Optional webpage browser component has not been explicitly installed')
+    script = dedent(r'''
+        import sys
+        from pathlib import Path
+        sys.path.insert(0, sys.argv[1])
+        from playwright.sync_api import sync_playwright
+
+        with sync_playwright() as p:
+            browser = p.chromium.launch(executable_path=sys.argv[2], headless=True, chromium_sandbox=True)
+            page = browser.new_page(viewport={'width': 800, 'height': 700})
+            page.goto((Path.cwd()/'web/pdf_dock.html').as_uri())
+            page.wait_for_function('typeof window.incrementoPdfStart === "function"')
+            page.evaluate("""() => {
+                window.pycmd = () => {};
+                let loads = 0;
+                window.pdfjsLib = {...window.pdfjsLib, getDocument() {
+                    const refresh = loads++ > 0;
+                    return {destroy: async () => {}, promise: Promise.resolve({
+                        numPages: 1, getPage: async () => ({
+                            pageNumber: 1,
+                            getViewport: ({scale}) => ({scale, width: 600 * scale, height: 800 * scale}),
+                            render: () => ({
+                                cancel() {},
+                                promise: refresh ? new Promise(resolve => {window.finishRefresh = resolve;}) : Promise.resolve(),
+                            }),
+                        }),
+                    })};
+                }};
+                window.incrementoPdfStart(42, 'synthetic.pdf', 1, 2);
+            }""")
+            page.locator('#pdf-canvas-wrapper > canvas[data-pdf-page]:visible').wait_for()
+            page.evaluate('window.scrollTo(350, 0)')
+            page.wait_for_function('window.scrollX === 350')
+            measure = """() => {
+                const wrapper = document.querySelector('#pdf-canvas-wrapper');
+                const canvas = [...wrapper.querySelectorAll('canvas')].find(c => c.getClientRects().length);
+                return [window.scrollX, wrapper.offsetWidth, canvas.getBoundingClientRect().left];
+            }"""
+            before = page.evaluate(measure)
+            page.evaluate("window.incrementoPdfStart(42, 'synthetic.pdf', 1, 2)")
+            page.wait_for_function('typeof window.finishRefresh === "function"')
+            # Leave time for the browser to paint while the replacement is stalled.
+            page.evaluate('async () => {await new Promise(requestAnimationFrame); await new Promise(requestAnimationFrame);}')
+            during = page.evaluate(measure)
+            assert during == before, f'the visible page moved while rendering: {before} → {during}'
+            page.evaluate('window.finishRefresh()')
+            page.locator('#pdf-canvas-a[data-pdf-page]:visible').wait_for()
+            assert page.evaluate(measure) == before
+            browser.close()
+    ''')
+    result = subprocess.run([runtime[0], '-I', '-c', script, str(_runtime_dir()/'packages'), runtime[1]],
+        cwd=Path(__file__).resolve().parents[1], env=dict(os.environ), capture_output=True, text=True, timeout=35)
+    assert result.returncode == 0, result.stdout + result.stderr
