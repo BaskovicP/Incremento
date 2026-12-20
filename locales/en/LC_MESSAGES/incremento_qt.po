@@ -2793,3 +2793,6 @@ msgstr "Open writing…"
 #. Writing tabs
 msgid "writing_tab_limit"
 msgstr "Up to {count} writing tabs can stay open. Close a tab before opening another draft."
+
+msgid "hover_remove_tag_group"
+msgstr "Remove this tag group"

@@ -1,6 +1,8 @@
 import db
 from threading import Event
 from concurrent.futures import CancelledError
+from functools import partial
+from unicodedata import normalize
 import pytest
 
 
@@ -11,6 +13,17 @@ def test_compiled_search_keeps_phrase_prefix_unicode_and_repeated_term_semantics
         compiled = db.CompiledSearch(query)
         assert [db.search_text_match_score(text, compiled) for text in texts] == expected
         assert compiled.terms == tuple(db.split_search_terms(query))
+
+
+def test_unordered_match_assigns_a_narrow_prefix_before_its_overlapping_broad_prefix():
+    assert db.search_text_match_score("cardinal careful", "car cardinal") == (2, 1, 0, 2)
+    assert db.search_text_match_score("cardinal only", "car cardinal") is None
+
+
+def test_index_query_handles_a_combining_character_that_folds_into_a_letter(tmp_path):
+    addon = str(tmp_path)
+    db.replace_pdf_text_index(addon, "A", 10, ["ιa"])
+    assert db.search_pdf_text_index(addon, "A", "\u0345a") == [(10, 1, "ιa")]
 
 
 def test_search_streams_candidates_and_retains_only_requested_ranking(tmp_path, monkeypatch):
@@ -62,3 +75,58 @@ def test_scoring_does_not_normalize_whitespace_twice(monkeypatch):
         return original(text)
     monkeypatch.setattr(db, "normalize_search_text", normalize)
     assert query.score("alpha\t\nbeta " + "tail "*1000) == (0, 1, 0, 1002)
+
+
+@pytest.mark.parametrize("source", ["pdf", "epub", "epub_card", "ocr"])
+def test_plain_document_search_finds_compound_unicode_query_after_common_first_word(tmp_path, monkeypatch, source):
+    addon = str(tmp_path)
+    monkeypatch.setattr(db, "_fts_table_available", lambda *_args: False)
+    text = "Common Četvrtak Straße"
+    entries = ["Common introduction"] * 505 + [text]
+    query = "common četvrt strass"
+    if source == "pdf":
+        db.replace_pdf_text_index(addon, "A", 10, entries)
+        result = db.search_pdf_text_index(addon, "A", query, limit=1)
+        expected = [(10, 506, text)]
+    elif source == "ocr":
+        db.replace_note_ocr_index(addon, "A", 30, [10], [(f"{i:04d}", entry) for i, entry in enumerate(entries)])
+        result = db.search_note_ocr_index(addon, "A", query, limit=1)
+        expected = [(30, 10, "0505", text)]
+    else:
+        db.replace_epub_text_index(addon, "A", 10, [("", entry) for entry in entries])
+        if source == "epub":
+            result = db.search_epub_text_index(addon, "A", query, limit=1)
+            expected = [(10, 505, "", text)]
+        else:
+            result = db.search_epub_text_index_for_card(addon, "A", 10, query, limit=1)
+            expected = [(505, "", text)]
+
+    assert result == expected
+
+
+@pytest.mark.parametrize("use_fts", [True, False], ids=["fts", "ordinary"])
+@pytest.mark.parametrize("source", ["pdf", "epub", "epub_card", "ocr"])
+def test_document_search_matches_literal_casefold_expansions_and_canonical_accents(tmp_path, monkeypatch, source, use_fts):
+    addon = str(tmp_path)
+    conn = db.get_connection(addon, "A")
+    if use_fts and not db._fts_table_available(conn, "pdf_text_fts"):
+        pytest.skip("SQLite build has no FTS5")
+    if not use_fts:
+        monkeypatch.setattr(db, "_fts_table_available", lambda *_: False)
+    texts = ["Straße ulica", "STRASSE ulica", "Straße drugdje", "Četvrtak šuma",
+             normalize("NFD", "Četvrtak šuma"), "četka sama", "İstanbul grad"]
+    if source == "pdf":
+        db.replace_pdf_text_index(addon, "A", 10, texts)
+        run = partial(db.search_pdf_text_index, addon, "A")
+    elif source == "ocr":
+        db.replace_note_ocr_index(addon, "A", 11, [10], [(f"pic{i}", s) for i, s in enumerate(texts)])
+        run = partial(db.search_note_ocr_index, addon, "A")
+    else:
+        db.replace_epub_text_index(addon, "A", 10, [("", s) for s in texts])
+        if source == "epub":
+            run = partial(db.search_epub_text_index, addon, "A")
+        else:
+            run = partial(db.search_epub_text_index_for_card, addon, "A", 10)
+    for query, matching in [("Straße uli", texts[:2]), ("Četvr šum", texts[3:5]),
+                            (normalize("NFD", "Četvr šum"), texts[3:5]), ("İstanbul", texts[6:])]:
+        assert [row[-1] for row in run(query)] == matching

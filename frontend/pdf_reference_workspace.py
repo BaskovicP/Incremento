@@ -107,6 +107,17 @@ def create_reference_view(parent, snapshot, state, handler, *, page_y=None, exce
         bridge = (
             'window.incrementoReferenceCommand = payload => console.info(' + json.dumps(prefix) + ' + JSON.stringify(payload));'
             'window.pycmd = message => window.incrementoReferenceCommand(' + payload + ');')
+        if full_reader:
+            from .button_hints import pdf_button_hints_js
+            bridge += pdf_button_hints_js(pdf_dock._config())
+            try:
+                from ..backend.webpage_math import annotation_math_script
+            except ImportError:
+                from backend.webpage_math import annotation_math_script
+            page.runJavaScript(annotation_math_script())
+        else:
+            preferences = getattr(pdf_dock, '_config', dict)()
+            bridge += 'window._incButtonHoverHelpEnabled=' + json.dumps(preferences.get('button_hover_help', True)) + ';'
         page.runJavaScript(
             bridge +
             'window._incReferencePending=' + json.dumps(config) + ';'
@@ -278,7 +289,7 @@ class ReferenceWindow(QDockWidget):
             'link_preview_zoom': s.configured_pdf_link_preview_zoom(),
             'link_preview_size': s.configured_pdf_link_preview_size(profile=state.profile)}
 
-    def reload_reader(self, result, *, excerpt='', page_y=None):
+    def reload_reader(self, result, *, excerpt='', page_y=None, refresh=False):
         if not self.reader.current():
             return
         config = self.reader_config(result)
@@ -290,7 +301,9 @@ class ReferenceWindow(QDockWidget):
             worker=self.reader.service._WORKER_URL, page=self.state.page, zoom=self.state.zoom,
             scroll_ratio=self.state.scroll_ratio, max_page=self.state.max_page,
             locale=get_locale(), custom_language=get_custom_reader_payload(), excerpt=excerpt, page_y=page_y)
-        self.page.runJavaScript('window.incrementoReferenceReload?.(' + json.dumps(config) + ');')
+        command = 'incrementoReferenceRefresh' if refresh else 'incrementoReferenceReload'
+        self.page.runJavaScript(f'(window.{command} || (data => {{ window._incReferencePending = data; }}))('
+                                + json.dumps(config) + ');')
 
     def extract_reader_selection(self, data):
         payload = dict(data)
@@ -485,15 +498,24 @@ def refresh_default_highlight_color(profile, color):
             window.reader.reply('incrementoSetDefaultHighlightColor', color)
 
 
+def refresh_button_hints(profile, config):
+    from .button_hints import document_button_hints
+    hints = document_button_hints(config, 'pdf')
+    for window in list(_windows):
+        if window.state.profile == profile and not window.state.closed:
+            window.reader.reply('incrementoSetPdfButtonHints', hints)
+
+
 def refresh_reference_readers(profile, card_id, kind, *, annotation_result=None):
     for window in list(_windows):
         state = window.state
         if not state.closed and state.profile == profile and state.card_id == card_id:
             reader = getattr(window, 'reader', None)
             if reader is not None:
-                reader.refresh(kind)
                 if annotation_result and annotation_result.get('reader_changed'):
-                    window.reload_reader(annotation_result)
+                    window.reload_reader(annotation_result, refresh=True)
+                else:
+                    reader.refresh(kind)
 
 
 def _reveal_open_source(snapshot, profile, page, scroll_ratio, page_y, excerpt, *, service=None,

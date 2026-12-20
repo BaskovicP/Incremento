@@ -71,8 +71,9 @@ def test_default_branch_study_defers_collection_reads_until_worker(monkeypatch):
     build.assert_not_called()
     assert opened == [] and len(queued) == 1
     collection = object()
-    queued[0][1](queued[0][0](collection, None))
-    build.assert_called_once_with("temporary", "A", 7, col=collection)
+    cancellation = object()
+    queued[0][1](queued[0][0](collection, cancellation))
+    build.assert_called_once_with("temporary", "A", 7, col=collection, cancel=cancellation)
     assert opened == [{"branch_scope": {"root_card_id": 7}}]
 
 

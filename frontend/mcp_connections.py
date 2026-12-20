@@ -282,6 +282,7 @@ def show_mcp_connections(controller, parent=None):
         from i18n import t
 
     dialog = QDialog(parent)
+    dialog.setProperty("incrementoButtonHints", True)
     dialog.setWindowTitle(t("mcp_connections_title"))
     dialog.resize(740, 660)
     layout = QVBoxLayout(dialog)

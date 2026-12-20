@@ -505,8 +505,8 @@ def test_reader_profile_preferences_redact_all_profile_names(setting) -> None:
     assert 'pdf_focus_mode' not in json.dumps(snapshot)
 
 
-def test_reading_queue_diagnostics_redact_profile_names_and_card_ids() -> None:
-    setting = 'bookshelf_reading_queue_by_profile'
+@pytest.mark.parametrize('setting', ['bookshelf_reading_queue_by_profile', 'bookshelf_list_order_by_profile'])
+def test_bookshelf_order_diagnostics_redact_profile_names_and_ids(setting) -> None:
     snapshot = diagnostics.sanitize_config({setting: {
         'Alice Private Profile': [1771491223100], 'pdf_focus_mode': [1771491223200],
     }}, {setting: {}})

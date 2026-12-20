@@ -16,8 +16,10 @@ from aqt.qt import (
 )
 try:
     from ..backend.i18n import t, tn
+    from ..backend.reviewer_tags import append_missing_tags
 except ImportError:
     from backend.i18n import t, tn
+    from backend.reviewer_tags import append_missing_tags
 
 
 def _bulk_row_status(row: dict[str, object]) -> str:
@@ -182,6 +184,19 @@ class PdfHighlightBulkDialog(QDialog):
             self._deck_combo.addItem(deck_name)
         chooser_row.addWidget(self._deck_combo, 1)
         root.addLayout(chooser_row)
+
+        try:
+            from .tag_edit import QuickTagEdit
+        except ImportError:
+            from tag_edit import QuickTagEdit
+
+        tag_row = QHBoxLayout()
+        tag_label = t("imports_tags_for_all")
+        tag_row.addWidget(QLabel(tag_label))
+        self._tag_edit = QuickTagEdit(self, compact=True)
+        self._tag_edit.setAccessibleName(tag_label)
+        tag_row.addWidget(self._tag_edit, 1)
+        root.addLayout(tag_row)
 
         self._target_label = QLabel("")
         self._target_label.setWordWrap(True)
@@ -437,6 +452,11 @@ class PdfHighlightBulkDialog(QDialog):
     @property
     def selected_snapshot(self) -> dict[str, object]:
         selected = dict(self._snapshot)
+        tags = self._tag_edit.tags()
+        if tags:
+            options = dict(selected.get("extract_options") or {})
+            options["tags"], _ = append_missing_tags(options.get("tags"), tags)
+            selected["extract_options"] = options
         selected["note_type_name"] = self.note_type_name
         selected["deck_name"] = self.deck_name
         selected["deck_id"] = None

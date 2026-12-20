@@ -166,3 +166,52 @@ def test_switch_search_pin_groups_bulk_close_recovery_navigation_and_session_res
     result = subprocess.run([sys.executable, '-c', script], cwd=Path(__file__).resolve().parents[1],
         env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen'}, capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_reopen_closed_main_pdf_uses_the_scroll_collected_before_close():
+    script = dedent('''
+        import sys, types
+        from PyQt6 import QtCore, QtGui, QtWidgets
+        qt = types.ModuleType('aqt.qt')
+        for module in (QtCore, QtGui, QtWidgets):
+            for name in dir(module): setattr(qt, name, getattr(module, name))
+        sys.modules['aqt'] = types.ModuleType('aqt'); sys.modules['aqt.qt'] = qt
+        from frontend.workspace import WorkspaceLayouts
+        app = QtWidgets.QApplication([])
+        main = QtWidgets.QMainWindow()
+        main.setCentralWidget(QtWidgets.QLabel('Reviewer'))
+        dock = QtWidgets.QDockWidget('Synthetic PDF', main)
+        dock.setObjectName('incremento_pdf_dock')
+        dock.setWidget(QtWidgets.QTextEdit())
+        main.addDockWidget(QtCore.Qt.DockWidgetArea.RightDockWidgetArea, dock)
+        captures, opened = [], []
+        dock._capture_pdf_scroll = captures.append
+        class Session:
+            def capture_immediate(self, docks):
+                return [dict(name=d.objectName(), kind='pdf', card_id=42, page=3, scroll=.25, zoom=1)
+                        for d in docks]
+            def restore(self, entries, current, done):
+                assert current()
+                opened.extend(entries)
+                done([dock], 0)
+        manager = WorkspaceLayouts(main, session=Session(), profile=lambda: 'A')
+        main.show(); app.processEvents()
+        manager.enable_dragging()
+        tabs = manager._tabs
+        tabs.refresh()
+
+        assert tabs.close(dock)
+        app.processEvents()
+        assert dock.isHidden() and len(captures) == 1
+        captures.pop()(dict(profile='A', card_id=42, page=3, scroll_ratio=.77, zoom=1.5))
+        assert tabs.reopen()
+        assert [(entry['page'], entry['scroll'], entry['zoom']) for entry in opened] == [(3, .77, 1.5)]
+        assert not dock.isHidden()
+        main.close()
+        from PyQt6 import sip
+        if not sip.isdeleted(main):
+            sip.delete(main)
+    ''')
+    result = subprocess.run([sys.executable, '-c', script], cwd=Path(__file__).resolve().parents[1],
+        env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen'}, capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr

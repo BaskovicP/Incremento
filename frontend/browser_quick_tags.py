@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import time
+from concurrent.futures import CancelledError
 
 from aqt import mw
-from aqt.operations.tag import add_tags_to_notes
+from aqt.errors import show_exception
+from aqt.operations import CollectionOp
 from aqt.qt import (
     QAction,
     QCheckBox,
@@ -91,9 +93,9 @@ _RECENT_TAG_LIMIT = 9
 _RECENT_NOTE_SCAN_LIMIT = 500
 
 
-def _collection_recent_tag_groups(*, limit: int = _RECENT_TAG_LIMIT) -> list[list[str]]:
+def _collection_recent_tag_groups(collection, *, limit: int = _RECENT_TAG_LIMIT) -> list[list[str]]:
     try:
-        rows = mw.col.db.all(
+        rows = collection.db.all(
             "SELECT tags FROM notes WHERE tags != '' "
             "ORDER BY mod DESC, id DESC LIMIT ?",
             _RECENT_NOTE_SCAN_LIMIT,
@@ -105,10 +107,11 @@ def _collection_recent_tag_groups(*, limit: int = _RECENT_TAG_LIMIT) -> list[lis
 
 def _browser_recent_tag_groups(
     addon_dir: str,
+    profile: str,
+    collection,
     *,
     limit: int = _RECENT_TAG_LIMIT,
 ) -> list[list[str]]:
-    profile = get_active_profile()
     try:
         settings = get_browser_quick_tag_settings(addon_dir, profile)
         if settings.get("use_fixed_sets"):
@@ -128,7 +131,7 @@ def _browser_recent_tag_groups(
     except Exception:
         exact_recent = []
 
-    inferred = _collection_recent_tag_groups(limit=limit)
+    inferred = _collection_recent_tag_groups(collection, limit=limit)
     if not exact_recent:
         try:
             seed_recent_browser_tag_groups(
@@ -598,14 +601,21 @@ def _selected_note_ids(browser) -> list[int]:
 
 
 def open_browser_quick_tag_dialog(browser, addon_dir: str) -> None:
+    collection = browser.col
+    profile = get_active_profile()
+
+    def current() -> bool:
+        return mw.col is collection and get_active_profile() == profile
+
+    if collection is None or not current():
+        return
     note_ids = _selected_note_ids(browser)
     if not note_ids:
         showInfo(_t("imports_quick_tags_select_rows"), parent=browser)
         return
 
-    recent_groups = _browser_recent_tag_groups(addon_dir)
+    recent_groups = _browser_recent_tag_groups(addon_dir, profile, collection)
     visible_tags = [tag for group in recent_groups for tag in group]
-    profile = get_active_profile()
     try:
         color_indexes = assign_browser_tag_color_indexes(
             addon_dir,
@@ -633,6 +643,8 @@ def open_browser_quick_tag_dialog(browser, addon_dir: str) -> None:
         quick_tag_settings = get_browser_quick_tag_settings(addon_dir, profile)
 
         def _edit_tag_colors(parent):
+            if not current():
+                return None
             visible_keys = {tag.casefold() for tag in normalize_tag_list(visible_tags)}
             visible_custom_colors = {
                 key: value
@@ -648,13 +660,17 @@ def open_browser_quick_tag_dialog(browser, addon_dir: str) -> None:
                 fixed_tag_groups=quick_tag_settings.get("fixed_tag_groups", []),
                 parent=parent,
             )
-            if not settings.exec():
-                return None
+            try:
+                if not settings.exec() or not current():
+                    return None
+                chosen_use_fixed = settings.use_fixed_sets
+                chosen_fixed_groups = settings.fixed_tag_groups
+                chosen_custom_colors = settings.custom_colors
+            finally:
+                mw.deferred_delete_and_garbage_collect(settings)
 
             previous_use_fixed = bool(quick_tag_settings.get("use_fixed_sets"))
             previous_fixed_groups = list(quick_tag_settings.get("fixed_tag_groups", []))
-            chosen_use_fixed = settings.use_fixed_sets
-            chosen_fixed_groups = settings.fixed_tag_groups
             set_browser_quick_tag_settings(
                 addon_dir,
                 profile,
@@ -684,7 +700,6 @@ def open_browser_quick_tag_dialog(browser, addon_dir: str) -> None:
                 }
             )
 
-            chosen_custom_colors = settings.custom_colors
             for tag in managed_tags:
                 key = tag.casefold()
                 set_browser_tag_custom_color(
@@ -725,37 +740,46 @@ def open_browser_quick_tag_dialog(browser, addon_dir: str) -> None:
         color_settings_callback=color_settings_callback,
         parent=browser,
     )
-    dialog_result = dialog.exec()
-    if dialog.settings_changed:
-        QTimer.singleShot(
-            0,
-            lambda b=browser, path=addon_dir: open_browser_quick_tag_dialog(b, path),
-        )
-        return
-    if not dialog_result or not dialog.selected_tags:
-        return
+    try:
+        dialog_result = dialog.exec()
+        if not current():
+            return
+        if dialog.settings_changed:
+            QTimer.singleShot(0, lambda: open_browser_quick_tag_dialog(browser, addon_dir) if current() else None)
+            return
+        if not dialog_result or not dialog.selected_tags:
+            return
+        selected_tags = list(dialog.selected_tags)
+    finally:
+        mw.deferred_delete_and_garbage_collect(dialog)
 
-    selected_tags = list(dialog.selected_tags)
-
-    def _on_success(result) -> None:
+    def apply_tags(col):
+        if col is not collection or not current():
+            raise CancelledError()
+        result = col.tags.bulk_add(note_ids, " ".join(selected_tags))
         try:
             touch_recent_browser_tag_group(
                 addon_dir,
-                get_active_profile(),
+                profile,
                 selected_tags,
                 limit=_RECENT_TAG_LIMIT,
             )
         except Exception:
             pass
+        return result
+
+    def _on_success(result) -> None:
+        if not current():
+            return
         count = int(getattr(result, "count", 0) or 0)
         tag_label = " ".join(f"#{tag}" for tag in selected_tags)
         tooltip(_tn("imports_quick_tags_applied", count, tags=tag_label), parent=browser)
 
-    add_tags_to_notes(
-        parent=browser,
-        note_ids=note_ids,
-        space_separated_tags=" ".join(selected_tags),
-    ).success(_on_success).run_in_background(initiator=browser)
+    def failed(error):
+        if current() and not isinstance(error, CancelledError):
+            show_exception(parent=browser, exception=error)
+
+    CollectionOp(parent=browser, op=apply_tags).success(_on_success).failure(failed).run_in_background(initiator=browser)
 
 
 def install_browser_quick_tag_action(browser, addon_dir: str) -> None:
@@ -763,6 +787,8 @@ def install_browser_quick_tag_action(browser, addon_dir: str) -> None:
         return
 
     action = QAction(_t("imports_quick_tags_action"), browser)
+    action.setObjectName("incremento_quick_tags")
+    action.setToolTip(_t("hover_quick_tags"))
     action.setShortcut(QKeySequence("Ctrl+T"))
     action.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
     qconnect(

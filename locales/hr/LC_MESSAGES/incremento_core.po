@@ -902,3 +902,24 @@ msgstr "Kartica radnog prostora 8"
 
 msgid "shortcut_workspace_tab_9"
 msgstr "Kartica radnog prostora 9"
+
+msgid "settings_button_hover_help"
+msgstr "Prikaži opise gumba i prečace pri prelasku pokazivačem"
+
+msgid "button_hover_with_shortcut"
+msgstr "{description} ({shortcut})"
+
+msgid "hover_start_learning"
+msgstr "Odaberi postavke sesije, pregledaj kartice i započni inkrementalno učenje"
+
+msgid "hover_command_palette"
+msgstr "Pronađi i pokreni naredbe Incrementa po nazivu"
+
+msgid "hover_document_bookshelf"
+msgstr "Pregledaj i otvori spremljene PDF i EPUB dokumente"
+
+msgid "hover_search_all"
+msgstr "Pretraži svoje kartice i indeksirane dokumente"
+
+msgid "hover_settings"
+msgstr "Promijeni postavke Incrementa i tipkovne prečace"

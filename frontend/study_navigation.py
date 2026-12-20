@@ -185,6 +185,7 @@ def reviewer_navigation_script(routes, label, *, workspace=None):
   document.getElementById('incremento-study-resources')?.remove();
   document.getElementById('incremento-study-navigation')?.remove();
   const data = %s;
+  const hoverHelp = data.workspace?.hover_help !== false;
   const colors = data.colors[document.documentElement.classList.contains('night-mode') ? 'dark' : 'light'];
   let style = document.getElementById('incremento-study-navigation-style');
   if (!style) {
@@ -212,9 +213,11 @@ def reviewer_navigation_script(routes, label, *, workspace=None):
     const title = document.createElement('span'); title.textContent = route.label;
     copy.appendChild(title);
     if (route.status) {
-      button.title = route.status;
+      button.title = hoverHelp ? route.status : '';
       button.setAttribute('aria-description', route.status);
       button.dataset.availability = route.availability;
+    } else if (hoverHelp) {
+      button.title = route.label;
     }
     if (route.stage !== 'card' && Number.isSafeInteger(route.count)) {
       const count = document.createElement('span');
@@ -249,6 +252,7 @@ def reviewer_navigation_script(routes, label, *, workspace=None):
     action.id = 'incremento-study-link-resources';
     action.type = 'button';
     action.textContent = data.workspace.link_action.label;
+    if (hoverHelp) action.title = data.workspace.link_action.label;
     action.onclick = () => pycmd(data.workspace.link_action.command);
     nav.appendChild(action);
   }
@@ -260,7 +264,8 @@ def reviewer_navigation_script(routes, label, *, workspace=None):
       const button = document.createElement('button');
       button.type = 'button'; button.dataset.studyAction = item.key;
       button.textContent = item.label; button.disabled = item.disabled;
-      button.title = item.status; button.setAttribute('aria-description', item.status);
+      button.title = hoverHelp ? item.hint || item.status : '';
+      button.setAttribute('aria-description', item.status);
       button.onclick = () => pycmd(item.command);
       actions.appendChild(button);
     }
@@ -275,7 +280,8 @@ def reviewer_navigation_script(routes, label, *, workspace=None):
         path.appendChild(separator);
       }
       const button = document.createElement('button');
-      button.type = 'button'; button.textContent = item.title; button.title = item.title;
+      button.type = 'button'; button.textContent = item.title;
+      if (hoverHelp) button.title = item.title;
       if (item.current) button.setAttribute('aria-current', 'page');
       button.onclick = () => pycmd(item.command);
       path.appendChild(button);
@@ -313,6 +319,7 @@ def reviewer_navigation_script(routes, label, *, workspace=None):
     if (data.workspace.manage_action) {
       const action = document.createElement('button');
       action.type = 'button'; action.textContent = data.workspace.manage_action.label;
+      if (hoverHelp) action.title = data.workspace.manage_action.label;
       action.onclick = () => pycmd(data.workspace.manage_action.command);
       shelf.appendChild(action);
     }

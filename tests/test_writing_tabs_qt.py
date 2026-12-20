@@ -116,6 +116,38 @@ def test_failed_save_blocks_tab_switch_and_close_without_losing_the_live_editor(
     ''')
 
 
+def test_first_line_marker_survives_switching_tabs_and_reopening_from_disk():
+    run_tabs('''
+        dock = open_draft(11, 'First')
+        dock._editor.moveCursor(QTextCursor.MoveOperation.Start)
+        writing._move_marker_to_cursor()
+        open_draft(22, 'Second')
+        open_draft(11, 'First')
+        assert dock._bookmark_block_number == 0
+        writing._close_writing_tab(dock._writing_tabs.currentIndex())
+        open_draft(11, 'First')
+        assert dock._bookmark_block_number == 0
+    ''')
+
+
+def test_completed_autosave_keeps_newer_edits_marked_unsaved_until_they_reach_disk():
+    run_tabs('''
+        callbacks = []
+        writing.mw.taskman.run_on_main = callbacks.append
+        dock = open_draft(11, 'Draft')
+        dock._editor.setPlainText('Old text')
+        assert writing._flush_editor_state()
+        dock._editor.setPlainText('Newer text')
+        callbacks.pop()()
+        assert writing.read_writing_text(temporary.name, 'writing/11.md', profile='Synthetic') == 'Old text'
+        assert dock._workspace_dirty
+        assert writing._flush_editor_state()
+        callbacks.pop()()
+        assert not dock._workspace_dirty
+        assert writing.read_writing_text(temporary.name, 'writing/11.md', profile='Synthetic') == 'Newer text'
+    ''')
+
+
 def test_close_tabs_preserves_other_drafts_and_reopening_closed_tab_starts_a_new_session():
     run_tabs('''
         dock = open_draft(11, 'First')

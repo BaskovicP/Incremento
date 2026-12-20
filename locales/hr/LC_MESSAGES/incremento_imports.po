@@ -1724,3 +1724,27 @@ msgstr "Uklonjeno: {count}"
 #: frontend/webpage_snapshot_preview.py frontend/webpage_document_dialog.py
 msgid "imports_webpage_preview_failed"
 msgstr "Nije moguće pročitati pregled. Ponovno snimi stranicu."
+
+msgid "reviewer_hover_postpone"
+msgstr "Privremeno sakrij ovu temu bez ocjenjivanja."
+
+msgid "reviewer_hover_skip"
+msgstr "Privremeno sakrij ovu karticu kako bi se poslije ponovno pojavila."
+
+msgid "reviewer_hover_more"
+msgstr "Zatraži češće prikazivanje ove teme"
+
+msgid "reviewer_hover_same"
+msgstr "Zadrži trenutačnu učestalost ponavljanja ove teme"
+
+msgid "reviewer_hover_less"
+msgstr "Zatraži rjeđe prikazivanje ove teme"
+
+msgid "reviewer_hover_fail"
+msgstr "Zabilježi Ponovno i prepusti Anki-ju ponovno zakazivanje kartice"
+
+msgid "reviewer_hover_pass"
+msgstr "Zabilježi Dobro i prepusti Anki-ju zakazivanje sljedećeg ponavljanja"
+
+msgid "hover_quick_tags"
+msgstr "Primijeni spremljeni skup oznaka na odabrane bilješke"

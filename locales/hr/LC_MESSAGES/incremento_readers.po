@@ -2862,6 +2862,18 @@ msgstr "Obustavljeno"
 msgid "reader_media_reason_buried"
 msgstr "Zakopano"
 
+msgid "reader_media_reason_reminder_blocked_deck"
+msgstr "Pražnjenjem filtriranog špila mogao bi se promijeniti datum dospijeća kartice koja čeka ponavljanje u načinu podsjetnika."
+
+msgid "reader_media_excluded_reminder_blocked_deck"
+msgstr "{count} blokirano zbog podsjetnika na čekanju u filtriranom špilu"
+
+msgid "reader_media_reason_reminder_home_due_zero"
+msgstr "Anki u načinu pregleda ne može vratiti izvornu vrijednost dospijeća 0 za ovu karticu."
+
+msgid "reader_media_excluded_reminder_home_due_zero"
+msgstr "{count} s izvornom vrijednošću dospijeća 0"
+
 msgid "reader_media_reason_filtered"
 msgstr "U drugom filtriranom špilu"
 
@@ -5363,3 +5375,32 @@ msgstr "Kartica 9"
 
 msgid "reader_bookshelf_priority_failed"
 msgstr "Nije moguće ažurirati prioritete dokumenata. Nijedan prioritet nije promijenjen. Ponovno otvorite policu s knjigama i pokušajte ponovno."
+
+msgid "reader_hover_find"
+msgstr "Pronađi tekst u trenutnom dokumentu"
+
+msgid "reader_hover_zoom_out"
+msgstr "Smanji prikaz"
+
+msgid "reader_hover_zoom_in"
+msgstr "Povećaj prikaz"
+
+msgid "reader_hover_mark_selection"
+msgstr "Označi odabrani tekst trenutačnim stilom i bojom"
+
+msgid "reader_hover_video_more"
+msgstr "Prikaži navigaciju, titlove i mogućnosti ponavljanja za video"
+
+msgid "reader_hover_video_forward_ten"
+msgstr "Preskoči 10 sekundi unaprijed"
+
+msgid "reader_hover_snapshot_selection"
+msgstr "Snimi odabrani sadržaj kao sliku"
+
+#. Annotation note editor toolbar.
+msgid "reader_note_color"
+msgstr "Boja teksta"
+
+#. Annotation note editor toolbar.
+msgid "reader_note_math"
+msgstr "Umetni matematički izraz u redak (MathJax)"

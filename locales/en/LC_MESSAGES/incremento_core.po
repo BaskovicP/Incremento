@@ -902,3 +902,24 @@ msgstr "Workspace Tab 8"
 
 msgid "shortcut_workspace_tab_9"
 msgstr "Workspace Tab 9"
+
+msgid "settings_button_hover_help"
+msgstr "Show button descriptions and shortcuts on hover"
+
+msgid "button_hover_with_shortcut"
+msgstr "{description} ({shortcut})"
+
+msgid "hover_start_learning"
+msgstr "Choose a session preset, preview the cards, and start incremental learning"
+
+msgid "hover_command_palette"
+msgstr "Find and run Incremento commands by name"
+
+msgid "hover_document_bookshelf"
+msgstr "Browse and open saved PDF and EPUB documents"
+
+msgid "hover_search_all"
+msgstr "Search your cards and indexed documents"
+
+msgid "hover_settings"
+msgstr "Change Incremento preferences and keyboard shortcuts"

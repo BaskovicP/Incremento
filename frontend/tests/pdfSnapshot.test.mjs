@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { cropPdfSnapshot, encodePdfSnapshot, paintPdfSnapshotPreview } from '../src/pdfSnapshot.mjs';
+import { renderSavedSnapshot, cropPdfSnapshot, encodePdfSnapshot, paintPdfSnapshotPreview } from '../src/pdfSnapshot.mjs';
 
 test('snapshot crops use actual backing pixels when high zoom lowers canvas density', () => {
   const drawn = [];
@@ -112,4 +112,50 @@ test('snapshot activation is subscribed below the reader and outside saved annot
   assert.match(viewer, /<PdfSnapshotButton\b/);
   assert.match(viewer, /<PdfSnapshotLayer\b/);
   assert.doesNotMatch(source('HighlightLayer.jsx'), /snapshotMode|handleSnapStart|handleSnapEnd/);
+});
+
+test('saved snapshot renders the recorded page and offset at bounded resolution', async () => {
+  const canvas = {getContext: () => ({})};
+  const calls = [];
+  const doc = {numPages: 56, getPage: async number => ({
+    getViewport: ({scale}) => ({width: 600 * scale, height: 900 * scale}),
+    render: ({transform}) => { calls.push([number, transform]); return {promise: Promise.resolve()}; },
+  })};
+  const rect = {x: 30, y: 120, w: 200, h: 100};
+  await renderSavedSnapshot(doc, 56, rect, canvas, 600, new globalThis.AbortController().signal);
+  assert.deepEqual(calls, [[56, [3, 0, 0, 3, -90, -360]]]);
+  assert.deepEqual([canvas.width, canvas.height], [600, 300]);
+  await renderSavedSnapshot(doc, 56, rect, canvas, 8000, new globalThis.AbortController().signal);
+  assert.ok(canvas.width > 600 && canvas.width * canvas.height <= 2000000);
+});
+
+test('invalid crops and stale snapshot loads never paint', async () => {
+  const controller = new globalThis.AbortController();
+  const doc = {numPages: 1, getPage: async () => {
+    controller.abort();
+    return {getViewport: () => {throw Error('stale page accessed');}};
+  }};
+  const rect = {x: 1, y: 1, w: 50, h: 50};
+  await assert.rejects(renderSavedSnapshot(doc, 1, {...rect, w: 0}, {}, 600, controller.signal), RangeError);
+  await assert.rejects(renderSavedSnapshot(doc, 2, rect, {}, 600, controller.signal), RangeError);
+  await renderSavedSnapshot(doc, 1, rect, {}, 600, controller.signal);
+  assert.ok(controller.signal.aborted);
+});
+
+test('closing a snapshot cancels its render and releases the page', async () => {
+  const events = [];
+  const controller = new globalThis.AbortController();
+  const doc = {numPages: 1, getPage: async () => ({
+    getViewport: () => ({width: 100, height: 100}),
+    render() {
+      let rejectRender;
+      const promise = new Promise((_, reject) => { rejectRender = reject; });
+      globalThis.queueMicrotask(() => controller.abort());
+      return {promise, cancel() {events.push('cancel'); rejectRender(new Error('cancelled'));}};
+    },
+    cleanup() {events.push('cleanup');},
+  })};
+  await assert.rejects(renderSavedSnapshot(doc, 1, {x: 0, y: 0, w: 100, h: 100},
+    {getContext: () => ({})}, 800, controller.signal), /cancelled/);
+  assert.deepEqual(events, ['cancel', 'cleanup']);
 });

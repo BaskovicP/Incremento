@@ -152,8 +152,11 @@ def _prepare_webpage(source_url: str, html_text: str, timeout_sec: float,
             if capture_html:
                 source_url, html_text = capture_browser_html(source_url, html_text, **browser_options)
             else:
-                return "", render_browser_pdf(source_url, html_text, style=style, include_links=include_links,
-                                               links_heading=_t("imports_webpage_links_heading"), **browser_options)
+                captured = render_browser_pdf(source_url, html_text, style=style, include_links=include_links,
+                    links_heading=_t("imports_webpage_links_heading"), math_snapshot_fallback=True, **browser_options)
+                if isinstance(captured, bytes):
+                    return "", captured
+                source_url, html_text = captured
         except InterruptedError:
             raise RuntimeError(_t("imports_webpage_cancelled")) from None
         except TimeoutError:

@@ -6,7 +6,8 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
-def isolate_reviewer_extract_session(monkeypatch):
+def isolate_reviewer_extract_session(monkeypatch, tmp_path):
+    monkeypatch.setattr(dock, "_ADDON_DIR", str(tmp_path))
     monkeypatch.setattr(dock, "_reviewer_extract_session", None)
     monkeypatch.setattr(dock, "_current_extract_mark_topic", None)
     monkeypatch.setattr(dock, "_current_extract_mark_item", None)
@@ -40,12 +41,13 @@ def test_transfer_button_tooltips_translate_and_keep_field_names_literal(monkeyp
                     createElement:()=>({dataset:{},style:{},events:{},addEventListener(event,fn){this.events[event]=fn;}})}};
             vm.runInNewContext(SCRIPT,context);
             buttons[0].events.click({preventDefault(){},stopPropagation(){}});
-            process.stdout.write(JSON.stringify({titles:buttons.map(b=>b.title),commands,source:sourceBadge.textContent}));
+            process.stdout.write(JSON.stringify({titles:buttons.map(b=>b.title),labels:buttons.map(b=>b.ariaLabel),commands,source:sourceBadge.textContent}));
         '''.replace('SCRIPT', json.dumps(js))
         result = subprocess.run(['node', '-e', harness], capture_output=True, text=True, timeout=10)
         assert result.returncode == 0, result.stderr
         rendered = json.loads(result.stdout)
         assert rendered['titles'] == [expected, fallback]
+        assert rendered['labels'] == [expected, fallback]
         assert rendered['source'] == Translator(locale).t('reader_web_name')
         assert 'incremento_transfer_selection:0' in rendered['commands']
 
@@ -814,6 +816,33 @@ def test_fill_dock_field_delays_completion_until_new_dock_accepts_field(monkeypa
     assert outcomes == [True]
 
 
+@pytest.mark.parametrize("change", ["replace-dock", "switch-profile", "switch-note"])
+def test_delayed_fill_does_not_paste_into_a_different_draft(monkeypatch, change):
+    callbacks, outcomes, fills = [], [], []
+    profile = ["First"]
+    editor = _FakeEditor(_FakeNote(), add_mode=True)
+    first = _FakeDock(editor)
+    first._addcards_dialog = types.SimpleNamespace(editor=editor)
+    first._set_field = lambda idx, text, mark_topic=False: fills.append(text) or True
+    monkeypatch.setattr(dock, "_add_card_dock", None)
+    monkeypatch.setattr(dock, "_active_profile", lambda: profile[0])
+    monkeypatch.setattr(dock, "build_add_card_dock", lambda: setattr(dock, "_add_card_dock", first))
+    monkeypatch.setattr(dock, "_refresh_transfer_buttons", lambda: None)
+    monkeypatch.setattr(dock.QTimer, "singleShot", lambda _delay, callback: callbacks.append(callback))
+
+    dock.fill_dock_field(0, "First draft's selection", include_pdf_citation=False, on_complete=outcomes.append)
+    if change == "replace-dock":
+        dock._add_card_dock = types.SimpleNamespace(_set_field=first._set_field)
+    elif change == "switch-profile":
+        profile[0] = "Second"
+    else:
+        editor.note = _FakeNote()
+    callbacks.pop()()
+
+    assert fills == []
+    assert outcomes == [False]
+
+
 def test_fill_dock_field_reports_rejected_field_without_false_highlight(monkeypatch):
     outcomes = []
     fake_dock = types.SimpleNamespace(
@@ -962,7 +991,7 @@ def test_source_card_id_for_transfer_reads_video_source(monkeypatch):
     assert dock._source_card_id_for_transfer("video") == 456
 
 
-def test_on_add_cards_did_add_note_notifies_video_extract_source(monkeypatch):
+def test_on_add_cards_did_add_note_notifies_video_extract_source_once(monkeypatch):
     note = _FakeNote(note_id=11)
     note._incremento_add_card_draft_owner = True
     notify_calls = []
@@ -989,7 +1018,7 @@ def test_on_add_cards_did_add_note_notifies_video_extract_source(monkeypatch):
 
     dock.on_add_cards_did_add_note(note)
 
-    assert notify_calls == [(321, [701]), (321, [701])]
+    assert notify_calls == [(321, [701])]
 
 
 def test_on_add_cards_did_add_note_applies_scratch_priority_when_no_extract_options(monkeypatch):
@@ -1136,6 +1165,29 @@ def test_extract_draft_capture_ignores_a_separate_native_add_editor(monkeypatch)
     monkeypatch.setattr(dock, "_dock_editor", lambda: dock_editor)
 
     assert dock._capture_extract_draft(native_editor) is None
+
+
+def test_native_add_typing_keeps_the_dock_drafts_autosave_pending(monkeypatch, tmp_path):
+    from extraction_drafts import load_extraction_draft
+
+    owner = _FakeEditor(_FakeNote(), add_mode=True)
+    owner.note["Front"] = "Dock question"
+    other = _FakeEditor(_FakeNote(), add_mode=True)
+    other.note["Front"] = "Other editor"
+    callbacks = []
+    monkeypatch.setattr(dock, "_active_profile", lambda: "Synthetic")
+    monkeypatch.setattr(dock, "_dock_editor", lambda: owner)
+    monkeypatch.setattr(dock, "_iter_tracked_tag_button_editors", lambda: [owner, other])
+    monkeypatch.setattr(dock.QTimer, "singleShot", lambda _delay, callback: callbacks.append(callback))
+
+    dock._on_editor_did_fire_typing_timer(owner.note)
+    dock._on_editor_did_fire_typing_timer(other.note)
+    for callback in callbacks:
+        callback()
+
+    saved = load_extraction_draft(str(tmp_path), "Synthetic")
+    assert saved is not None
+    assert saved["fields"] == ["Dock question", ""]
 
 
 def test_unrelated_note_add_does_not_clear_the_dock_owned_draft(monkeypatch):
@@ -3546,6 +3598,27 @@ def test_epub_reference_add_records_captured_source_and_section(monkeypatch):
     assert note._incremento_epub_source_recorded is True
 
 
+def test_batch_epub_extract_records_each_created_notes_captured_section(monkeypatch, tmp_path):
+    import db
+
+    model = {"name": "Basic", "flds": [{"name": "Front"}, {"name": "Back"}]}
+    collection = _BatchFakeCollection(model)
+    monkeypatch.setattr(dock, "mw", types.SimpleNamespace(col=collection))
+    monkeypatch.setattr(dock, "_active_profile", lambda: "Synthetic")
+
+    result = dock.create_extract_batch_notes(
+        note_type_name="Basic", deck_name="Topics", question_field="Front", answer_field="Back",
+        rows=[{"question": "First", "answer": "One"}, {"question": "Second", "answer": "Two"}],
+        extract_options={"source": "epub", "source_card_id": 17, "source_position": 0},
+    )
+
+    assert result["created"] == 2
+    assert db.get_epub_card_sources(str(tmp_path), "Synthetic", 17, 0) == [
+        {"note_id": 1, "excerpt": "First / One"},
+        {"note_id": 2, "excerpt": "Second / Two"},
+    ]
+
+
 def test_epub_reference_source_storage_failure_does_not_interrupt_added_note(monkeypatch):
     note = types.SimpleNamespace(id=123, fields=['Question'])
     def unavailable(*args):
@@ -3554,3 +3627,31 @@ def test_epub_reference_source_storage_failure_does_not_interrupt_added_note(mon
     dock._notify_epub_extract_note_added(note, {'source': 'epub', 'source_card_id': 7,
                                               'source_position': 3})
     assert note._incremento_epub_source_recorded is True
+
+
+@pytest.mark.parametrize("change", ["different-source", "different-draft", "different-profile"])
+def test_late_selection_result_cannot_update_an_unrelated_extract(monkeypatch, change):
+    callbacks, fills = [], []
+    source = [71]
+    profile = ["First"]
+    editor = _FakeEditor(_FakeNote(), add_mode=True)
+    monkeypatch.setattr(dock, "_last_selection_source", "pdf")
+    monkeypatch.setattr(dock, "_has_recent_selection", lambda: True)
+    monkeypatch.setattr(dock, "_dock_editor", lambda: editor)
+    monkeypatch.setattr(dock, "_active_profile", lambda: profile[0])
+    monkeypatch.setattr(dock, "_source_card_id_for_transfer", lambda _source: source[0])
+    monkeypatch.setattr(dock, "_resolve_selection_from_source", lambda _source, callback: callbacks.append(callback))
+    monkeypatch.setattr(dock, "fill_dock_field", lambda *args, **kwargs: fills.append(args))
+    monkeypatch.setattr(dock, "_pending_extract_options", None)
+
+    dock.transfer_selection_to_field(0)
+    if change == "different-source":
+        source[0] = 72
+    elif change == "different-draft":
+        editor.note = _FakeNote()
+    else:
+        profile[0] = "Second"
+    callbacks.pop()("pdf", "First document's selection")
+
+    assert fills == []
+    assert dock.pending_extract_options() is None

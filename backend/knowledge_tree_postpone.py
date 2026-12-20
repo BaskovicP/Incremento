@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import copy
-from collections import defaultdict
+from concurrent.futures import CancelledError
 from typing import Iterable
 
 try:
@@ -27,10 +27,9 @@ try:
     from .knowledge_tree import (
         NODE_KIND_ITEM,
         NODE_KIND_TOPIC,
-        ancestor_card_ids,
         get_card_metadata,
         normalize_node_kind,
-        subtree_card_ids,
+        load_subtree_node_infos,
     )
     from .priority_manager import (
         configured_priority_lower_is_more_important,
@@ -38,7 +37,7 @@ try:
         get_priorities,
     )
     from .scheduler_config import build_ready_filter
-    from .topic_scheduler import is_topic_card, resolve_topic_card_classifier
+    from .topic_scheduler import configured_default_topic_a_factor, is_topic_card, resolve_topic_card_classifier
 except ImportError:
     from cards import sort_cards_for_priority_mode  # type: ignore
     from db import (  # type: ignore
@@ -57,10 +56,9 @@ except ImportError:
     from knowledge_tree import (  # type: ignore
         NODE_KIND_ITEM,
         NODE_KIND_TOPIC,
-        ancestor_card_ids,
         get_card_metadata,
         normalize_node_kind,
-        subtree_card_ids,
+        load_subtree_node_infos,
     )
     from priority_manager import (  # type: ignore
         configured_priority_lower_is_more_important,
@@ -68,7 +66,7 @@ except ImportError:
         get_priorities,
     )
     from scheduler_config import build_ready_filter  # type: ignore
-    from topic_scheduler import is_topic_card, resolve_topic_card_classifier  # type: ignore
+    from topic_scheduler import configured_default_topic_a_factor, is_topic_card, resolve_topic_card_classifier  # type: ignore
 
 
 SCOPE_ALL_OUTSTANDING = "all_outstanding"
@@ -277,9 +275,9 @@ def normalize_postpone_preset(
     return normalized
 
 
-def load_postpone_presets(addon_dir: str, profile: str) -> list[dict]:
+def load_postpone_presets(addon_dir: str, profile: str, *, branch_card_ids=None) -> list[dict]:
     presets = []
-    for row in get_knowledge_tree_postpone_presets(addon_dir, profile):
+    for row in get_knowledge_tree_postpone_presets(addon_dir, profile, branch_card_ids=branch_card_ids):
         normalized = normalize_postpone_preset(
             row.get("config"),
             branch_root_card_id=row.get("branch_root_card_id"),
@@ -352,10 +350,8 @@ def get_branch_attached_preset(
     profile: str,
     branch_root_card_id: int,
 ) -> dict | None:
-    for preset in load_postpone_presets(addon_dir, profile):
-        if preset.get("branch_root_card_id") == int(branch_root_card_id):
-            return preset
-    return None
+    presets = load_postpone_presets(addon_dir, profile, branch_card_ids=[int(branch_root_card_id)])
+    return presets[0] if presets else None
 
 
 def list_subbranch_presets(
@@ -363,14 +359,11 @@ def list_subbranch_presets(
     profile: str,
     root_card_id: int,
 ) -> list[dict]:
-    rows = get_knowledge_tree_nodes(addon_dir, profile)
-    subtree_ids = set(subtree_card_ids(rows, int(root_card_id)))
+    subtree_ids = {row["card_id"] for row in load_subtree_node_infos(addon_dir, profile, root_card_id)}
     results: list[dict] = []
-    for preset in load_postpone_presets(addon_dir, profile):
+    for preset in load_postpone_presets(addon_dir, profile, branch_card_ids=subtree_ids):
         branch_root = preset.get("branch_root_card_id")
         if branch_root is None or int(branch_root) == int(root_card_id):
-            continue
-        if int(branch_root) not in subtree_ids:
             continue
         meta = get_card_metadata(int(branch_root), addon_dir=addon_dir, profile=profile) or {}
         results.append(
@@ -389,28 +382,11 @@ def _collection_available(col=None) -> bool:
     return (col if col is not None else getattr(mw, "col", None)) is not None
 
 
-def _group_rows(rows: list[dict]) -> dict[int | None, list[dict]]:
-    grouped: dict[int | None, list[dict]] = defaultdict(list)
-    for row in rows:
-        parent = row.get("parent_card_id")
-        grouped[parent].append(
-            {
-                "card_id": int(row["card_id"]),
-                "parent_card_id": None if parent is None else int(parent),
-                "node_kind": normalize_node_kind(row.get("node_kind") or NODE_KIND_TOPIC),
-                "sort_order": int(row.get("sort_order", 0)),
-            }
-        )
-    for children in grouped.values():
-        children.sort(key=lambda row: (int(row.get("sort_order", 0)), int(row["card_id"])))
-    return grouped
-
-
 def _cid_clause(card_ids: Iterable[int]) -> str:
     ids = [int(card_id) for card_id in card_ids]
     if not ids:
         return ""
-    return "(" + " OR ".join(f"cid:{card_id}" for card_id in ids) + ")"
+    return "cid:" + ",".join(str(card_id) for card_id in ids)
 
 
 def _search_card_ids(search: str, *, col=None) -> list[int]:
@@ -451,9 +427,11 @@ def _eligible_scope_ids(
             include_learning=True,
             include_due=True,
         )
+    if candidate_card_ids is None:
+        return _search_card_ids(base_filter, col=col)
     ids = _normalize_browser_card_ids(candidate_card_ids)
     if not ids:
-        return _search_card_ids(base_filter, col=col)
+        return []
     return _search_card_ids(f"{base_filter} {_cid_clause(ids)}", col=col)
 
 
@@ -464,13 +442,13 @@ def _resolve_scope_card_ids(
     *,
     branch_root_card_id: int | None = None,
     browser_card_ids: Iterable[int] | None = None,
-    col=None,
-) -> tuple[list[int], int | None]:
+    col=None, cancel=None,
+) -> tuple[list[int], int | None, list[dict] | None]:
     scope = config["scope"]
     include_non_outstanding = bool(config["adjust"]["include_non_outstanding"])
 
     if scope == SCOPE_ALL_OUTSTANDING:
-        return _eligible_scope_ids(None, include_non_outstanding=include_non_outstanding, col=col), None
+        return _eligible_scope_ids(None, include_non_outstanding=include_non_outstanding, col=col), None, None
 
     if scope == SCOPE_CURRENT_BROWSER:
         return (
@@ -478,7 +456,7 @@ def _resolve_scope_card_ids(
                 _normalize_browser_card_ids(browser_card_ids),
                 include_non_outstanding=include_non_outstanding, col=col,
             ),
-            None,
+            None, None,
         )
 
     root_card_id = (
@@ -487,15 +465,15 @@ def _resolve_scope_card_ids(
         else int(config.get("branch_root_card_id") or 0)
     )
     if not root_card_id:
-        return [], None
-    rows = get_knowledge_tree_nodes(addon_dir, profile)
-    subtree_ids = subtree_card_ids(rows, root_card_id)
+        return [], None, []
+    rows = load_subtree_node_infos(addon_dir, profile, root_card_id, cancel=cancel)
+    subtree_ids = [row["card_id"] for row in rows]
     return (
         _eligible_scope_ids(
             subtree_ids,
             include_non_outstanding=include_non_outstanding, col=col,
         ),
-        root_card_id,
+        root_card_id, rows,
     )
 
 
@@ -513,13 +491,13 @@ def _card_info_map(
     addon_dir: str,
     profile: str,
     card_ids: Iterable[int],
-    *, col=None,
+    *, col=None, tree_rows=None, cancel=None,
 ) -> dict[int, dict]:
     explicit_col = col
     col = col if col is not None else getattr(mw, "col", None)
     if not _collection_available(col):
         return {}
-    rows = get_knowledge_tree_nodes(addon_dir, profile)
+    rows = get_knowledge_tree_nodes(addon_dir, profile) if tree_rows is None else tree_rows
     tree_row_by_card_id = {int(row["card_id"]): row for row in rows}
 
     card_ids = list(card_ids)
@@ -530,13 +508,16 @@ def _card_info_map(
         except ImportError:
             from card_projection import ReadCollection, supports_projection
         if supports_projection(col):
-            col = ReadCollection(col)
+            col = ReadCollection(col, cancel=cancel)
             col.load(card_ids)
         classifier = resolve_topic_card_classifier()
     priorities = get_priorities(addon_dir, profile, card_ids)
     schedules = get_topic_schedules(addon_dir, profile, card_ids)
+    default_a_factor = configured_default_topic_a_factor()
     info_map: dict[int, dict] = {}
     for raw_card_id in card_ids:
+        if cancel is not None and cancel.is_set():
+            raise CancelledError()
         try:
             card_id = int(raw_card_id)
             card = col.get_card(card_id)
@@ -547,7 +528,7 @@ def _card_info_map(
         current_interval = max(1, _to_int(getattr(card, "ivl", 1), 1))
         a_factor = None
         if kind == NODE_KIND_TOPIC:
-            a_factor, scheduled_interval = schedules.get(card_id, (3.5, 1))
+            a_factor, scheduled_interval = schedules.get(card_id, (default_a_factor, 1))
             current_interval = max(current_interval, max(1, int(scheduled_interval or 1)))
         info_map[card_id] = {
             "card_id": card_id,
@@ -630,51 +611,6 @@ def _qualifies_parameter_filter(
     return True
 
 
-def _top_level_preset_children(
-    rows: list[dict],
-    *,
-    selected_root_card_id: int,
-    preset_roots: set[int],
-) -> dict[int, list[int]]:
-    children: dict[int, list[int]] = defaultdict(list)
-    subtree_order = {
-        int(card_id): index
-        for index, card_id in enumerate(subtree_card_ids(rows, selected_root_card_id))
-    }
-    for preset_root in sorted(preset_roots, key=lambda card_id: subtree_order.get(card_id, 10**9)):
-        owner = int(selected_root_card_id)
-        for ancestor in reversed(ancestor_card_ids(rows, int(preset_root))):
-            if int(ancestor) in preset_roots:
-                owner = int(ancestor)
-                break
-            if int(ancestor) == int(selected_root_card_id):
-                owner = int(selected_root_card_id)
-        children[owner].append(int(preset_root))
-    return children
-
-
-def _collect_segment_card_ids(
-    grouped: dict[int | None, list[dict]],
-    *,
-    segment_root_card_id: int,
-    nested_preset_roots: set[int],
-    candidate_ids: set[int],
-) -> list[int]:
-    collected: list[int] = []
-
-    def visit(card_id: int) -> None:
-        if card_id in candidate_ids:
-            collected.append(card_id)
-        for child in grouped.get(card_id, []):
-            child_id = int(child["card_id"])
-            if child_id in nested_preset_roots and child_id != int(segment_root_card_id):
-                continue
-            visit(child_id)
-
-    visit(int(segment_root_card_id))
-    return collected
-
-
 def _merge_postpone_configs(base_config: dict, local_config: dict, *, conservative: bool) -> dict:
     merged = normalize_postpone_preset(base_config, branch_root_card_id=base_config.get("branch_root_card_id"))
     if conservative:
@@ -746,80 +682,43 @@ def _build_segments(
     *,
     selected_root_card_id: int | None,
     candidate_ids: list[int],
+    branch_rows: list[dict] | None,
 ) -> list[dict]:
-    if selected_root_card_id is None or config["scope"] != SCOPE_SELECTED_BRANCH:
-        return [{"root_card_id": selected_root_card_id, "config": config, "card_ids": list(candidate_ids)}]
-
+    default_segment = {"root_card_id": selected_root_card_id, "config": config, "card_ids": candidate_ids}
     mode = config["adjust"]["subbranch_mode"]
-    if mode == SUBTREE_MODE_IGNORE:
-        return [{"root_card_id": selected_root_card_id, "config": config, "card_ids": list(candidate_ids)}]
+    if selected_root_card_id is None or not branch_rows or mode == SUBTREE_MODE_IGNORE:
+        return [default_segment]
 
-    rows = get_knowledge_tree_nodes(addon_dir, profile)
-    grouped = _group_rows(rows)
     preset_by_root = {
-        int(preset["branch_root_card_id"]): preset
-        for preset in load_postpone_presets(addon_dir, profile)
-        if preset.get("branch_root_card_id") is not None
-    }
-    subtree_ids = set(subtree_card_ids(rows, int(selected_root_card_id)))
-    preset_roots = {
-        card_id
-        for card_id in preset_by_root
-        if card_id in subtree_ids and card_id != int(selected_root_card_id)
-    }
-    if not preset_roots:
-        return [{"root_card_id": selected_root_card_id, "config": config, "card_ids": list(candidate_ids)}]
-
-    candidate_id_set = {int(card_id) for card_id in candidate_ids}
-    child_map = _top_level_preset_children(
-        rows,
-        selected_root_card_id=int(selected_root_card_id),
-        preset_roots=preset_roots,
-    )
-    segments: list[dict] = []
-
-    def build(root_card_id: int, effective_config: dict) -> None:
-        nested_roots = set(child_map.get(int(root_card_id), []))
-        segment_card_ids = _collect_segment_card_ids(
-            grouped,
-            segment_root_card_id=int(root_card_id),
-            nested_preset_roots=nested_roots,
-            candidate_ids=candidate_id_set,
+        int(preset["branch_root_card_id"]): preset["config"]
+        for preset in load_postpone_presets(
+            addon_dir, profile, branch_card_ids=(row["card_id"] for row in branch_rows),
         )
-        segments.append(
-            {
-                "root_card_id": int(root_card_id),
-                "config": normalize_postpone_preset(
-                    effective_config,
-                    branch_root_card_id=int(root_card_id),
-                ),
-                "card_ids": segment_card_ids,
-            }
-        )
-        for child_root in child_map.get(int(root_card_id), []):
-            child_preset = preset_by_root[int(child_root)]
-            child_config = normalize_postpone_preset(
-                child_preset.get("config"),
-                branch_root_card_id=int(child_root),
-            )
-            if mode == SUBTREE_MODE_RESPECT:
-                next_config = child_config
-            elif mode == SUBTREE_MODE_CONSERVATIVE:
-                next_config = _merge_postpone_configs(
-                    effective_config,
-                    child_config,
-                    conservative=True,
+        if preset["branch_root_card_id"] != selected_root_card_id
+    }
+    if not preset_by_root:
+        return [default_segment]
+    candidates = set(candidate_ids)
+    segments = {selected_root_card_id: {**default_segment, "card_ids": []}}
+    owner_by_card: dict[int, int] = {}
+    # Branch rows arrive in breadth-first order. The parent's segment already
+    # contains all inherited settings before we encounter a child preset.
+    for row in branch_rows:
+        cid = row["card_id"]
+        owner = owner_by_card.get(row["parent_card_id"], selected_root_card_id)
+        if cid != selected_root_card_id and cid in preset_by_root:
+            local = normalize_postpone_preset(preset_by_root[cid], branch_root_card_id=cid)
+            if mode != SUBTREE_MODE_RESPECT:
+                local = _merge_postpone_configs(
+                    segments[owner]["config"], local, conservative=mode == SUBTREE_MODE_CONSERVATIVE,
                 )
-            else:
-                next_config = _merge_postpone_configs(
-                    effective_config,
-                    child_config,
-                    conservative=False,
-                )
-            build(int(child_root), next_config)
-
-    build(int(selected_root_card_id), config)
-    return [segment for segment in segments if segment["card_ids"]]
+                local = normalize_postpone_preset(local, branch_root_card_id=cid)
+            owner = cid
+            segments[owner] = {"root_card_id": owner, "config": local, "card_ids": []}
+        owner_by_card[cid] = owner
+        if cid in candidates:
+            segments[owner]["card_ids"].append(cid)
+    return [segment for segment in segments.values() if segment["card_ids"]]
 
 
 def _segment_apply_infos(
@@ -934,27 +833,27 @@ def simulate_postpone_plan(
     *,
     branch_root_card_id: int | None = None,
     browser_card_ids: Iterable[int] | None = None,
-    col=None,
+    col=None, cancel=None,
 ) -> dict:
     normalized = normalize_postpone_preset(
         config,
         branch_root_card_id=branch_root_card_id,
     )
-    candidate_ids, selected_root = _resolve_scope_card_ids(
+    candidate_ids, selected_root, branch_rows = _resolve_scope_card_ids(
         addon_dir,
         profile,
         normalized,
         branch_root_card_id=branch_root_card_id,
-        browser_card_ids=browser_card_ids, col=col,
+        browser_card_ids=browser_card_ids, col=col, cancel=cancel,
     )
-    info_map = _card_info_map(addon_dir, profile, candidate_ids, col=col)
+    info_map = _card_info_map(addon_dir, profile, candidate_ids, col=col, tree_rows=branch_rows, cancel=cancel)
     all_candidates = [info_map[card_id] for card_id in candidate_ids if int(card_id) in info_map]
     lower_is_more_important = configured_priority_lower_is_more_important()
     segments = _build_segments(
         addon_dir,
         profile,
         normalized,
-        selected_root_card_id=selected_root,
+        selected_root_card_id=selected_root, branch_rows=branch_rows,
         candidate_ids=[info["card_id"] for info in all_candidates],
     )
 

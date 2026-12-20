@@ -36,6 +36,13 @@ def test_build_reviewer_extract_button_js_handles_missing_shortcut():
     assert "incremento-reviewer-extract-cell" in js
 
 
+def test_extract_hover_help_can_be_hidden_while_leaving_the_button_accessible():
+    js = build_reviewer_extract_button_js("Alt+X", hover_help=False)
+    assert 'var tooltipText = "";' in js
+    assert 'setAttribute("aria-label", "Extract selected content into a new card")' in js
+    assert 'pycmd("incremento_extract_card")' in js
+
+
 def test_build_reviewer_extract_button_js_targets_reviewer_button_row():
     js = build_reviewer_extract_button_js("Alt+X")
 

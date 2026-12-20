@@ -2495,3 +2495,6 @@ msgstr "Otvori tekst…"
 #. Writing tabs
 msgid "writing_tab_limit"
 msgstr "Može biti otvoreno najviše {count} kartica teksta. Zatvorite karticu prije otvaranja drugog nacrta."
+
+msgid "hover_remove_tag_group"
+msgstr "Ukloni ovu grupu oznaka"

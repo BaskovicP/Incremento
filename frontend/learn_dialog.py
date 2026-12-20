@@ -2816,6 +2816,7 @@ class SchedulerConfigDialog(QDialog):
             row_layout.addWidget(order_edit)
             row_layout.addSpacing(6)
             remove_btn = QPushButton("✕")
+            remove_btn.setAccessibleName(t("hover_remove_tag_group"))
             remove_btn.setFixedWidth(28)
             remove_btn.setStyleSheet(
                 "QPushButton { color: #e05050; font-weight: bold; }"
@@ -3413,6 +3414,7 @@ class SchedulerConfigDialog(QDialog):
 
     def _stop_mix_preview(self, *_args) -> None:
         self._mix_preview_closed = True
+        self._funnel.set_on_changed(None)
         self._mix_preview_generation += 1
         self._mix_preview_timer.stop()
         self._preview_refresh_timer.stop()
@@ -3735,40 +3737,47 @@ class SchedulerConfigDialog(QDialog):
         box.button(QMessageBox.StandardButton.No).setText(t("session_no"))
         return box.exec()
 
-    def _delete_daily(self) -> None:
-        if not self._confirm(t("session_delete_today_title"),
-                             t("session_delete_today_message")):
+    def _delete_statistics(
+        self, title, question, success, delete=None, *args, clear_session=False,
+    ) -> None:
+        profile, collection = _active_profile(), mw.col
+        if collection is None or not self._confirm(title, question):
             return
-        delete_daily_stats(
-            _ADDON_DIR,
-            _active_profile(),
-            self._get_day_end_time(),
+        if profile != _active_profile() or collection is not mw.col:
+            return
+        try:
+            if delete is not None:
+                delete(_ADDON_DIR, profile, *args)
+            if clear_session and self._on_clear_session:
+                self._on_clear_session()
+        except Exception as exc:
+            QMessageBox.warning(self, title, t("backend_activity_failed_detail", error=exc))
+            return
+        showInfo(success)
+
+    def _delete_daily(self) -> None:
+        self._delete_statistics(
+            t("session_delete_today_title"), t("session_delete_today_message"),
+            t("session_statistics_today_deleted"), delete_daily_stats, self._get_day_end_time(),
         )
-        showInfo(t("session_statistics_today_deleted"))
 
     def _delete_session(self) -> None:
-        if not self._confirm(t("session_delete_session_title"),
-                             t("session_delete_session_message")):
-            return
-        if self._on_clear_session:
-            self._on_clear_session()
-        showInfo(t("session_statistics_session_cleared"))
+        self._delete_statistics(
+            t("session_delete_session_title"), t("session_delete_session_message"),
+            t("session_statistics_session_cleared"), clear_session=True,
+        )
 
     def _delete_lifetime(self) -> None:
-        if not self._confirm(t("session_delete_all_time_title"),
-                             t("session_delete_all_time_message")):
-            return
-        delete_lifetime_stats(_ADDON_DIR, _active_profile())
-        showInfo(t("session_statistics_all_time_deleted"))
+        self._delete_statistics(
+            t("session_delete_all_time_title"), t("session_delete_all_time_message"),
+            t("session_statistics_all_time_deleted"), delete_lifetime_stats,
+        )
 
     def _delete_all(self) -> None:
-        if not self._confirm(t("session_delete_history_title"),
-                             t("session_delete_history_message")):
-            return
-        delete_all_stats(_ADDON_DIR, _active_profile())
-        if self._on_clear_session:
-            self._on_clear_session()
-        showInfo(t("session_statistics_history_deleted"))
+        self._delete_statistics(
+            t("session_delete_history_title"), t("session_delete_history_message"),
+            t("session_statistics_history_deleted"), delete_all_stats, clear_session=True,
+        )
 
     def _export_json(self) -> None:
         raw = export_stats_data(

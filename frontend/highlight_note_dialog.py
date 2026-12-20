@@ -4,7 +4,7 @@ import base64
 from html import escape
 from pathlib import Path
 
-from aqt.qt import (QAction, QBuffer, QButtonGroup, QColor, QComboBox, QDialog, QDialogButtonBox, QFont, QHBoxLayout,
+from aqt.qt import (QAction, QBuffer, QButtonGroup, QColor, QColorDialog, QComboBox, QDialog, QDialogButtonBox, QFont, QHBoxLayout,
                     QImage, QImageReader, QInputDialog, QIODevice, QKeySequence, QLabel, QPainter, QPalette,
                     QPointF, QRectF, QPushButton, QSpinBox, Qt, QTextCharFormat, QTextCursor, QTextDocument,
                     QTextBlockFormat, QTextEdit, QTextFormat, QTextFrameFormat, QTextImageFormat, QTextListFormat,
@@ -490,6 +490,8 @@ def _document_html(document) -> str:
                                        (fmt.fontItalic(), 'i'), (fmt.fontWeight() >= QFont.Weight.Bold, 'b')):
                     if enabled and text:
                         text = f'<{style}>{text}</{style}>'
+                if text and not fmt.isAnchor() and fmt.foreground().style() == Qt.BrushStyle.SolidPattern:
+                    text = f'<span style="color:{fmt.foreground().color().name()}">{text}</span>'
                 if fmt.isAnchor() and text:
                     try:
                         url = normalize_external_http_url(fmt.anchorHref())
@@ -580,6 +582,8 @@ class HighlightNoteDialog(QDialog):
             ('italic', 'I', 'Ctrl+I', lambda checked: self._format('italic', checked), True),
             ('underline', 'U', 'Ctrl+U', lambda checked: self._format('underline', checked), True),
             ('strike', 'S', '', lambda checked: self._format('strike', checked), True),
+            ('color', 'A▾', '', self._choose_color, False),
+            ('math', '∑', 'Ctrl+M, M', self._insert_math, False),
             ('link', '🔗', 'Ctrl+K', self._edit_link, False),
             ('bullets', '•', '', lambda _checked: self._list(False), False),
             ('numbers', '1.', '', lambda _checked: self._list(True), False),
@@ -838,6 +842,31 @@ class HighlightNoteDialog(QDialog):
             run.setCharFormat(QTextCharFormat())
         if not cursor.hasSelection():
             self._editor.setCurrentCharFormat(QTextCharFormat())
+        cursor.endEditBlock()
+        self._editor.setTextCursor(cursor)
+        self._editor.setFocus()
+
+    def _choose_color(self):
+        color = QColorDialog.getColor(self._editor.textColor(), self, t('reader_note_color'))
+        if color.isValid():
+            self._editor.setTextColor(color)
+        self._editor.setFocus()
+
+    def _insert_math(self):
+        cursor = self._editor.textCursor()
+        start, end = cursor.selectionStart(), cursor.selectionEnd()
+        cursor.beginEditBlock()
+        cursor.setPosition(end)
+        cursor.insertText(r'\)')
+        cursor.setPosition(start)
+        if start != end:
+            cursor.movePosition(QTextCursor.MoveOperation.NextCharacter)
+            first_format = cursor.charFormat()
+            cursor.setPosition(start)
+            cursor.insertText(r'\(', first_format)
+            cursor.setPosition(end + 4)
+        else:
+            cursor.insertText(r'\(')
         cursor.endEditBlock()
         self._editor.setTextCursor(cursor)
         self._editor.setFocus()

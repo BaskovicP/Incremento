@@ -1544,6 +1544,34 @@ def test_initial_epub_trackpad_drag_tracks_each_character_in_both_directions(mon
     }
 
 
+def test_epub_option_h_and_option_s_handle_mac_keyboard_characters(monkeypatch):
+    import subprocess
+
+    monkeypatch.setattr(epub_dock, "_current_sections", lambda: [{"text": "Example"}])
+    monkeypatch.setattr(epub_dock, "configured_highlight_when_extracting", lambda: False)
+    script = epub_dock._build_page_script(
+        card_id=7, section_index=0, scroll_ratio=0, text_scale=1,
+        read_anchor=None, focus_offset=-1, search_query="", highlights=[], bridge_nonce="test-nonce",
+    )
+    start = script.index("window._incrementoEpubKeyListener = function(event)")
+    stop = script.index("document.addEventListener('keydown', window._incrementoEpubKeyListener", start)
+    harness = """
+        const assert = require('node:assert/strict');
+        const commands = [];
+        const window = {
+          incrementoAddEpubHighlight: () => (commands.push('highlight'), true),
+          incrementoSnapshotEpubSelection: () => (commands.push('snapshot'), true),
+        };
+        eval(require('node:fs').readFileSync(0, 'utf8'));
+        for (const [code, key] of [['KeyH', '˙'], ['KeyS', 'ß']]) {
+          window._incrementoEpubKeyListener({code, key, altKey: true, isTrusted: true, preventDefault() {}});
+        }
+        assert.deepEqual(commands, ['highlight', 'snapshot']);
+    """
+    result = subprocess.run(['node', '-e', harness], input=script[start:stop], capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+
+
 def test_build_page_script_installs_opt_in_trusted_link_bridge(monkeypatch):
     monkeypatch.setattr(epub_dock, "_current_sections", lambda: [{"text": "Example"}])
     monkeypatch.setattr(epub_dock, "configured_highlight_when_extracting", lambda: False)
@@ -2304,3 +2332,77 @@ def test_epub_focus_config_is_saved_before_layout_is_changed(monkeypatch):
     assert saved == [('save', {'unknown': 'keep', 'epub_focus_mode': True})]
     epub_dock.apply_epub_focus_preference({'epub_focus_mode': True})
     assert saved[-1] == ('apply', True)
+
+
+def test_full_search_reuses_the_displayed_epub_hits_and_navigates_from_offset_zero(monkeypatch):
+    opened = []
+    jobs = types.SimpleNamespace(cancel=MagicMock())
+    hits = [{"sectionIndex": 0, "focusOffset": 0}, {"sectionIndex": 5, "focusOffset": 17}]
+    monkeypatch.setattr(epub_dock, "_epub_find_jobs", jobs)
+    monkeypatch.setattr(epub_dock, "_epub_dock", types.SimpleNamespace())
+    monkeypatch.setattr(epub_dock, "_current_epub_card_id", 7)
+    monkeypatch.setattr(epub_dock, "_current_epub_filename", "fixture.epub")
+    monkeypatch.setattr(epub_dock, "_current_epub_search_hits", [])
+    monkeypatch.setattr(epub_dock, "_current_epub_search_query", "")
+    monkeypatch.setattr(epub_dock, "_current_epub_search_hit_index", -1)
+    monkeypatch.setattr(epub_dock, "show_epub_in_dock", lambda cid, filename, **kw: opened.append(kw))
+    monkeypatch.setattr(epub_dock, "search_epub_text_index_for_card",
+                        lambda *a, **kw: pytest.fail("Opening a displayed result repeated its index search"))
+
+    assert epub_dock.open_current_epub_search_hit(hits[0], 0, "fixture", hits=hits)
+    epub_dock._step_epub_search(1)
+    assert [(kw["section_index"], kw["focus_offset"], kw["search_query"]) for kw in opened] == [
+        (0, 0, "fixture"), (5, 17, "fixture")]
+    assert epub_dock._current_epub_search_hit_index == 1
+    jobs.cancel.assert_called_once()
+    assert not epub_dock.open_current_epub_search_hit(hits[0], 1, "fixture", hits=hits)
+    assert len(opened) == 2
+
+
+def test_opening_an_epub_retains_only_results_for_its_current_book_and_query(tmp_path):
+    import os
+    import subprocess
+    from textwrap import dedent
+
+    script = dedent("""
+        import sys
+        from pathlib import Path
+        from types import ModuleType, SimpleNamespace
+        from aqt.qt import QApplication, QDockWidget
+        package = ModuleType('epub_switch_test')
+        package.__path__ = [str(Path.cwd())]
+        sys.modules[package.__name__] = package
+        from epub_switch_test.backend import db
+        from epub_switch_test.frontend import epub_dock as reader
+        app = QApplication([])
+        reader._active_profile = lambda: 'Fixture'
+        reader._ADDON_DIR = sys.argv[1]
+        reader._epub_dock = QDockWidget()
+        cancels = []
+        reader._epub_find_jobs = SimpleNamespace(cancel=lambda: cancels.append(True))
+        for name in ('_update_title_and_buttons', '_update_sources_panel', '_sync_epub_link_back_buttons',
+                     'refresh_epub_reading_queue', '_load_current_section', '_record_timer_epub_page_read'):
+            setattr(reader, name, lambda *_a, **_kw: None)
+        for cid, filename, query, preserve in (
+            (7, 'first.epub', '', True), (17, 'first.epub', '', False),
+            (7, 'second.epub', '', False), (7, 'first.epub', 'new search', False),
+        ):
+            cancels.clear()
+            old_hits = [{'sectionIndex': 4, 'focusOffset': 15}, {'sectionIndex': 3, 'focusOffset': 55}]
+            reader._current_epub_card_id, reader._current_epub_filename = 7, 'first.epub'
+            reader._current_epub_search_query, reader._current_epub_search_hits = 'old search', old_hits
+            reader._current_epub_search_hit_index = 0
+            reader.show_epub_in_dock(cid, filename, section_index=0, search_query=query, offer_due_review_prompt=False)
+            context = reader.current_epub_search_context()
+            assert context['hits'] == (old_hits if preserve else [])
+            assert context['query'] == ('old search' if preserve else query)
+            assert bool(cancels) == (not preserve)
+            reader._step_epub_search(1)
+            assert reader._current_epub_section_index == (3 if preserve else 0)
+        db.close_connection()
+    """)
+    run = subprocess.run([sys.executable, "-c", script, str(tmp_path)],
+                         cwd=Path(__file__).resolve().parents[1],
+                         env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+                         capture_output=True, text=True, timeout=30)
+    assert run.returncode == 0, run.stdout + run.stderr

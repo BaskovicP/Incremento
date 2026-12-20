@@ -1,4 +1,5 @@
 import sqlite3
+from contextlib import closing
 
 import pytest
 
@@ -13,6 +14,41 @@ _SEARCH_INDEX_CASES = [
     ("note_ocr", ("note_id", "card_id", "image_name"),
      [(70, 7, "first.png", "alpha"), (70, 7, "second.png", "beta")]),
 ]
+
+
+@pytest.mark.parametrize("target,table,legacy_shape", [
+    (4, "import_journal", "ALTER TABLE import_journal DROP COLUMN content_id"),
+    (5, "document_index_state", "DROP TABLE document_index_state"),
+], ids=["legacy-journal", "missing-index-state"])
+def test_legacy_schema_upgrade_rolls_back_ddl_with_ledger_and_retries(tmp_path, target, table, legacy_shape):
+    import db
+
+    path = tmp_path / "incremento.db"
+    previous = tuple(m for m in db._SCHEMA_MIGRATIONS if m[0] < target)
+    upgrade = tuple(m for m in db._SCHEMA_MIGRATIONS if m[0] <= target)
+    schema = "SELECT type,name,sql FROM sqlite_master WHERE tbl_name=? ORDER BY name"
+    with closing(sqlite3.connect(path)) as conn:
+        initialize_schema(conn, bootstrap=db._create_tables, migrations=previous)
+        conn.execute(legacy_shape)
+        conn.execute("INSERT INTO import_journal(operation_id,operation_kind,state,created_at,updated_at) "
+                     "VALUES ('saved','pdf','pending',1,1)")
+        conn.execute(f"CREATE TRIGGER interrupt_upgrade BEFORE INSERT ON schema_migrations WHEN NEW.version={target} "
+                     "BEGIN SELECT RAISE(ABORT, 'interrupted'); END")
+        conn.commit()
+        before = conn.execute(schema, (table,)).fetchall()
+        with pytest.raises(sqlite3.IntegrityError, match="interrupted"):
+            initialize_schema(conn, bootstrap=db._create_tables, migrations=upgrade)
+
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute(schema, (table,)).fetchall() == before
+        assert conn.execute("PRAGMA user_version").fetchone() == (target - 1,)
+        assert conn.execute("SELECT max(version) FROM schema_migrations").fetchone() == (target - 1,)
+        conn.execute("DROP TRIGGER interrupt_upgrade")
+        for _ in range(2):
+            assert initialize_schema(conn, bootstrap=db._create_tables, migrations=upgrade) == target
+        assert conn.execute("SELECT operation_id,state,content_id FROM import_journal").fetchall() == [
+            ("saved", "pending", "")]
+        assert conn.execute(schema, (table,)).fetchall() != before
 
 
 @pytest.mark.parametrize("prefix,keys,rows", _SEARCH_INDEX_CASES)
@@ -30,7 +66,7 @@ def test_search_fts_upgrade_preserves_text_and_uses_stable_lookup_ids(prefix, ke
 
         for _ in range(2):
             assert initialize_schema(conn, bootstrap=db._create_tables,
-                                     migrations=db._SCHEMA_MIGRATIONS) == 26
+                                     migrations=db._SCHEMA_MIGRATIONS) == 27
 
         order = ",".join(keys)
         assert conn.execute(f"SELECT * FROM {prefix}_index ORDER BY {order}").fetchall() == rows
@@ -152,7 +188,7 @@ def test_search_fts_key_migration_keeps_the_plain_table_fallback_without_fts():
         conn.execute("INSERT INTO pdf_text_index VALUES (7,1,'alpha')")
         conn.commit()
         assert initialize_schema(conn, bootstrap=db._create_tables,
-                                 migrations=db._SCHEMA_MIGRATIONS) == 26
+                                 migrations=db._SCHEMA_MIGRATIONS) == 27
         assert conn.execute("SELECT text FROM pdf_text_index WHERE text LIKE '%alpha%'").fetchall() == [("alpha",)]
         assert conn.execute("SELECT name FROM sqlite_master WHERE name LIKE '%_fts%'").fetchall() == []
 
@@ -168,7 +204,7 @@ def test_highlight_document_indexes_upgrade_existing_rows_and_are_reused():
             conn.execute(f"INSERT INTO {table}(id, card_id, text) VALUES('same', 8, 'other')")
         conn.commit()
         for _ in range(2):
-            assert initialize_schema(conn, bootstrap=db._create_tables, migrations=db._SCHEMA_MIGRATIONS) == 26
+            assert initialize_schema(conn, bootstrap=db._create_tables, migrations=db._SCHEMA_MIGRATIONS) == 27
         for table in ("pdf_highlights", "epub_highlights"):
             assert conn.execute(f"SELECT text FROM {table} WHERE card_id=7").fetchall() == [("kept",)]
             plan = conn.execute(f"EXPLAIN QUERY PLAN SELECT * FROM {table} WHERE card_id=7").fetchall()
@@ -194,6 +230,29 @@ def test_highlight_document_index_migration_rolls_back_both_indexes_and_ledger()
         assert conn.execute("SELECT name FROM sqlite_master WHERE type='index' ORDER BY name").fetchall() == before
         assert conn.execute("PRAGMA user_version").fetchone() == (16,)
         assert conn.execute("SELECT max(version) FROM schema_migrations").fetchone() == (16,)
+
+
+def test_card_identity_index_upgrade_rolls_back_with_ledger_and_retries_cleanly():
+    import db
+
+    with sqlite3.connect(":memory:") as conn:
+        previous = tuple(m for m in db._SCHEMA_MIGRATIONS if m[0] <= 26)
+        initialize_schema(conn, bootstrap=db._create_tables, migrations=previous)
+        conn.execute("INSERT INTO content_items VALUES ('kept','pdf',7,NULL,'',0,0)")
+        conn.execute("CREATE TRIGGER interrupt_ledger BEFORE INSERT ON schema_migrations WHEN NEW.version=27 "
+                     "BEGIN SELECT RAISE(ABORT, 'interrupted'); END")
+        conn.commit()
+        with pytest.raises(sqlite3.IntegrityError, match="interrupted"):
+            initialize_schema(conn, bootstrap=db._create_tables, migrations=db._SCHEMA_MIGRATIONS)
+        assert conn.execute("PRAGMA user_version").fetchone() == (26,)
+        assert conn.execute("SELECT max(version) FROM schema_migrations").fetchone() == (26,)
+        assert conn.execute("SELECT name FROM sqlite_master WHERE name='idx_content_items_card'").fetchone() is None
+        conn.execute("DROP TRIGGER interrupt_ledger")
+        for _ in range(2):
+            initialize_schema(conn, bootstrap=db._create_tables, migrations=db._SCHEMA_MIGRATIONS)
+        assert conn.execute("SELECT name FROM schema_migrations WHERE version=27").fetchall() == [
+            ("content_card_index",)]
+        assert conn.execute("SELECT content_id,card_id FROM content_items").fetchall() == [("kept", 7)]
 
 
 def _bootstrap(conn: sqlite3.Connection) -> None:
@@ -351,7 +410,7 @@ def test_statistics_history_schema_rejects_invalid_rows(tmp_path):
     db.close_connection()
     conn = db.get_connection(str(tmp_path), "TestProfile")
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 26
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 27
         with pytest.raises(sqlite3.IntegrityError):
             conn.execute(
                 "INSERT INTO reading_page_history "

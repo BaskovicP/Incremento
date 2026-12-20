@@ -44,6 +44,43 @@ def run_scenario(tmp_path, body):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+def test_prefixed_pdf_and_epub_names_share_saved_details_and_bulk_list_membership(tmp_path):
+    run_scenario(tmp_path, """
+        from aqt.qt import QInputDialog, QItemSelectionModel
+        from incremento.backend import document_lists
+
+        root = sys.argv[1]
+        list_id = document_lists.create_document_list(root, 'Captured', 'Reading')
+        shelf._document_lists.get_document_lists = lambda *_: [(list_id, 'Reading')]
+        entries = []
+        for cid, kind, source in [(1, 'PDF', 'pdfs/book.pdf'), (2, 'PDF', 'book.pdf'),
+                                  (3, 'EPUB', 'epubs/book.epub')]:
+            document_lists.save_document_details(root, 'Captured', kind, source, {'reason': 'Original reason'})
+            entries.append(shelf._BookshelfEntry(str(cid), cid, kind, source_filename=source))
+        entries = shelf._with_library_details(entries, document_lists.load_document_library(root, 'Captured'))
+        dialog = shelf._DocumentBookshelfDialog(addon_dir=root, entries=entries)
+        assert dialog._book_details._reason.toPlainText() == 'Original reason'
+        dialog._book_details._reason.setPlainText('Draft')
+        dialog._list.setCurrentRow(1, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+        assert dialog._book_details._reason.toPlainText() == 'Draft', 'Both cards refer to the same book'
+        dialog._list.selectAll()
+        QInputDialog.getItem = lambda *a, **kw: ('Reading', True)
+        dialog._add_to_list_button.click()
+        work, done = pending.pop()
+        future = Future()
+        future.set_result(work())
+        done(future)
+        assert [entry.list_ids for entry in dialog._entries] == [(list_id,)] * 3
+        dialog._list.setCurrentRow(0, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+        dialog._save_book_button.click()
+        books = document_lists.load_document_library(root, 'Captured')['books']
+        assert books[('pdf', 'book.pdf')] == {'reason': 'Draft', 'source': '', 'list_ids': [list_id]}
+        assert books[('epub', 'book.epub')]['list_ids'] == [list_id]
+        assert [entry.saved_reason for entry in dialog._entries] == ['Draft', 'Draft', 'Original reason']
+        dialog.reject()
+    """)
+
+
 @pytest.mark.parametrize("completion", ["current", "closed", "profile"])
 def test_metadata_and_attachment_scans_wait_for_advanced_filters(tmp_path, completion):
     run_scenario(tmp_path, """
@@ -101,6 +138,34 @@ def test_metadata_and_attachment_scans_wait_for_advanced_filters(tmp_path, compl
             assert dialog._list.item(1).data(shelf._ATTACHMENT_BADGE_ROLE) == 0
         dialog.reject()
     """.replace("COMPLETION", completion))
+
+
+@pytest.mark.parametrize("query, expected", [("Book 07", 7), ("Missing", None), ("Book", 1)])
+def test_return_opens_the_current_search_even_before_the_filter_timer_fires(tmp_path, query, expected):
+    run_scenario(tmp_path, """
+        from aqt.qt import Qt
+        from PyQt6.QtTest import QTest
+        expected = EXPECTED
+        entries = [shelf._BookshelfEntry('A different document', 999, 'EPUB')]
+        entries.extend(shelf._BookshelfEntry(f'Book {i:02}', i, 'EPUB') for i in range(1, 70))
+        dialog = shelf._DocumentBookshelfDialog(addon_dir=sys.argv[1], entries=entries)
+        dialog.show()
+        app.processEvents()
+        assert dialog.selected_card_id == 999
+        opened = []
+        dialog.accepted.connect(lambda: opened.append(dialog.selected_card_id))
+        dialog._search.setText(QUERY)
+        assert dialog._filter_timer.isActive()
+        QTest.keyClick(dialog._search, Qt.Key.Key_Return)
+        for _ in range(4):
+            app.processEvents()
+        if expected is None:
+            assert opened == []
+            assert dialog.isVisible() and dialog._list.count() == 0
+            dialog.reject()
+        else:
+            assert not dialog.isVisible() and opened == [expected]
+    """.replace("QUERY", repr(query)).replace("EXPECTED", repr(expected)))
 
 
 def test_first_cover_batch_is_scheduled_before_the_entire_grid_is_populated(tmp_path):

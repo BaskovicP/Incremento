@@ -6,11 +6,11 @@ import {cropPdfSnapshot} from './pdfSnapshot.mjs';
  * Manages: canvas double-buffering, text layer, zoom, navigation, and
  * read-progress tracking. Does NOT touch highlights (caller's concern).
  *
- * Note: startViewer does NOT consume window._incPdfHighlights — the caller
- * (PdfViewer.jsx) must do that before or after calling startViewer.
+ * The caller can publish document overlays with the first displayed canvas.
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { resolvePdfAnnotationLink } from './pdfLinks.mjs';
 import { normalizePdfPageLabels, pdfPageLabelsMessage } from './pdfPageLabels.mjs';
 import { annotatePdfTextStyles } from './pdfTextSelection.mjs';
@@ -69,6 +69,7 @@ export function usePdfRender() {
   const loadSequenceRef    = useRef(0);
   const loadingTaskRef     = useRef(null);
   const loadMetadataRef    = useRef(null);
+  const documentDisplayRef = useRef(null);
   const pageWindowRef      = useRef(null);
 
   const pendingRenderRef   = useRef(null);
@@ -123,7 +124,7 @@ export function usePdfRender() {
     return left;
   }, [readerWidth]);
 
-  const renderTextLayer = useCallback((pg, viewport) => {
+  const renderTextLayer = useCallback((pg, viewport, preserveViewport = false) => {
     const tl  = textLayerRef.current;
     const lib = window.pdfjsLib;
     if (!tl || !lib) return;
@@ -140,7 +141,7 @@ export function usePdfRender() {
 
     lastScaleRef.current = viewport.scale;
     setRenderInfo({ scale: viewport.scale, tlLeft, pageWidth: viewport.width,
-      cardId: cardIdRef.current, page: pg.pageNumber, textReady: false });
+      cardId: cardIdRef.current, page: pg.pageNumber, textReady: false, preserveViewport });
 
     try {
       const text = pdfPageTextSource(pg);
@@ -184,7 +185,7 @@ export function usePdfRender() {
   }, []);
 
   /* ── Render page ──────────────────────────────────────────────────────────── */
-  const renderPage = useCallback((num, {fit = false} = {}) => {
+  const renderPage = useCallback((num, {fit = false, preserveLinks = false} = {}) => {
     const doc = pdfDocRef.current;
     if (!doc) return;
     pageWindowRef.current?.pause();
@@ -192,7 +193,7 @@ export function usePdfRender() {
     snapshotTaskRef.current?.cancel();
     pendingRenderRef.current = {doc, num, zoom: zoomRef.current, sequence, fit,
       cardId: cardIdRef.current};
-    setLinkAnnotations([]);
+    if (!preserveLinks) setLinkAnnotations([]);
     if (textLayerRef.current?._cancelTextLayer) {
       textLayerRef.current._cancelTextLayer();
       textLayerRef.current._cancelTextLayer = null;
@@ -238,25 +239,35 @@ export function usePdfRender() {
               viewport, transform: [pixels, 0, 0, pixels, 0, 0]});
             await renderTaskRef.current.promise;
             if (!current()) continue;
-            backCvs.dataset.pdfCard = String(request.cardId);
-            backCvs.dataset.pdfPage = String(request.num);
-            backCvs.style.display = 'block';
-            if (frontCvs) {
-              frontCvs.style.display = 'none';
-              frontCvs.width = frontCvs.height = 0;
-            }
-            activeCvsRef.current = backId;
-            displayed = true;
+            const documentDisplay = documentDisplayRef.current;
+            documentDisplayRef.current = null;
+            // Publish the raster, its annotations, and the React page state
+            // in one task so the browser cannot paint mismatched layers.
+            flushSync(() => {
+              backCvs.dataset.pdfCard = String(request.cardId);
+              backCvs.dataset.pdfPage = String(request.num);
+              backCvs.style.display = 'block';
+              if (frontCvs) {
+                frontCvs.style.display = 'none';
+                frontCvs.width = frontCvs.height = 0;
+              }
+              activeCvsRef.current = backId;
+              displayed = true;
+              setError('');
+              setPage(request.num);
+              setTotalPages(request.doc.numPages);
+              if (containerRef.current) containerRef.current.style.height = viewport.height + 'px';
+              renderTextLayer(pg, viewport, documentDisplay?.preserveView);
+              if (request.fit) {
+                zoomRef.current = scale;
+                setZoom(scale);
+                window.scrollTo({top: 0, left: 0, behavior: 'instant'});
+              }
+              documentDisplay?.onDisplay?.();
+            });
             pageWindowRef.current?.display(pg);
-            setError('');
-            setPage(request.num);
-            if (containerRef.current) containerRef.current.style.height = viewport.height + 'px';
-            renderTextLayer(pg, viewport);
             renderLinkAnnotations(pg, viewport, request.sequence, request.num);
             if (request.fit) {
-              zoomRef.current = scale;
-              setZoom(scale);
-              window.scrollTo({top: 0, left: 0, behavior: 'instant'});
               window.pycmd('incremento_pdf_zoom:' + request.cardId + ':' + scale);
             }
             const loadMetadata = loadMetadataRef.current;
@@ -322,16 +333,19 @@ export function usePdfRender() {
   }, []);
 
   /* ── PDF loading ──────────────────────────────────────────────────────────── */
-  const doStart = useCallback(() => {
+  const doStart = useCallback(({onDisplay = null, preserveView = false} = {}) => {
     const sequence = ++loadSequenceRef.current;
     const cardId = Number(cardIdRef.current);
     const filename = filenameRef.current;
-    setPageLabels(null);
-    setContents([]);
-    setContentsReady(false);
-    setTotalPages(0);
-    // Keep the visible canvas laid out while its replacement renders.
-    setRenderInfo(({scale, tlLeft, pageWidth}) => ({scale, tlLeft, pageWidth}));
+    if (!preserveView) {
+      setPageLabels(null);
+      setContents([]);
+      setContentsReady(false);
+      setTotalPages(0);
+      // Keep the visible canvas laid out while its replacement renders.
+      setRenderInfo(({scale, tlLeft, pageWidth}) => ({scale, tlLeft, pageWidth}));
+    }
+    documentDisplayRef.current = {onDisplay, preserveView};
     loadMetadataRef.current = null;
     retireRender();
     setError('');
@@ -373,8 +387,6 @@ export function usePdfRender() {
         pageWindowRef.current.setVisible(!window.document?.hidden);
         const total     = doc.numPages;
         const startPage = Math.min(Math.max(pageRef.current, 1), total);
-        setTotalPages(total);
-        setPage(startPage);
         pageRef.current = startPage;
         // Let the first visible page use the worker and byte ranges first.
         const current = () => sequence === loadSequenceRef.current;
@@ -394,7 +406,9 @@ export function usePdfRender() {
             }
           }).catch(() => {});
         };
-        renderPage(startPage);
+        const visible = (activeCvsRef.current === 'a' ? canvasARef.current : canvasBRef.current)?.dataset;
+        renderPage(startPage, {preserveLinks: preserveView
+          && Number(visible?.pdfCard) === cardId && Number(visible?.pdfPage) === startPage});
       })
       .catch(() => {
         if (sequence === loadSequenceRef.current) setError('reader_load_error');
@@ -405,7 +419,7 @@ export function usePdfRender() {
    * startViewer — initialise state for a new card.
    * NOTE: does NOT touch window._incPdfHighlights — caller must handle that.
    */
-  const startViewer = useCallback((cardId, filename, startPage, startZoom, startReadPage = 0) => {
+  const startViewer = useCallback((cardId, filename, startPage, startZoom, startReadPage = 0, onDisplay = null) => {
     retireRender();
     ++loadSequenceRef.current;
     pdfDocRef.current = null;
@@ -425,14 +439,18 @@ export function usePdfRender() {
     if (typeof window.pdfjsLib === 'undefined') {
       let attempts = 0;
       const poll = setInterval(() => {
-        if (typeof window.pdfjsLib !== 'undefined') { clearInterval(poll); doStart(); }
+        if (typeof window.pdfjsLib !== 'undefined') { clearInterval(poll); doStart({onDisplay}); }
         else if (++attempts > POLL_MAX) { clearInterval(poll); setError('PDF.js failed to load.'); }
       }, POLL_MS);
       workerPollRef.current = poll;
       return;
     }
-    doStart();
+    doStart({onDisplay});
   }, [doStart, retireRender]);
+
+  const refreshViewer = useCallback(onDisplay => {
+    doStart({onDisplay, preserveView: true});
+  }, [doStart]);
 
   const nav = useCallback((delta, {search = false} = {}) => {
     const doc = pdfDocRef.current;
@@ -529,6 +547,6 @@ export function usePdfRender() {
     // Refs read by PdfViewer for keyboard/snapshot/highlight logic
     pdfDocRef, busyRef, activeCvsRef, cardIdRef, pageRef, lastScaleRef,
     // Callbacks
-    startViewer, nav, adjustZoom, setZoomPercent, fitWidth, markRead, setReadProgress, renderSnapshot,
+    startViewer, refreshViewer, nav, adjustZoom, setZoomPercent, fitWidth, markRead, setReadProgress, renderSnapshot,
   };
 }

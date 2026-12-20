@@ -513,3 +513,76 @@ def test_annotations_filter_has_its_own_saved_preference():
     assert search_all.configured_search_all_filter_enabled(
         "annotations", {"search_all_filter_annotations": False}
     ) is False
+
+
+def test_search_large_rich_annotation_library_loads_formatting_only_for_hover(tmp_path):
+    import db
+
+    addon = str(tmp_path)
+    profile = "TestProfile"
+    conn = db.get_connection(addon, profile)
+    # Candidate text fits the 32 MiB search budget. Loading every candidate's
+    # formatting during ranking would exceed it.
+    body = "word" * 12_000
+    formatting = "<b>word</b>" * 12_000
+    conn.executemany(
+        "INSERT INTO epub_highlights(id,card_id,section_index,text,note,note_html) VALUES (?,?,?,?,?,?)",
+        ((str(index), 17, index, "Source", "Common match " + body, "Common match " + formatting)
+         for index in range(200)),
+    )
+    conn.execute(
+        "INSERT INTO epub_highlights(id,card_id,section_index,text,note,note_html) VALUES (?,?,?,?,?,?)",
+        ("winner", 17, 201, "Source passage", "Common match", "<p>Common <b>match</b></p>"),
+    )
+    conn.commit()
+
+    result = _result_builder({"annotations"}, addon).run("common match")
+
+    assert result.html.count("<li>") == 120
+    target = _DIALOG_MODULE._document_preview_target(
+        "inc://epub/17/201?q=common%20match&highlight=h0", result.highlight_previews,
+    )
+    sink = _HtmlSink()
+    dialog = SimpleNamespace(
+        _addon_dir=addon, _profile=profile, _preview=sink,
+        _epub_title=lambda _cid: "Book", _preview_header=SimpleNamespace(setText=lambda _text: None),
+        _highlight_terms=lambda text, q: _SearchAllDialog._highlight_terms(None, text, q),
+    )
+    _SearchAllDialog._preview_highlight(dialog, target)
+
+    assert "<b><mark" in sink.html
+    assert "Source passage" in sink.html
+
+
+def test_preview_highlights_only_original_words_across_repeated_terms_and_html_entities():
+    from xml.etree import ElementTree
+
+    original = "Straße & a <marker>."
+    html = _SearchAllDialog._highlight_terms(None, original, "strass mark amp mark")
+    fragment = ElementTree.fromstring(f"<div>{html}</div>")
+
+    assert [mark.text for mark in fragment.iter("mark")] == ["Straße", "marker"]
+    assert "".join(fragment.itertext()) == original
+
+
+def test_unavailable_annotation_markup_still_previews_the_hovered_result(monkeypatch):
+    from sqlite3 import OperationalError
+
+    def unavailable(*_args):
+        raise OperationalError("database unavailable")
+
+    monkeypatch.setattr(_DIALOG_MODULE, "annotation_preview_markup", unavailable)
+    monkeypatch.setattr(_DIALOG_MODULE, "pdf_page_text", lambda *_args, **_kwargs: "")
+    sink = _HtmlSink()
+    sink.setHtml("Previous result")
+    dialog = SimpleNamespace(
+        _valid_context=lambda: True, _addon_dir="", _profile="TestProfile",
+        _highlight_previews={"h0": _DIALOG_MODULE.AnnotationPreview("Current note", "This passage", "green", "id")},
+        _pdf_title=lambda _cid: "Book", _preview=sink, _preview_header=SimpleNamespace(setText=lambda _: None),
+        _highlight_terms=lambda text, q: _SearchAllDialog._highlight_terms(None, text, q),
+    )
+    dialog._preview_highlight = lambda target: _SearchAllDialog._preview_highlight(dialog, target)
+
+    _SearchAllDialog._on_hover(dialog, "inc://pdf/17/1?q=current&highlight=h0")
+
+    assert "Current</mark> note" in sink.html and "This passage" in sink.html

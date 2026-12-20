@@ -37,7 +37,7 @@ _TOPIC_ERROR_IDS = {
 }
 
 
-def build_topic_done_button_js(command: str | None) -> str:
+def build_topic_done_button_js(command: str | None, *, hover_help: bool = True) -> str:
     return """(() => {
   const command = %s;
   const generation = (window.incrementoTopicDoneGeneration || 0) + 1;
@@ -62,9 +62,10 @@ def build_topic_done_button_js(command: str | None) -> str:
     button.id = "incremento-topic-done-button";
     button.type = "button";
     button.textContent = %s;
-    button.title = %s;
+    const description = %s;
+    button.title = %s ? description : "";
     button.setAttribute("aria-label", %s);
-    button.setAttribute("aria-description", button.title);
+    button.setAttribute("aria-description", description);
     button.onclick = () => pycmd(command);
     cell.appendChild(button);
     anchor.parentElement.insertBefore(cell, anchor.nextSibling);
@@ -75,6 +76,7 @@ def build_topic_done_button_js(command: str | None) -> str:
         json.dumps(command),
         json.dumps(_t("imports_topic_done_button")),
         json.dumps(_t("imports_topic_done_description")),
+        json.dumps(hover_help),
         json.dumps(_t("imports_topic_done_accessible")),
     )
 
@@ -125,8 +127,8 @@ class TopicReviewActions:
             )
         return self._request.command
 
-    def sync(self, reviewer) -> None:
-        reviewer.bottom.web.eval(build_topic_done_button_js(self.command_for(reviewer)))
+    def sync(self, reviewer, *, hover_help: bool = True) -> None:
+        reviewer.bottom.web.eval(build_topic_done_button_js(self.command_for(reviewer), hover_help=hover_help))
 
     def handle_command(self, reviewer, command: str) -> bool:
         if not command.startswith(_COMMAND_PREFIX):
@@ -231,6 +233,7 @@ class TopicReviewActions:
         from aqt.qt import QDate, QDateEdit, QDialog, QDialogButtonBox, QLabel, QVBoxLayout
 
         dialog = QDialog(request.reviewer.mw)
+        dialog.setProperty("incrementoButtonHints", True)
         dialog.setWindowTitle(_t("imports_topic_revisit_title"))
         layout = QVBoxLayout(dialog)
         layout.addWidget(QLabel(_t("imports_topic_revisit_help")))

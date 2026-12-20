@@ -931,6 +931,7 @@ def _inject_transfer_buttons(editor) -> None:
                         btn.dataset.idx = String(idx);
                         var name = window.incrementoTransferButtons.fieldNames[idx] || extractLabels.field_number.replace('{{number}}', String(idx + 1));
                         btn.title = extractLabels.insert_into_field.replace('{{field}}', function() {{ return name; }});
+                        btn.ariaLabel = btn.title;
                         btn.innerHTML = '&#x21E2;';
                         btn.addEventListener('mousedown', function(evt) {{
                           evt.preventDefault();
@@ -2629,6 +2630,7 @@ def create_extract_batch_notes(
             )
             if str((applied_options or {}).get("source") or "").strip():
                 mark_reviewer_extract_note_added(applied_options)
+            _notify_epub_extract_note_added(note, applied_options)
             _notify_video_extract_note_added(note, applied_options)
             created_count += 1
         except Exception as exc:
@@ -2758,7 +2760,6 @@ def on_add_cards_did_add_note(note) -> None:
         mark_reviewer_extract_note_added(options)
         if snapshot is None:
             consume_pending_extract_context_for_note(note, options)
-        _notify_video_extract_note_added(note, options)
     _carry_auto_extract_tag_keys_after_add(note)
     if owns_dock_draft:
         _clear_saved_extract_draft()
@@ -2829,13 +2830,17 @@ def _save_extract_draft_now(editor=None) -> bool:
 
 def _schedule_extract_draft_autosave(editor=None, *, delay_ms: int = 700) -> None:
     global _draft_autosave_generation
+    owner = _dock_editor()
+    if owner is None or (editor is not None and editor is not owner):
+        return
+    profile = _active_profile()
     _draft_autosave_generation += 1
     generation = _draft_autosave_generation
 
     def _save_if_latest() -> None:
-        if generation != _draft_autosave_generation:
+        if generation != _draft_autosave_generation or profile != _active_profile():
             return
-        _save_extract_draft_now(editor)
+        _save_extract_draft_now(owner)
 
     QTimer.singleShot(max(0, int(delay_ms)), _save_if_latest)
 
@@ -3803,7 +3808,15 @@ def fill_dock_field(
             _notify_fill_complete(on_complete, False)
             return False
 
+        target_dock = _add_card_dock
+        target_profile = _active_profile()
+        target_note = getattr(_dock_editor(), "note", None)
+
         def _delayed_fill():
+            if (target_dock is not _add_card_dock or target_profile != _active_profile()
+                    or target_note is not getattr(_dock_editor(), "note", None)):
+                _notify_fill_complete(on_complete, False)
+                return
             success = do_fill(idx, text, mark_topic=mark_topic)
             try:
                 _refresh_transfer_buttons()
@@ -3962,12 +3975,18 @@ def transfer_selection_to_field(idx: int) -> None:
     fallback_text = _last_selection_text if source == "writing" else ""
 
     expected_profile = str(_active_profile() or "")
+    source_card_id = _source_card_id_for_transfer(source)
+    destination_note = getattr(_dock_editor(), "note", None)
 
     def _apply(
         resolved_source: str,
         resolved_text: str,
         web_extract_record: dict | None = None,
     ) -> None:
+        if (str(_active_profile() or "") != expected_profile
+                or _source_card_id_for_transfer(source) != source_card_id
+                or getattr(_dock_editor(), "note", None) is not destination_note):
+            return
         text = resolved_text or fallback_text
         text = _normalize_text(text)
         if not text:

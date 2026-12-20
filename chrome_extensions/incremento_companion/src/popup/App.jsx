@@ -59,6 +59,7 @@ import { createWebsiteTagPreferences, websiteOrigin } from "../shared/websiteTag
 import { LanguageSettingsPanel } from "./LanguageSettingsPanel.jsx";
 import { PdfExportSettingsPanel } from "./PdfExportSettingsPanel.jsx";
 import { PdfCaptureButton } from "./PdfCaptureButton.jsx";
+import { BUTTON_HOVER_HELP_KEY, loadButtonHoverHelp } from "../shared/buttonHoverHelp.js";
 import { DEFAULT_PDF_EXPORT_SETTINGS, PDF_EXPORT_SETTINGS_KEY, loadPdfExportSettings, normalizePdfExportSettings, pdfExportPayload, pdfExportSettingsForCapture } from "../shared/pdfExportSettings.js";
 import { runPopupStartupTasks } from "./startup.js";
 import { runVisibleOperation } from "./visibleOperation.js";
@@ -172,6 +173,7 @@ export function PopupApp() {
   const [languagePacksDraft, setLanguagePacksDraft] = useState({});
   const [languagePackPreview, setLanguagePackPreview] = useState(null);
   const [pdfExportDraft, setPdfExportDraft] = useState(DEFAULT_PDF_EXPORT_SETTINGS);
+  const [buttonHoverHelpDraft, setButtonHoverHelpDraft] = useState(true);
   const languageFileInput = useRef(null);
   const [activeTab, setActiveTab] = useState(null);
   const [snapshot, setSnapshot] = useState(null);
@@ -236,7 +238,9 @@ export function PopupApp() {
   async function openSettings() {
     setLanguageBusy(true);
     try {
-      setPdfExportDraft(await loadPdfExportSettings());
+      const [pdfSettings, buttonHoverHelp] = await Promise.all([loadPdfExportSettings(), loadButtonHoverHelp()]);
+      setPdfExportDraft(pdfSettings);
+      setButtonHoverHelpDraft(buttonHoverHelp);
       setLanguageDraft(currentPreference());
       setLanguagePacksDraft({});
       setLanguagePackPreview(null);
@@ -255,6 +259,7 @@ export function PopupApp() {
     try {
       await saveLanguageSettings(languageDraft, languagePacksDraft, chrome, {
         [PDF_EXPORT_SETTINGS_KEY]: normalizePdfExportSettings(pdfExportDraft),
+        [BUTTON_HOVER_HELP_KEY]: buttonHoverHelpDraft,
       });
       setSettingsOpen(false);
     } catch (error) {
@@ -1003,9 +1008,10 @@ export function PopupApp() {
     }
   }
 
-  const selectionShortcut = commandShortcuts.find((command) => command.name === "browser-capture-selection")?.shortcut || "";
-  const snapshotShortcut = commandShortcuts.find((command) => command.name === "browser-capture-snapshot")?.shortcut || "";
-  const pdfCaptureShortcut = commandShortcuts.find((command) => command.name === "capture-opened-page-as-pdf")?.shortcut || "";
+  const shortcutFor = name => commandShortcuts.find(command => command.name === name)?.shortcut || undefined;
+  const selectionShortcut = shortcutFor("browser-capture-selection");
+  const snapshotShortcut = shortcutFor("browser-capture-snapshot");
+  const pdfCaptureShortcut = shortcutFor("capture-opened-page-as-pdf");
 
   function localizedErrorReport(details) {
     return buildImportErrorReport(details, chrome.runtime.getManifest?.().version || "");
@@ -1146,6 +1152,8 @@ export function PopupApp() {
           <button
             className="kind-btn"
             data-kind="document"
+            data-hover-description={t("hover_help_offline_document")}
+            data-hover-shortcut={shortcutFor("save-offline-document")}
             disabled={busy || !hasSupportedPage}
             onClick={() => void handleAdd("document")}
           >
@@ -1154,15 +1162,19 @@ export function PopupApp() {
           <button
             className="kind-btn"
             data-kind="pdf"
+            data-hover-description={t("command_add_pdf")}
+            data-hover-shortcut={shortcutFor("add-current-page-as-pdf")}
             disabled={busy || !hasSupportedPage}
             onClick={() => void handleAdd("pdf")}
           >
             {t("add_as_pdf")}
           </button>
-          <PdfCaptureButton busy={busy} hasSupportedPage={hasSupportedPage} onAdd={handleAdd} />
+          <PdfCaptureButton busy={busy} hasSupportedPage={hasSupportedPage} shortcut={pdfCaptureShortcut} onAdd={handleAdd} />
           <button
             className="kind-btn"
             data-kind="video"
+            data-hover-description={t("command_add_video")}
+            data-hover-shortcut={shortcutFor("add-current-page-as-video")}
             disabled={busy || !hasSupportedPage || !onVideoPage}
             onClick={() => void handleAdd("video")}
           >
@@ -1171,6 +1183,8 @@ export function PopupApp() {
           <button
             className="kind-btn"
             data-kind="webpage"
+            data-hover-description={t("command_add_webpage")}
+            data-hover-shortcut={shortcutFor("add-current-page-as-webpage")}
             disabled={busy || !hasSupportedPage}
             onClick={() => void handleAdd("webpage")}
           >
@@ -1179,6 +1193,8 @@ export function PopupApp() {
           <button
             className="kind-btn"
             data-kind="writing"
+            data-hover-description={t("command_add_selection")}
+            data-hover-shortcut={shortcutFor("add-selection-to-markdown")}
             disabled={busy || !hasSupportedPage}
             onClick={() => void handleAdd("writing", { writingMode: "selection" })}
           >
@@ -1187,6 +1203,8 @@ export function PopupApp() {
           <button
             className="kind-btn"
             data-kind="writing-page"
+            data-hover-description={t("command_add_page_markdown")}
+            data-hover-shortcut={shortcutFor("add-page-to-markdown")}
             disabled={busy || !hasSupportedPage}
             onClick={() => void handleAdd("writing", { writingMode: "webpage_markdown" })}
           >
@@ -1334,6 +1352,8 @@ export function PopupApp() {
             className="kind-btn"
             type="button"
             disabled={busy || !hasSupportedPage}
+            data-hover-description={t("hover_help_text_capture")}
+            data-hover-shortcut={selectionShortcut || undefined}
             onClick={() => void handleTriggerBrowserCapture("selection")}
           >
             {t("trigger_text_capture")}
@@ -1342,6 +1362,8 @@ export function PopupApp() {
             className="kind-btn"
             type="button"
             disabled={busy || !hasSupportedPage}
+            data-hover-description={t("hover_help_snapshot_capture")}
+            data-hover-shortcut={snapshotShortcut || undefined}
             onClick={() => void handleTriggerBrowserCapture("snapshot")}
           >
             {t("trigger_snapshot_capture")}
@@ -1411,6 +1433,8 @@ export function PopupApp() {
         <button
           className="ghost-btn"
           id="copy-video-time"
+          data-hover-description={t("command_copy_video_time")}
+          data-hover-shortcut={shortcutFor("copy-last-video-time")}
           disabled={busy}
           onClick={() => void handleCopyVideoTime()}
         >
@@ -1430,6 +1454,11 @@ export function PopupApp() {
           onCancel={() => setSettingsOpen(false)}
         >
           <PdfExportSettingsPanel settings={pdfExportDraft} busy={languageBusy} onChange={setPdfExportDraft} />
+          <label className="toggle-row">
+            <input type="checkbox" checked={buttonHoverHelpDraft} disabled={languageBusy}
+              onChange={event => setButtonHoverHelpDraft(event.target.checked)} />
+            {t("hover_help_setting")}
+          </label>
         </LanguageSettingsPanel>
       ) : null}
     </main>

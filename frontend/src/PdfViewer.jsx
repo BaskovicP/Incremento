@@ -1,9 +1,10 @@
+import PdfToolbarEditor from './PdfToolbarEditor.jsx';
 import {pdfReaderGroups} from './sharedPdfReader.mjs';
 import {revealPdfExcerpt, capturePdfPassage} from './pdfExcerptReveal.mjs';
 import {observeSearchText} from './pdfSearchObserver.mjs';
 import {pageWindow} from './pagedRows.mjs';
 import { createPdfSnapshotMode, encodePdfSnapshot, paintPdfSnapshotPreview } from './pdfSnapshot.mjs';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {buildPdfHighlightIndex, pdfDisplayHighlights} from './pdfHighlightIndex.mjs';
 import {createPdfHighlightTooltip} from './pdfHighlightTooltip.mjs';
 import PdfHighlightTooltip from './PdfHighlightTooltip.jsx';
@@ -11,6 +12,7 @@ import AnnotationNote from './AnnotationNote.jsx';
 import { usePdfRender } from './usePdfRender.js';
 import HighlightLayer, { isResizableTextHighlight } from './HighlightLayer.jsx';
 import PdfSelectionLayer from './PdfSelectionLayer.jsx';
+import PdfSnapshotPreview from './PdfSnapshotPreview.jsx';
 import PdfSnapshotLayer, { PdfSnapshotButton } from './PdfSnapshotLayer.jsx';
 import PdfLinkPreview from './PdfLinkPreview.jsx';
 import PdfPageLinks, {usePdfPageLinks, PdfWritingMargin} from './PdfPageLinks.jsx';
@@ -64,14 +66,12 @@ const TOOLBAR_GROUP_STYLE = {
   alignItems: 'center',
   gridTemplateColumns: '110px minmax(0, 1fr)',
   gap: 12,
-  padding: '9px 12px',
+  padding: '6px 8px',
   flexWrap: 'wrap',
   width: '100%',
   boxSizing: 'border-box',
   minWidth: 0,
-  border: '1px solid #3b3b3e',
-  borderRadius: 8,
-  background: '#252527',
+  borderTop: '1px solid #39393e',
 };
 
 const TOOLBAR_LABEL_STYLE = {
@@ -378,6 +378,17 @@ function getPdfViewportMetrics(wrapper) {
 
 export default function PdfViewer({readingOnly = false, referenceControls = null} = {}) {
   const [language, setLanguage] = useState(() => createReaderLanguage('en'));
+  const [buttonHints, setButtonHints] = useState(() => window._incPdfButtonHints);
+  const buttonHint = (action, fallback) => buttonHints ? buttonHints[action] : fallback;
+  useEffect(() => {
+    window.incrementoSetPdfButtonHints = hints => {
+      window._incPdfButtonHints = hints;
+      window._incButtonHoverHelpEnabled = Object.keys(hints).length > 0;
+      setButtonHints(hints);
+    };
+    setButtonHints(window._incPdfButtonHints);
+    return () => { delete window.incrementoSetPdfButtonHints; };
+  }, []);
   const [pageLinksDocument, setPageLinksDocument] = useState({cardId: 0, generation: 0});
   const { tr, plural } = language;
   // ── Rendering pipeline (text layer, canvases, zoom, navigation) ────────────
@@ -385,7 +396,8 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
     page, totalPages, pageLabels, zoom, error, renderInfo, readPage, linkAnnotations, contents, contentsReady,
     canvasARef, canvasBRef, containerRef, textLayerRef,
     pdfDocRef, busyRef, activeCvsRef, cardIdRef, pageRef, lastScaleRef,
-    startViewer, nav: rawNav, adjustZoom, setZoomPercent, fitWidth, setReadProgress: rawSetReadProgress, renderSnapshot,
+    startViewer, refreshViewer, nav: rawNav, adjustZoom, setZoomPercent, fitWidth,
+    setReadProgress: rawSetReadProgress, renderSnapshot,
   } = usePdfRender();
   const sourceSelection = useRef(null);
   const sourceSelectionKey = `${pageLinksDocument.cardId}:${pageLinksDocument.generation}:${page}`;
@@ -438,17 +450,40 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
   );
 
   // ── Highlight state ────────────────────────────────────────────────────────
-  const [highlights,    setHighlights]    = useState([]);
+  const [highlights, setVisibleHighlights] = useState([]);
   const [nativeHighlightsVisible, setNativeHighlightsVisible] = useState(false);
+  const pendingDocumentHighlights = useRef(null);
+  const setHighlights = useCallback(update => {
+    const pending = pendingDocumentHighlights.current;
+    if (pending) {
+      pending.highlights = typeof update === 'function' ? update(pending.highlights) : update;
+      if (!pending.preserveView) return;
+    }
+    setVisibleHighlights(update);
+  }, []);
+  const stageDocumentHighlights = useCallback((items, nativeVisible, preserveView = false) => {
+    const pending = {highlights: Array.isArray(items) ? items.slice().sort(compareHighlights) : [],
+      nativeVisible: nativeVisible === true, preserveView};
+    pendingDocumentHighlights.current = pending;
+    return () => {
+      if (pendingDocumentHighlights.current !== pending) return;
+      pendingDocumentHighlights.current = null;
+      setVisibleHighlights(pending.highlights);
+      setNativeHighlightsVisible(pending.nativeVisible);
+    };
+  }, []);
   const [showHighlightControls, setShowHighlightControls] = useState(true);
   const [showHighlightDeleteButtons, setShowHighlightDeleteButtons] = useState(true);
   const [hlColor,       setHlColor]       = useState('yellow');
+  const hlColorRef = useRef('yellow');
   const [defaultHighlightColor, setDefaultHighlightColor] = useState('yellow');
   const defaultHighlightColorRef = useRef('yellow');
   const applyDefaultHighlightColor = useCallback(value => {
     const color = normalizeHighlightColor(value) || 'yellow';
     defaultHighlightColorRef.current = color;
     setDefaultHighlightColor(color);
+    hlColorRef.current = color;
+    setHlColor(color);
   }, []);
   const [autoHighlight, setAutoHighlight] = useState(false);
   const [markStyle, setMarkStyle] = useState('highlight');
@@ -461,7 +496,6 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
   const resizeHighlightRef = useRef(null);
   const highlightRangeCacheRef = useRef(new Map());
   const scrollToTopOnPageChangeRef = useRef(true);
-  const hlColorRef       = useRef('yellow');
   const pendingHighlightSelectionRef = useRef(null);
   const autoHighlightRef = useRef(false);
   const applyAutoHighlightSetting = useCallback((value) => {
@@ -516,15 +550,19 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
   const contentsGenerationRef = useRef(0);
   const pendingResumePageRef = useRef(null);
   const suppressScrollPersistUntilRef = useRef(0);
+  const restoredScrollYRef = useRef(null);
+  const lastReadingPositionRef = useRef(null);
   const lastReadAnchorSpanRef = useRef(null);
   const pageJumpInputRef = useRef(null);
   const findInputRef = useRef(null);
   const suppressSearchSyncRef = useRef(false);
-  const [controlsCollapsed, setControlsCollapsed] = useState(() => (
+  const [toolbarEdit, setToolbarEdit] = useState(null);
+  const [savedCollapsed, setControlsCollapsed] = useState(() => (
     typeof window._incPdfPending?.controlsCollapsed === 'boolean'
       ? window._incPdfPending.controlsCollapsed
       : true
   ));
+  const controlsCollapsed = !toolbarEdit && savedCollapsed;
   const [compactPanel, setCompactPanel] = useState(null);
   const applyControlsCollapsed = useCallback(collapsed => {
     setControlsCollapsed(collapsed);
@@ -557,7 +595,7 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
   );
   const controlsRef = useRef(null);
   const [measuredControlsHeight, setMeasuredControlsHeight] = useState(0);
-  const [showControlChooser, setShowControlChooser] = useState(false);
+  const [toolbar, setToolbar] = useState(() => window._incPdfPending?.toolbar);
   const [controlVisibility, setControlVisibility] = useState(DEFAULT_CONTROL_VISIBILITY);
   const [clickableLinks, setClickableLinks] = useState(false);
   const [linkPreviewZoom, setLinkPreviewZoom] = useState(DEFAULT_PDF_LINK_PREVIEW_ZOOM);
@@ -636,7 +674,7 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
 
   const openFind = useCallback(() => {
     setControlVisibility(current => ({...current, reading: true}));
-    setShowControlChooser(false);
+    setToolbarEdit(null);
     setFindOpen(true);
     window.setTimeout(() => {
       if (findInputRef.current) {
@@ -648,6 +686,13 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
 
   const suppressScrollPersistence = useCallback((ms = 500) => {
     suppressScrollPersistUntilRef.current = Date.now() + Math.max(0, Number(ms) || 0);
+  }, []);
+  const restorePdfScroll = useCallback(top => {
+    window.scrollTo({ top: Math.max(0, top), left: window.scrollX, behavior: 'instant' });
+    // Ignore the scroll event from restoring this coordinate, while allowing
+    // the first manual scroll immediately after the page appears.
+    restoredScrollYRef.current = window.scrollY;
+    suppressScrollPersistUntilRef.current = 0;
   }, []);
 
   // ── Highlights for the current page ───────────────────────────────────────
@@ -739,12 +784,30 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
     : scopedHighlightsForPanel, [scopedHighlightsForPanel, highlightsNotesOnly]);
   const missingCardHighlightCount = highlightIndex.missingCards;
   const highlightPanelPage = pageWindow(highlightsForPanel.length, highlightPanelOffset);
-  useEffect(() => { setHighlightPanelOffset(0); }, [page, highlightsScope, highlightsNotesOnly]);
-  useEffect(() => {
-    const index = highlightsForPanel.findIndex(highlight => String(highlight.id) === String(activeHighlightId));
-    if (index >= 0) setHighlightPanelOffset(Math.floor(index / 50) * 50);
-  }, [activeHighlightId]);
-  const currentHighlightIndex = highlightIndex.byId.get(String(activeHighlightId || '')) ?? -1;
+  const highlightOpener = useRef(null);
+  const closeHighlightsButton = useRef(null);
+  const highlightList = useRef(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState(null);
+  const [expandedExcerpts, setExpandedExcerpts] = useState(new Set());
+  const currentHighlightIndex = useMemo(() => !activeHighlightId ? -1 :
+    highlightsForPanel.findIndex(hl => String(hl.id) === String(activeHighlightId)),
+  [activeHighlightId, highlightsForPanel]);
+  const scopePage = highlightsScope === 'page' ? page : null;
+  useLayoutEffect(() => {
+    setHighlightPanelOffset(0);
+    setExpandedExcerpts(new Set());
+  }, [scopePage, highlightsScope, highlightsNotesOnly]);
+  useLayoutEffect(() => {
+    setConfirmDeleteId(null);
+    if (highlightList.current) highlightList.current.scrollTop = 0;
+  }, [showHighlightsPanel, highlightPanelPage.start, scopePage, highlightsScope, highlightsNotesOnly]);
+  useLayoutEffect(() => {
+    highlightList.current?.querySelector('[aria-current="true"]')?.scrollIntoView({block: 'nearest'});
+  }, [showHighlightsPanel, highlightJumpNonce, highlightPanelPage.start]);
+  const closeHighlightPanel = useCallback(() => {
+    setShowHighlightsPanel(false);
+    highlightOpener.current?.focus({preventScroll: true});
+  }, []);
   const limitEnabled = !!limitStatus?.enabled;
   const limitMode = String(limitStatus?.enforcement_mode || 'warning');
   const limitUsed = Number(limitStatus?.pages_used || 0);
@@ -753,6 +816,8 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
   const allowedMaxPage = limitStatus?.allowed_max_page == null ? null : Number(limitStatus.allowed_max_page);
   const limitReached = !!limitStatus?.limit_reached;
   const overrideEnabled = !!limitStatus?.override_enabled;
+  const previewMaxPage = limitEnabled && limitMode !== 'warning' && !overrideEnabled && allowedMaxPage != null
+          ? Math.max(page, allowedMaxPage) : null;
   const hasPdfCard = Number(cardIdRef.current || 0) > 0;
 
   const clearLimitNotice = useCallback(() => setLimitNotice(null), []);
@@ -894,10 +959,11 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
     }
   }, [limitEnabled, limitNotice?.kind, limitReached, overrideEnabled, tr]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const pendingId = pendingHighlightScrollRef.current;
     const wrapper = containerRef.current;
-    if (!wrapper) return;
+    if (!wrapper || renderInfo.cardId !== cardIdRef.current
+        || renderInfo.page !== page || page !== pageRef.current) return;
 
     const scrollToPdfRect = (rect, leftBias = 0.25, topPad = 24) => {
       if (!rect) return false;
@@ -953,12 +1019,7 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
     if (pendingPageTopScrollRef.current) {
       pendingPageTopScrollRef.current = false;
       clearPendingResumeScroll();
-      suppressScrollPersistence(700);
-      window.scrollTo({
-        top: Math.max(0, getPdfViewportMetrics(wrapper)?.pageTop || 0),
-        left: window.scrollX,
-        behavior: 'auto',
-      });
+      restorePdfScroll(getPdfViewportMetrics(wrapper)?.pageTop || 0);
       return;
     }
 
@@ -977,12 +1038,7 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
         : pageFraction == null ? clampScrollRatio(pendingResumeScroll)
         : metrics.maxOffset > 0 ? clampScrollRatio(pageFraction * metrics.pageHeight / metrics.maxOffset) : 0;
       clearPendingResumeScroll();
-      suppressScrollPersistence(700);
-      window.scrollTo({
-        top: Math.max(0, metrics.pageTop + (ratio * metrics.maxOffset)),
-        left: window.scrollX,
-        behavior: 'auto',
-      });
+      restorePdfScroll(metrics.pageTop + (ratio * metrics.maxOffset));
     }
   }, [
     page,
@@ -994,10 +1050,14 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
     readMarkerRect,
     textLayerRef,
     clearPendingResumeScroll,
+    restorePdfScroll,
     suppressScrollPersistence,
     linkBackScrollNonce,
+    cardIdRef,
+    pageRef,
   ]);
 
+  const revealedExcerptRef = useRef(null);
   useEffect(() => {
     if (!excerptCue) return;
     const remaining = excerptCue.until - Date.now();
@@ -1007,12 +1067,16 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
     }
     if (!renderInfo?.textReady || renderInfo.page !== excerptCue.page
         || renderInfo.cardId !== excerptCue.cardId || !textLayerRef.current || !containerRef.current) return;
+    const scroll = !renderInfo.preserveViewport || revealedExcerptRef.current !== excerptCue;
     const clear = revealPdfExcerpt(textLayerRef.current, containerRef.current, excerptCue.quote,
-      {duration: remaining, onDismiss: () => setExcerptCue(current => current === excerptCue ? null : current)});
+      {scroll, duration: remaining, onDismiss: () => setExcerptCue(current => current === excerptCue ? null : current)});
     if (clear) {
+      revealedExcerptRef.current = excerptCue;
       setPassageUnavailable(false);
-      clearPendingResumeScroll();
-      suppressScrollPersistence(900);
+      if (scroll) {
+        clearPendingResumeScroll();
+        suppressScrollPersistence(900);
+      }
     } else {
       setPassageUnavailable(true);
     }
@@ -1021,6 +1085,7 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
   }, [excerptCue, page, renderInfo, cardIdRef, pageRef, textLayerRef, containerRef,
     clearPendingResumeScroll, suppressScrollPersistence]);
 
+  const revealedSearchHitRef = useRef(null);
   useEffect(() => {
     const tl = textLayerRef.current;
     if (!tl || !searchQuery || searchPending) return;
@@ -1029,11 +1094,15 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
     if (hit?.page === page) {
       if (!renderInfo?.textReady || renderInfo.page !== page || pageRef.current !== page
           || renderInfo.cardId !== cardIdRef.current || !containerRef.current) return;
+      const scroll = !renderInfo.preserveViewport || revealedSearchHitRef.current !== hit;
       const clear = revealPdfExcerpt(tl, containerRef.current, searchQuery,
-        {searchOccurrence: hit.occurrence ?? 0, duration: null, scrollBehavior: 'instant'});
+        {scroll, searchOccurrence: hit.occurrence ?? 0, duration: null, scrollBehavior: 'instant'});
       if (clear) {
-        clearPendingResumeScroll();
-        suppressScrollPersistence(900);
+        revealedSearchHitRef.current = hit;
+        if (scroll) {
+          clearPendingResumeScroll();
+          suppressScrollPersistence(900);
+        }
       }
       return clear || undefined;
     }
@@ -1063,13 +1132,14 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
 
   useEffect(() => {
     const onKeyDown = (event) => {
+      if (event.target?.closest?.('dialog')) return;
       if ((event.metaKey || event.ctrlKey) && String(event.key || '').toLowerCase() === 'f') {
         event.preventDefault();
         event.stopPropagation();
         openFind();
         return;
       }
-      if (event.key === 'Escape' && findOpen) {
+      if (event.key === 'Escape' && findOpen && !event.target?.closest?.('.pdf-highlights')) {
         event.preventDefault();
         setFindOpen(false);
       }
@@ -1080,34 +1150,41 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
 
   useEffect(() => {
     let timer = 0;
-    const reportScrollRatio = () => {
-      timer = 0;
-      if (!cardIdRef.current || Date.now() < suppressScrollPersistUntilRef.current) {
-        return;
-      }
+    const captureReadingPosition = () => {
+      const position = lastReadingPositionRef.current;
+      return position?.cardId === cardIdRef.current && position?.page === pageRef.current ? position : null;
+    };
+    window.incrementoPdfCaptureResumePosition = captureReadingPosition;
+    const scheduleReport = () => {
+      const cardId = cardIdRef.current;
+      const page = pageRef.current;
+      const canvas = (activeCvsRef.current === 'a' ? canvasARef : canvasBRef).current;
+      if (!cardId || document.hidden || window.innerHeight <= 0 || busyRef.current
+          || Number(canvas?.dataset.pdfCard) !== cardId || Number(canvas?.dataset.pdfPage) !== page
+          || pendingResumePageRef.current === page || Date.now() < suppressScrollPersistUntilRef.current
+          || restoredScrollYRef.current === window.scrollY) return;
       const wrapper = containerRef.current;
       const metrics = getPdfViewportMetrics(wrapper);
-      if (!metrics) return;
-      const ratio = metrics.maxOffset <= 0
+      if (!metrics?.pageHeight) return;
+      restoredScrollYRef.current = null;
+      const scrollRatio = metrics.maxOffset <= 0
         ? 0
         : clampScrollRatio((window.scrollY - metrics.pageTop) / metrics.maxOffset);
-      window.pycmd('incremento_pdf_scroll:' + JSON.stringify({
-        cardId: cardIdRef.current,
-        scrollRatio: ratio,
-      }));
-    };
-    const scheduleReport = () => {
+      lastReadingPositionRef.current = {cardId, page, scrollRatio};
       if (timer) window.clearTimeout(timer);
-      timer = window.setTimeout(reportScrollRatio, 180);
+      timer = window.setTimeout(() => {
+        timer = 0;
+        const position = captureReadingPosition();
+        if (position) window.pycmd('incremento_pdf_scroll:' + JSON.stringify(position));
+      }, 180);
     };
     window.addEventListener('scroll', scheduleReport, { passive: true });
-    window.addEventListener('resize', scheduleReport);
     return () => {
       if (timer) window.clearTimeout(timer);
+      delete window.incrementoPdfCaptureResumePosition;
       window.removeEventListener('scroll', scheduleReport);
-      window.removeEventListener('resize', scheduleReport);
     };
-  }, [cardIdRef, containerRef]);
+  }, [activeCvsRef, busyRef, canvasARef, canvasBRef, cardIdRef, containerRef, pageRef]);
 
   useEffect(() => {
     const tl = textLayerRef.current;
@@ -1591,6 +1668,10 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
       }
     }
     clearPendingResumeScroll();
+    if (delta) {
+      lastReadingPositionRef.current = null;
+      restoredScrollYRef.current = null;
+    }
     if (readingOnly && delta && !options.search) setSearchPending(false);
     pendingPageTopScrollRef.current = !!(scrollToTop && scrollToTopOnPageChangeRef.current);
     suppressScrollPersistence(600);
@@ -1767,24 +1848,22 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
     if (delta !== 0) {
       limitAwareNav(delta, { scrollToTop: false });
     }
-    if (closePanel) {
-      setShowHighlightsPanel(false);
-    }
-  }, [limitAwareNav, pageRef]);
+    if (closePanel) closeHighlightPanel();
+  }, [closeHighlightPanel, limitAwareNav, pageRef]);
 
-  const moveHighlightCursor = useCallback((direction) => {
-    if (!sortedHighlights.length) return;
-    let baseIndex = currentHighlightIndex;
-    if (baseIndex < 0) {
-      baseIndex = sortedHighlights.findIndex((highlight) => Number(highlight.page || 0) >= Number(pageRef.current || 0));
-      if (baseIndex < 0) {
-        baseIndex = direction > 0 ? -1 : 0;
-      }
+  const moveHighlightCursor = (direction) => {
+    const count = highlightsForPanel.length;
+    if (!count) return;
+    let next = currentHighlightIndex + direction;
+    if (currentHighlightIndex < 0) {
+      const first = highlightsForPanel.findIndex(hl => Number(hl.page) >= page);
+      next = (first < 0 ? count : first) - (direction < 0 ? 1 : 0);
     }
-    const offset = direction >= 0 ? 1 : -1;
-    const nextIndex = (baseIndex + offset + sortedHighlights.length) % sortedHighlights.length;
-    jumpToHighlight(sortedHighlights[nextIndex], { closePanel: false });
-  }, [currentHighlightIndex, jumpToHighlight, pageRef, sortedHighlights]);
+    const index = (next + count) % count;
+    setConfirmDeleteId(null);
+    setHighlightPanelOffset(index);
+    jumpToHighlight(highlightsForPanel[index]);
+  };
 
   const openPageJump = useCallback(() => {
     if (totalPages <= 0) return;
@@ -1888,6 +1967,7 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
       startDefaultHighlightColor = 'yellow',
       startLinkPreviewSize = null,
       startPassage = null,
+      startToolbar = undefined,
     ) => {
       setExcerptCue(null);
       setCoverage(null);
@@ -1901,12 +1981,19 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
         && startPageY >= 0 && startPageY <= 1 ? startPageY : null;
       if (Number(cardIdRef.current || 0) !== Number(cardId || 0)) {
         setFindStartPage(null);
+        setShowHighlightsPanel(false);
+        setHighlightsScope('all');
+        setHighlightsNotesOnly(false);
+        setHighlightPanelOffset(0);
+        setExpandedExcerpts(new Set());
       }
       const nextLanguage = createReaderLanguage(startLocale, startCustomLanguage);
       setLanguage(nextLanguage);
       document.documentElement.lang = nextLanguage.locale;
       setAppearanceMode(normalizePdfAppearanceMode(startAppearanceMode));
       setPdfFocusState(window._incPdfFocusState);
+      if (startToolbar !== undefined) setToolbar(startToolbar);
+      setToolbarEdit(null);
       setControlsCollapsed(typeof startControlsCollapsed === 'boolean' ? startControlsCollapsed : true);
       setCompactPanel(null);
       applyDefaultHighlightColor(startDefaultHighlightColor);
@@ -1914,12 +2001,11 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
       setLinkPreviewZoom(normalizePdfLinkPreviewZoom(startLinkPreviewZoom));
       setLinkPreviewSize(normalizePdfLinkPreviewSize(startLinkPreviewSize));
       setLinkBackHistory([]);
-      setHighlights(Array.isArray(window._incPdfHighlights) ? window._incPdfHighlights.slice().sort(compareHighlights) : []);
+      const showHighlights = stageDocumentHighlights(window._incPdfHighlights, window._pdfNativeHighlightsVisible);
       resizeHighlightRef.current = null;
       highlightRangeCacheRef.current.clear();
       setResizingHighlightId(null);
       setHighlightColorPopover(null);
-      setNativeHighlightsVisible(window._pdfNativeHighlightsVisible === true);
       window._pdfNativeHighlightsVisible = null;
       window._incPdfHighlights = null;
       setBookmarks(Array.isArray(startBookmarks) ? startBookmarks : (window._incPdfBookmarks || []));
@@ -1940,6 +2026,8 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
       pendingPageTopScrollRef.current = false;
       pendingResumeScrollRef.current = clampScrollRatio(startScrollRatio);
       pendingResumePageRef.current = Math.max(1, parseInt(startPage, 10) || 1);
+      lastReadingPositionRef.current = null;
+      restoredScrollYRef.current = null;
       suppressScrollPersistence(700);
       setLimitStatus(startLimitStatus || DEFAULT_LIMIT_STATUS);
       pendingHighlightSelectionRef.current = null;
@@ -1948,7 +2036,7 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
         applyAutoHighlightSetting(startAutoHighlightOnExtract);
       }
       applyScrollToTopOnPageChangeSetting(startScrollToTopOnPageChange);
-      startViewer(cardId, filename, startPage, startZoom, startReadPage);
+      startViewer(cardId, filename, startPage, startZoom, startReadPage, showHighlights);
       const workspace = window._incWorkspaceActive;
       if (workspace?.card_id === Number(cardId)) {
         window._incWorkspacePending = workspace;
@@ -1962,6 +2050,12 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
     window.incrementoPickPdfHighlightColor = finishHighlightColorPicker;
     window.incrementoSetDefaultHighlightColor = applyDefaultHighlightColor;
     window.incrementoPdfStart = startWithHighlights;
+    window.incrementoPdfRefresh = ({cardId, highlights: items, nativeHighlightsVisible: nativeVisible} = {}) => {
+      if (!Number.isSafeInteger(cardId) || cardId <= 0 || cardId !== cardIdRef.current || !window.pdfjsLib) return false;
+      const visibleCanvas = (activeCvsRef.current === 'a' ? canvasARef : canvasBRef).current;
+      refreshViewer(stageDocumentHighlights(items, nativeVisible, Number(visibleCanvas?.dataset.pdfCard) === cardId));
+      return true;
+    };
     window.incrementoSetPdfFocusState = setPdfFocusState;
     window.incrementoSetPdfLinkPreviewZoom = value => setLinkPreviewZoom(normalizePdfLinkPreviewZoom(value));
     window.incrementoPdfNav   = limitAwareNav;
@@ -2072,12 +2166,14 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
         pending.defaultHighlightColor,
         pending.linkPreviewSize,
         pending.jumpPassage,
+        pending.toolbar,
       );
     }
     return () => {
       delete window.incrementoPickPdfHighlightColor;
       delete window.incrementoSetDefaultHighlightColor;
       delete window.incrementoPdfStart;
+      delete window.incrementoPdfRefresh;
       delete window.incrementoSetPdfFocusState;
       delete window.incrementoSetPdfLinkPreviewZoom;
       delete window.incrementoPdfNav;
@@ -2099,6 +2195,13 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
     };
   }, [
     startViewer,
+    refreshViewer,
+    stageDocumentHighlights,
+    setHighlights,
+    cardIdRef,
+    activeCvsRef,
+    canvasARef,
+    canvasBRef,
     finishHighlightColorPicker,
     applyDefaultHighlightColor,
     limitAwareNav,
@@ -2122,7 +2225,7 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
         card_id: Number(cardIdRef.current || 0), page: pageRef.current, zoom,
         scroll: metrics && metrics.maxOffset > 0
           ? clampScrollRatio((window.scrollY - metrics.pageTop) / metrics.maxOffset) : 0,
-        controls: {collapsed: controlsCollapsed, groups: {...controlVisibility},
+        controls: {collapsed: savedCollapsed, groups: {...controlVisibility},
           links: clickableLinks, appearance: appearanceMode},
       };
     };
@@ -2148,7 +2251,7 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
       delete window.incrementoPdfWorkspaceState;
       delete window.incrementoPdfRestoreWorkspace;
     };
-  }, [appearanceMode, cardIdRef, clickableLinks, containerRef, controlsCollapsed, controlVisibility,
+  }, [appearanceMode, cardIdRef, clickableLinks, containerRef, savedCollapsed, controlVisibility,
     pageLinksDocument.generation, pageRef, zoom]);
 
   // ── Request card sources for current page ─────────────────────────────────
@@ -2176,6 +2279,7 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
     };
 
     const handler = (e) => {
+      if (e.target?.closest?.('dialog')) return;
       // Ctrl/Cmd+H or Option/Alt+H — highlight current selection
       if (!e.shiftKey && (e.altKey || e.ctrlKey || e.metaKey) && e.code === 'KeyH') {
         const sel = window.getSelection();
@@ -2240,6 +2344,488 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
   }, [textLayerRef]);
 
   /* ── Render ────────────────────────────────────────────────────────────────── */
+  const highlightsButton = (
+    <button type="button" ref={highlightOpener} aria-expanded={showHighlightsPanel}
+      title={tr('reader_show_highlights')}
+      onClick={() => {
+        if (!showHighlightsPanel && currentHighlightIndex >= 0) setHighlightPanelOffset(currentHighlightIndex);
+        setShowHighlightsPanel(open => !open);
+      }}>
+      {!controlsCollapsed && '📑 '}{tr('reader_highlights_count', {count: highlights.length})}
+    </button>
+  );
+  const toolbarTools = {
+    contents: (<>
+      <button type="button" disabled={!contentsReady} onClick={openContents}
+        title={buttonHint('contents', tr('reader_contents_hint'))} aria-haspopup="dialog">
+        {tr('reader_contents')}
+      </button>
+    </>),
+    search: (<>
+      <button type="button" onClick={openFind} title={buttonHint('search')}>{tr('reader_search')}</button>
+    </>),
+    page: (<>
+      <button
+        aria-label={tr("reader_previous_pdf_page")}
+        title={buttonHint('previous')}
+        onClick={() => limitAwareNav(-1)}
+      >
+        &#8592; {tr('reader_prev_short')}
+      </button>
+      {pageJumpEditing ? (
+        <span style={{ minWidth: 170, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6, fontSize: 15, fontWeight: 700 }}>
+          <span>{tr('reader_pdf_page')}</span>
+          <input
+            ref={pageJumpInputRef}
+            aria-label={tr("reader_pdf_page_number")}
+            type="number"
+            min="1"
+            max={totalPages || undefined}
+            value={pageJumpValue}
+            onChange={(event) => setPageJumpValue(event.target.value)}
+            onBlur={commitPageJump}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault();
+                commitPageJump();
+              } else if (event.key === 'Escape') {
+                event.preventDefault();
+                cancelPageJump();
+              }
+            }}
+            style={{
+              width: 64,
+              height: 30,
+              boxSizing: 'border-box',
+              textAlign: 'center',
+              fontSize: 15,
+              fontWeight: 700,
+              color: '#f4f4f5',
+              background: 'rgba(255,255,255,0.08)',
+              border: '1px solid rgba(180,180,180,0.46)',
+              borderRadius: 8,
+              outline: 'none',
+            }}
+          />
+          <span>/ {totalPages}</span>
+        </span>
+      ) : (
+        <button
+          type="button"
+          disabled={!totalPages}
+          onClick={openPageJump}
+          title={totalPages > 0 ? pageLocationTitle : undefined}
+          style={{
+            minWidth: 170,
+            height: 32,
+            padding: '0 8px',
+            textAlign: 'center',
+            fontSize: 15,
+            fontWeight: 700,
+            color: 'inherit',
+            background: 'transparent',
+            border: '1px solid transparent',
+            borderRadius: 8,
+            cursor: totalPages > 0 ? 'pointer' : 'default',
+          }}
+        >
+          {pageLocationText}
+        </button>
+      )}
+      <button
+        aria-label={tr("reader_next_pdf_page")}
+        title={buttonHint('next')}
+        onClick={() => limitAwareNav(1)}
+      >
+        {tr('reader_next_short')} &#8594;
+      </button>
+    </>),
+    zoom: (<>
+      <button aria-label={tr("reader_zoom_out")} title={buttonHint('zoom_out')} onClick={() => adjustZoom(-1)}>
+        &#8722;
+      </button>
+      {zoomInput}
+      <button aria-label={tr("reader_zoom_in")} title={buttonHint('zoom_in')} onClick={() => adjustZoom(1)}>
+        &#43;
+      </button>
+    </>),
+    fit_width: (<>
+      <button type="button" aria-label={tr('reader_fit_width')} title={tr('reader_fit_width_hint')}
+        disabled={!totalPages} onClick={fitWidth}>{tr('reader_fit_width')}</button>
+    </>),
+    pdf_appearance: (<>
+      <label htmlFor="pdf-appearance-mode" style={TOOLBAR_LABEL_STYLE}>
+        {tr('reader_pdf_appearance')}
+      </label>
+      <select
+        id="pdf-appearance-mode"
+        aria-label={tr("reader_pdf_appearance")}
+        title={tr("reader_pdf_appearance_hint")}
+        value={appearanceMode}
+        onChange={(event) => applyAppearanceMode(event.target.value)}
+        style={{
+          ...PDF_APPEARANCE_SELECT_STYLE,
+          height: 32,
+          minWidth: 104,
+        }}
+      >
+        {PDF_APPEARANCE_MODES.map((mode) => (
+          <option key={mode} value={mode} style={PDF_APPEARANCE_OPTION_STYLE}>
+            {tr(`reader_pdf_appearance_${mode}`)}
+          </option>
+        ))}
+      </select>
+    </>),
+    read_to_here: (<>
+      <button
+        title={buttonHint('mark_read', readPage > 0 ? tr('reader_read_to_page', {page: readPage}) : tr('reader_mark_read_to_here'))}
+        style={{
+          background:  readPage > 0 && page <= readPage ? 'rgba(34,197,94,0.3)' : 'transparent',
+          border:      '1px solid rgba(34,197,94,0.6)', borderRadius: 8,
+          color:       readPage > 0 && page <= readPage ? '#9ce7b7' : 'inherit',
+          cursor:      'pointer', padding: '4px 10px', fontSize: 12,
+          fontWeight:  readPage > 0 && page <= readPage ? 'bold' : 'normal',
+        }}
+        onClick={limitAwareMarkRead}
+      >
+        ✓ {tr('reader_read_to_here')}
+      </button>
+    </>),
+    exact_read_marker: (<>
+      <button
+        title={showReadMarker ? tr("reader_move_exact_marker") : tr("reader_place_exact_marker")}
+        aria-label={tr("reader_set_exact_marker")}
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          minWidth: 34,
+          minHeight: 30,
+          padding: '4px 10px',
+          fontSize: 12,
+          fontWeight: 400,
+          borderRadius: 8,
+          cursor: 'pointer',
+          background: showReadMarker ? 'rgba(14,165,233,0.22)' : 'rgba(255,255,255,0.03)',
+          color: showReadMarker ? 'rgb(125,211,252)' : 'inherit',
+          border: showReadMarker ? '1px solid rgba(14,165,233,0.75)' : '1px solid rgba(180,180,180,0.32)',
+          boxShadow: showReadMarker ? '0 0 0 1px rgba(14,165,233,0.12) inset' : 'none',
+        }}
+        onClick={limitAwareMarkReadAnchor}
+      >
+        {tr('reader_exact_read_marker')}
+      </button>
+    </>),
+    links_back: (<>
+      <button
+        type="button"
+        aria-pressed={clickableLinks}
+        title={clickableLinks ? tr("reader_links_disable") : tr("reader_links_enable")}
+        onClick={() => setClickableLinks(value => !value)}
+        style={{
+          background: clickableLinks ? 'rgba(59,130,246,0.22)' : 'rgba(255,255,255,0.03)',
+          border: clickableLinks ? '1px solid rgba(96,165,250,0.78)' : '1px solid rgba(180,180,180,0.32)',
+          borderRadius: 8,
+          color: clickableLinks ? 'rgb(147,197,253)' : 'inherit',
+          cursor: 'pointer',
+          padding: '4px 10px',
+          fontSize: 12,
+          fontWeight: clickableLinks ? 700 : 400,
+        }}
+      >
+        {tr('reader_links_state', { state: clickableLinks ? tr('reader_on') : tr('reader_off') })}
+      </button>
+      <button
+        type="button"
+        disabled={linkBackHistory.length === 0 && !documentBackAvailable}
+        onClick={jumpBackFromPdfLink}
+        title={linkBackHistory.length > 0 ? tr("reader_jump_back_page", { page: linkBackHistory.at(-1).page }) : tr("reader_jump_back_hint")}
+        style={{
+          background: 'rgba(255,255,255,0.03)',
+          border: '1px solid rgba(180,180,180,0.32)',
+          borderRadius: 8,
+          color: 'inherit',
+          cursor: linkBackHistory.length > 0 || documentBackAvailable ? 'pointer' : 'default',
+          opacity: linkBackHistory.length > 0 || documentBackAvailable ? 1 : 0.48,
+          padding: '4px 10px',
+          fontSize: 12,
+        }}
+      >
+        ↩ {tr('reader_jump_back')}
+      </button>
+    </>),
+    page_links: (<>
+      <PdfPageLinks linksState={pageLinksState} tr={tr} />
+    </>),
+    read_progress: (<>
+      <span
+        title={totalPages > 0 ? tr("reader_read_progress_pages", { read: readPage, total: totalPages }) : tr("reader_read_progress")}
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 8,
+          padding: '6px 8px',
+          borderRadius: 10,
+          background: 'rgba(20,20,20,0.45)',
+          border: '1px solid rgba(120,120,120,0.35)',
+        }}
+      >
+        <span style={{ minWidth: 36, textAlign: 'right', fontWeight: 'bold', fontSize: 12 }}>
+          {progressPct}%
+        </span>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+          {Array.from({ length: progressSegments }).map((_, idx) => (
+            <span
+              key={idx}
+              style={{
+                width: 14,
+                height: 20,
+                borderRadius: 4,
+                background: idx < filledSegments ? 'rgba(14,165,233,0.85)' : 'rgba(80,80,80,0.28)',
+                border: idx < filledSegments ? '1px solid rgba(14,165,233,0.95)' : '1px solid rgba(130,130,130,0.55)',
+                boxSizing: 'border-box',
+              }}
+            />
+          ))}
+        </span>
+      </span>
+    </>),
+    annotation_style: (<>
+      <label style={{display: 'inline-flex', alignItems: 'center', gap: 6}}>
+        {tr('reader_annotation_style')}
+        <select aria-label={tr('reader_annotation_style')} value={markStyle}
+          title={tr('reader_annotation_style_help')}
+          onChange={event => {
+            markStyleRef.current = event.target.value;
+            setMarkStyle(event.target.value);
+          }}>
+          {ANNOTATION_STYLES.map(style => <option key={style} value={style}>
+            {tr(`reader_style_${style}`)}
+          </option>)}
+        </select>
+      </label>
+    </>),
+    mark_selection: (<>
+      <button type="button" onMouseDown={event => event.preventDefault()}
+        title={buttonHint('highlight', tr('reader_annotation_style_help'))}
+        onClick={() => makeHighlight(window.getSelection(), hlColorRef.current)}>
+        {tr('reader_mark_selection')}
+      </button>
+    </>),
+    default_annotation_color: (<>
+      <button
+        aria-label={tr('reader_default_annotation_color')}
+        title={tr('reader_default_annotation_color_help')}
+        onMouseDown={e => e.preventDefault()}
+        onClick={() => openHighlightColorPicker(null, true)}
+        style={{ background: 'transparent', border: '1px solid rgba(138,138,138,0.4)',
+          color: '#ddd', borderRadius: 6, padding: '5px 8px', cursor: 'pointer' }}
+      >
+        <span aria-hidden="true" style={{ display: 'inline-block', width: 12, height: 12,
+          background: highlightSolidColor(defaultHighlightColor), borderRadius: 3, marginRight: 6 }} />
+        {tr('reader_default_annotation_color')}
+      </button>
+    </>),
+    palette: (<>
+      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, padding: '2px 4px' }}>
+        {Object.keys(HL_COLORS).map(c => (
+          <button
+            key={c}
+            aria-label={tr('reader_use_highlight_color', { color: tr(`reader_color_${c}`) })}
+            aria-pressed={hlColor === c}
+            title={tr('reader_highlight_color', { color: tr(`reader_color_${c}`) })}
+            onMouseDown={(e) => {
+              e.preventDefault();
+            }}
+            onClick={() => pickHighlightColor(c, true)}
+            style={{
+              background:  HL_SOLID[c],
+              border:      hlColor === c ? '2px solid white' : '2px solid transparent',
+              width: 22, height: 22, minHeight: 22,
+              borderRadius: 6, padding: 0, cursor: 'pointer',
+              boxShadow: hlColor === c ? '0 0 0 2px rgba(255,255,255,0.12)' : 'none',
+            }}
+          />
+        ))}
+      </span>
+    </>),
+    more_colors: (<>
+      <button
+        title={`${tr('reader_choose_annotation_color')} (${highlightSolidColor(hlColor)})`}
+        onMouseDown={e => e.preventDefault()}
+        onClick={() => openHighlightColorPicker()}
+        style={{ background: 'transparent', border: '1px solid rgba(138,138,138,0.4)',
+          color: '#ddd', borderRadius: 6, padding: '5px 8px', cursor: 'pointer' }}
+      >
+        <span aria-hidden="true" style={{ display: 'inline-block', width: 12, height: 12,
+          background: highlightSolidColor(hlColor), borderRadius: 3, marginRight: 6 }} />
+        {tr('reader_more_colors')}
+      </button>
+    </>),
+    highlight_when_extracting: (<>
+      <label style={{
+        fontSize: 12,
+        cursor: 'pointer',
+        display: 'flex',
+        alignItems: 'center',
+        gap: 6,
+        padding: '6px 10px',
+        borderRadius: 999,
+        background: 'rgba(255,255,255,0.04)',
+        border: '1px solid rgba(255,255,255,0.08)',
+      }}>
+        <input
+          type="checkbox"
+          checked={autoHighlight}
+          onChange={e => applyAutoHighlightSetting(e.target.checked)}
+        />
+        {tr('reader_highlight_when_extracting')}
+      </label>
+    </>),
+    extract: (<>
+      {!controlsCollapsed && <button type="button" title={buttonHint('extract')} onMouseDown={event => event.preventDefault()} onClick={() => window.incrementoHandleExtractShortcut?.(0)}>{tr('reader_extract')}</button>}
+    </>),
+    snapshot: (<>
+      <PdfSnapshotButton mode={snapshotMode} tr={tr} onToggle={() => {
+        paintPdfSnapshotPreview(snapPreviewRef.current, null);
+        snapStartRef.current = null;
+      }} />
+    </>),
+    show_highlights: (<>
+      {!controlsCollapsed && highlightsButton}
+    </>),
+    bookmark: (<>
+      {!controlsCollapsed && <button
+        title={buttonHint('bookmark', tr('reader_bookmark_current'))}
+        onClick={addBookmark}
+      >
+        &#9733; {tr('reader_bookmark')}
+      </button>}
+    </>),
+    show_bookmarks: (<>
+      <button
+        title={tr("reader_show_bookmarks")}
+        style={{
+          background: showBookmarksPanel ? 'rgba(250,204,21,0.18)' : 'transparent',
+          border: showBookmarksPanel ? '1px solid rgba(250,204,21,0.55)' : '1px solid #555',
+          borderRadius: 8,
+          color: showBookmarksPanel ? 'rgb(234,179,8)' : 'inherit',
+          cursor: 'pointer',
+          padding: '4px 10px',
+          fontSize: 12,
+          fontWeight: showBookmarksPanel ? 'bold' : 'normal',
+        }}
+        onClick={() => {
+          refreshBookmarks();
+          setShowBookmarksPanel(o => !o);
+        }}
+      >
+        {tr('reader_bookmarks_count', { count: bookmarks.length })}
+      </button>
+    </>),
+    review_due: (<>
+      <button onClick={() => window.pycmd(`incremento_pdf_due_review:${cardIdRef.current}:${pageRef.current}`)}>
+        &#x1F9E0; {tr('reader_review_due')}
+      </button>
+    </>),
+    review_all: (<>
+      {!controlsCollapsed && <button
+        title={buttonHint('review_all', tr('reader_review_all_tooltip'))}
+        onClick={() => window.pycmd(`incremento_pdf_review_all:${cardIdRef.current}:${pageRef.current}`)}
+      >
+        &#x25B6; {tr('reader_review_all')}
+      </button>}
+    </>),
+    reading_limit: (<>
+      <button onClick={() => window.pycmd(`incremento_pdf_limit_settings:${cardIdRef.current}`)}>
+        &#x1F4D6; {tr('reader_reading_limit')}
+      </button>
+    </>),
+    regenerate_cover: (<>
+      <button onClick={() => window.pycmd(`incremento_pdf_regenerate_cover:${cardIdRef.current}`)}>
+        {tr('reader_regenerate_cover')}
+      </button>
+    </>),
+    open_all_in_browser: (<>
+      <button
+        title={tr("reader_open_all_cards")}
+        onClick={() => window.pycmd('incremento_open_all_pdf_cards:' + cardIdRef.current)}
+      >
+        {tr('reader_open_all_in_browser')}
+      </button>
+    </>),
+    page_cards: (<>
+      {pageCards.length === 0 && (toolbarEdit || toolbar?.active) && (
+        <button disabled>{tr('reader_page_cards_count', {count: 0})}</button>
+      )}
+      {pageCards.length > 0 && (
+        <button
+          title={plural('reader_page_cards_tooltip', pageCards.length)}
+          onClick={() => window.pycmd('incremento_open_page_cards:' + JSON.stringify(
+            pageCards
+              .map((card) => Number(card.note_id || 0))
+              .filter((noteId) => Number.isInteger(noteId) && noteId > 0),
+          ))}
+          style={{
+            background:  'rgba(74,144,217,0.12)',
+            border:      '1px solid rgba(74,144,217,0.6)', borderRadius: 8,
+            color:       'rgb(74,144,217)', cursor: 'pointer',
+            padding:     '4px 10px', fontSize: 12, fontWeight: 'bold',
+          }}
+        >
+          &#x1F4C4; {tr('reader_page_cards_count', { count: pageCards.length })}
+        </button>
+      )}
+    </>),
+    add_card: (<>
+      <button onClick={() => window.pycmd('incremento_open_add_card')}>
+        &#43; {tr('reader_add_card')}
+      </button>
+    </>),
+    finished_reading: (<>
+      <button
+        title={tr("reader_finished_tooltip")}
+        style={{
+          background:  'transparent',
+          border:      '1px solid rgba(220,50,50,0.45)', borderRadius: 8,
+          color:       'rgba(220,70,70,0.9)', cursor: 'pointer',
+          padding:     '4px 10px', fontSize: 12,
+        }}
+        onClick={() => {
+          if (window.confirm(tr("reader_finished_confirm"))) {
+            window.pycmd('incremento_pdf_finished:' + cardIdRef.current);
+          }
+        }}
+      >
+        ✓ {tr('reader_finished_reading')}
+      </button>
+    </>),
+  };
+  const allowCustom = !readingOnly && hasPdfCard;
+  const layout = toolbarEdit?.layout ?? toolbar;
+  const personal = allowCustom && !controlsCollapsed && layout?.active;
+  const shown = toolbarEdit?.visible ?? controlVisibility;
+  const editButton = (
+    <button type="button" onClick={() => {
+      const initial = toolbar ?? {items: Object.keys(toolbarTools), breaks: ['read_to_here', 'annotation_style', 'review_due']};
+      setToolbarEdit({layout: {...initial, active: allowCustom}, selected: initial.items[0], visible: controlVisibility});
+      if (controlsRef.current) controlsRef.current.scrollTop = 0;
+    }} title={tr('reader_customize_controls')} style={{padding: '3px 9px'}}>
+      {tr('reader_edit_toolbar')}
+    </button>
+  );
+
+  function saveToolbar() {
+    setControlVisibility(shown);
+    if (allowCustom) {
+      setToolbar(layout);
+      window.pycmd('incremento_pdf_controls:' + JSON.stringify({cardId: Number(cardIdRef.current), toolbar: layout}));
+    }
+    setToolbarEdit(null);
+    if (savedCollapsed) applyControlsCollapsed(false);
+  }
+
+
   return (
     <div
       className={readingOnly ? 'incremento-pdf-reading-only' : undefined}
@@ -2261,8 +2847,28 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
         #pdf-controls .reader-zoom { margin-left: auto; }
         #pdf-controls .reader-primary-actions { border-bottom: 1px solid #454545; padding-bottom: 8px; }
         #pdf-controls .reader-mark-read { background: #17452e; border: 1px solid #328059; color: #9ce7b7; }
-        #pdf-controls .reader-status-row { justify-content: space-between; font-size: 12px; }
-        #pdf-controls .reader-status-row button { background: transparent; border-color: transparent; }
+        #pdf-controls .reader-status-row { justify-content: space-between; font-size: 12px; color: #c8c8cf; }
+        #pdf-controls .reader-essential-controls button:not(.reader-mark-read),
+        #pdf-controls .reader-personal button:not([aria-pressed]),
+        #pdf-controls .reader-expanded-group button:not([aria-pressed]) {
+          background: #333338; border: 1px solid #62626a; border-radius: 6px; padding: 3px 8px;
+        }
+        #pdf-controls .reader-personal { padding: 8px 0; }
+        #pdf-controls .reader-personal button { font-size: 12px; }
+        #pdf-controls button:disabled { opacity: .48; }
+        #pdf-controls button:focus-visible { outline: 2px solid #86caff; outline-offset: 1px; }
+        #pdf-controls .reader-personal .reader-control-cluster > .reader-control-cluster button:enabled:hover,
+        #pdf-controls .reader-essential-controls button:enabled:hover,
+        #pdf-controls .reader-expanded-group button:enabled:hover { background-color: #474750; border-color: #92929c; }
+        #pdf-controls .reader-essential-controls button[aria-expanded=true],
+        #pdf-controls .reader-expanded-group button[aria-expanded=true],
+        #pdf-controls .reader-status-row button[aria-pressed=true] { background: #20394f; border-color: #487da5; color: #bde2ff; }
+        #pdf-controls .reader-essential-controls button.reader-quick-mark {
+          background: #343438; border-color: #515157; font-weight: 600;
+        }
+        #pdf-controls .reader-quick-mark span { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 6px; vertical-align: middle; }
+        #pdf-controls .reader-status-row button { font-size: 12px; }
+
         #pdf-controls .reader-progress { display: flex; flex-direction: column; gap: 4px; min-width: 140px; color: #c8c8cf; }
         #pdf-controls .reader-progress-track { display: block; height: 4px; width: 100%; background: #444; border-radius: 3px; }
         #pdf-controls .reader-progress-track > span { display: block; height: 100%; background: #6bc694; border-radius: 3px; }
@@ -2350,10 +2956,10 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
           <div className="reader-essential-controls">
             <div className="reader-control-row reader-navigation">
               <button type="button" disabled={!contentsReady} onClick={openContents}
-                title={tr('reader_contents_hint')} aria-haspopup="dialog">{tr('reader_contents')}</button>
-              <button type="button" onClick={openFind}>{tr('reader_search')}</button>
+                title={buttonHint('contents', tr('reader_contents_hint'))} aria-haspopup="dialog">{tr('reader_contents')}</button>
+              <button type="button" onClick={openFind} title={buttonHint('search')}>{tr('reader_search')}</button>
               <span className="reader-control-cluster">
-                <button aria-label={tr('reader_previous_pdf_page')} onClick={() => limitAwareNav(-1)}>← {tr('reader_prev_short')}</button>
+                <button aria-label={tr('reader_previous_pdf_page')} title={buttonHint('previous')} onClick={() => limitAwareNav(-1)}>← {tr('reader_prev_short')}</button>
                 {pageJumpEditing ? (
                   <label className="reader-control-cluster">{tr('reader_pdf_page')}
                     <input ref={pageJumpInputRef} aria-label={tr('reader_pdf_page_number')} type="number"
@@ -2366,33 +2972,40 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
                     <span>/ {totalPages}</span>
                   </label>
                 ) : <button type="button" disabled={!totalPages} onClick={openPageJump} title={pageLocationTitle}>{pageLocationText}</button>}
-                <button aria-label={tr('reader_next_pdf_page')} onClick={() => limitAwareNav(1)}>{tr('reader_next_short')} →</button>
+                <button aria-label={tr('reader_next_pdf_page')} title={buttonHint('next')} onClick={() => limitAwareNav(1)}>{tr('reader_next_short')} →</button>
               </span>
               <span className="reader-control-cluster reader-zoom">
-                <button aria-label={tr('reader_zoom_out')} onClick={() => adjustZoom(-1)}>−</button>
+                <button aria-label={tr('reader_zoom_out')} title={buttonHint('zoom_out')} onClick={() => adjustZoom(-1)}>−</button>
                 {zoomInput}
-                <button aria-label={tr('reader_zoom_in')} onClick={() => adjustZoom(1)}>+</button>
+                <button aria-label={tr('reader_zoom_in')} title={buttonHint('zoom_in')} onClick={() => adjustZoom(1)}>+</button>
                 <button type="button" aria-label={tr('reader_fit_width')} title={tr('reader_fit_width_hint')}
                   disabled={!totalPages} onClick={fitWidth}>{tr('reader_fit_width')}</button>
               </span>
             </div>
             <div className="reader-control-row reader-primary-actions">
               <button type="button" className="reader-mark-read" aria-label={tr('reader_read_to_here')}
-                aria-pressed={readPage > 0 && page <= readPage} onClick={limitAwareMarkRead}>✓ {tr('reader_read_to_here')}</button>
+                title={buttonHint('mark_read')} aria-pressed={readPage > 0 && page <= readPage} onClick={limitAwareMarkRead}>✓ {tr('reader_read_to_here')}</button>
+              {hasPdfCard && <>
+                <button type="button" className="reader-quick-mark" aria-label={tr(`reader_style_${markStyle}`)}
+                  aria-description={tr('reader_mark_selection')}
+                  title={buttonHint('highlight', tr('reader_annotation_style_help'))}
+                  onMouseDown={event => event.preventDefault()} onClick={() => makeHighlight(window.getSelection(), defaultHighlightColorRef.current)}>
+                  <span aria-hidden="true" style={{background: highlightSolidColor(defaultHighlightColor)}} />
+                  {tr(`reader_style_${markStyle}`)}
+                </button>
+                <button type="button" aria-expanded={compactPanel === 'annotation'} aria-controls="pdf-secondary-controls"
+                  onClick={() => setCompactPanel(value => value === 'annotation' ? null : 'annotation')}>{tr('reader_annotate')}</button>
+                {highlightsButton}
+              </>}
               <button type="button" aria-label={tr('reader_extract')} onMouseDown={event => event.preventDefault()}
-                onClick={() => window.incrementoHandleExtractShortcut?.(0)}>{tr('reader_extract')}</button>
-              <button type="button" aria-label={tr('reader_bookmark')} title={tr('reader_bookmark_current')} onClick={addBookmark}>☆ {tr('reader_bookmark')}</button>
-              <button type="button" aria-expanded={compactPanel === 'annotation'} aria-controls="pdf-secondary-controls"
-                onClick={() => setCompactPanel(value => value === 'annotation' ? null : 'annotation')}>{tr('reader_annotate')}</button>
-              {!readingOnly && <>
-                <button type="button" aria-label={tr('reader_review_all')} title={tr('reader_review_all_tooltip')}
+                title={buttonHint('extract')} onClick={() => window.incrementoHandleExtractShortcut?.(0)}>{tr('reader_extract')}</button>
+              <button type="button" aria-label={tr('reader_bookmark')} title={buttonHint('bookmark', tr('reader_bookmark_current'))} onClick={addBookmark}>☆ {tr('reader_bookmark')}</button>
+              {!readingOnly && <span className="reader-control-cluster">
+                <button type="button" aria-label={tr('reader_review_all')} title={buttonHint('review_all', tr('reader_review_all_tooltip'))}
                   onClick={() => window.pycmd(`incremento_pdf_review_all:${cardIdRef.current}:${pageRef.current}`)}>{tr('reader_review_all')}</button>
                 <button type="button" aria-label={tr('reader_review_cards')} aria-expanded={compactPanel === 'review'}
                   aria-controls="pdf-secondary-controls" onClick={() => setCompactPanel(value => value === 'review' ? null : 'review')}>▾</button>
-              </>}
-              <button type="button" aria-expanded={compactPanel === 'more'} aria-controls="pdf-secondary-controls"
-                onClick={() => setCompactPanel(value => value === 'more' ? null : 'more')}>{tr('reader_more')}</button>
-              <button type="button" onClick={() => applyControlsCollapsed(false)} aria-expanded="false">{tr('reader_show_controls')}</button>
+              </span>}
             </div>
             <div className="reader-control-row reader-status-row">
               <span className="reader-control-cluster">
@@ -2411,6 +3024,9 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
                 <span className="reader-progress-track" role="progressbar" aria-label={tr('reader_read_progress')}
                   aria-valuemin="0" aria-valuemax="100" aria-valuenow={progressPct}><span style={{width: `${progressPct}%`}} /></span>
               </span>
+              <button type="button" aria-expanded={compactPanel === 'more'} aria-controls="pdf-secondary-controls"
+                onClick={() => setCompactPanel(value => value === 'more' ? null : 'more')}>{tr('reader_more')}</button>
+              <button type="button" onClick={() => applyControlsCollapsed(false)} aria-expanded="false">{tr('reader_show_controls')}</button>
             </div>
           </div>
         )}
@@ -2585,7 +3201,7 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
               </select>
               {focusButton}
               {referenceToolbar}
-              <button type="button" onClick={() => setShowControlChooser(true)}>{tr('reader_customize_controls')}</button>
+              {editButton}
               <button type="button" onClick={limitAwareMarkReadAnchor} title={tr('reader_place_exact_marker')}>{tr('reader_exact_read_marker')}</button>
               {!readingOnly && <>
                 <button type="button" onClick={() => window.pycmd(`incremento_pdf_limit_settings:${cardIdRef.current}`)}>{tr('reader_reading_limit')}</button>
@@ -2593,240 +3209,67 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
               </>}
             </div>}
             {!controlsCollapsed && <>
-            <div style={{ display: 'flex', justifyContent: 'flex-end', flexWrap: 'wrap', gap: 6, marginBottom: 4 }}>
-              {focusButton}
-              {referenceToolbar}
-              <button
-                type="button"
-                onClick={() => setShowControlChooser(true)}
-                title={tr("reader_choose_controls")}
-                style={{ padding: '2px 9px', fontSize: 11 }}
-              >
-                {tr('reader_customize_controls')}
-              </button>
-              <button
-                type="button"
-                onClick={() => applyControlsCollapsed(true)}
-                aria-expanded="true"
-                title={tr("reader_minimize_controls")}
-                style={{
-                  border: '1px solid rgba(180,180,180,0.35)',
-                  background: 'rgba(255,255,255,0.04)',
-                  color: 'rgba(235,235,235,0.82)',
-                  padding: '2px 9px',
-                  fontSize: 11,
-                }}
-              >
-                {tr('reader_minimize_controls_label')}
-              </button>
-            </div>
-
-        {/* ── Row 1: Reader status and navigation ── */}
+            {!toolbarEdit && (
+              <div style={{ display: 'flex', justifyContent: 'flex-end', flexWrap: 'wrap', gap: 6, marginBottom: 4 }}>
+                {focusButton}
+                {referenceToolbar}
+                {editButton}
+                <button
+                  type="button"
+                  onClick={() => applyControlsCollapsed(true)}
+                  aria-expanded="true"
+                  title={tr("reader_minimize_controls")}
+                  style={{
+                    border: '1px solid rgba(180,180,180,0.35)',
+                    background: 'rgba(255,255,255,0.04)',
+                    color: 'rgba(235,235,235,0.82)',
+                    padding: '2px 9px',
+                    fontSize: 11,
+                  }}
+                >
+                  {tr('reader_minimize_controls_label')}
+                </button>
+              </div>
+            )}
+            {(toolbarEdit || personal) && <PdfToolbarEditor
+              tools={toolbarTools} tr={tr} layout={layout} edit={toolbarEdit} setEdit={setToolbarEdit}
+              groups={CONTROL_GROUPS.filter(([key]) => pdfReaderGroups(readingOnly).includes(key))}
+              allowCustom={allowCustom} onSave={saveToolbar} />}
         <div className="reader-expanded-rows" style={{marginBottom: 6}}>
-          {controlVisibility.navigation && <div className="reader-expanded-group" role="group" aria-label={tr('reader_navigation')} style={TOOLBAR_GROUP_STYLE}>
+          {!personal && shown.navigation && <div className="reader-expanded-group" role="group" aria-label={tr('reader_navigation')} style={TOOLBAR_GROUP_STYLE}>
             <span className="reader-expanded-heading">{tr('reader_navigation')}</span>
             <div className="reader-expanded-body">
             <div style={TOOLBAR_STACK_STYLE}>
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-                <button type="button" disabled={!contentsReady} onClick={openContents}
-                  title={tr('reader_contents_hint')} aria-haspopup="dialog">
-                  {tr('reader_contents')}
-                </button>
-                <button type="button" onClick={openFind}>{tr('reader_search')}</button>
-                <button
-                  aria-label={tr("reader_previous_pdf_page")}
-                  onClick={() => limitAwareNav(-1)}
-                >
-                  &#8592; {tr('reader_prev_short')}
-                </button>
-                {pageJumpEditing ? (
-                  <span style={{ minWidth: 170, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6, fontSize: 15, fontWeight: 700 }}>
-                    <span>{tr('reader_pdf_page')}</span>
-                    <input
-                      ref={pageJumpInputRef}
-                      aria-label={tr("reader_pdf_page_number")}
-                      type="number"
-                      min="1"
-                      max={totalPages || undefined}
-                      value={pageJumpValue}
-                      onChange={(event) => setPageJumpValue(event.target.value)}
-                      onBlur={commitPageJump}
-                      onKeyDown={(event) => {
-                        if (event.key === 'Enter') {
-                          event.preventDefault();
-                          commitPageJump();
-                        } else if (event.key === 'Escape') {
-                          event.preventDefault();
-                          cancelPageJump();
-                        }
-                      }}
-                      style={{
-                        width: 64,
-                        height: 30,
-                        boxSizing: 'border-box',
-                        textAlign: 'center',
-                        fontSize: 15,
-                        fontWeight: 700,
-                        color: '#f4f4f5',
-                        background: 'rgba(255,255,255,0.08)',
-                        border: '1px solid rgba(180,180,180,0.46)',
-                        borderRadius: 8,
-                        outline: 'none',
-                      }}
-                    />
-                    <span>/ {totalPages}</span>
-                  </span>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={!totalPages}
-                    onClick={openPageJump}
-                    title={totalPages > 0 ? pageLocationTitle : undefined}
-                    style={{
-                      minWidth: 170,
-                      height: 32,
-                      padding: '0 8px',
-                      textAlign: 'center',
-                      fontSize: 15,
-                      fontWeight: 700,
-                      color: 'inherit',
-                      background: 'transparent',
-                      border: '1px solid transparent',
-                      borderRadius: 8,
-                      cursor: totalPages > 0 ? 'pointer' : 'default',
-                    }}
-                  >
-                    {pageLocationText}
-                  </button>
-                )}
-                <button
-                  aria-label={tr("reader_next_pdf_page")}
-                  onClick={() => limitAwareNav(1)}
-                >
-                  {tr('reader_next_short')} &#8594;
-                </button>
+                {toolbarTools.contents}
+                {toolbarTools.search}
+                {toolbarTools.page}
               </span>
             </div>
             <span style={TOOLBAR_SEPARATOR_STYLE} />
             <div style={TOOLBAR_STACK_STYLE}>
               <span style={TOOLBAR_LABEL_STYLE}>{tr('reader_zoom')}</span>
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-                <button aria-label={tr("reader_zoom_out")} onClick={() => adjustZoom(-1)}>
-                  &#8722;
-                </button>
-                {zoomInput}
-                <button aria-label={tr("reader_zoom_in")} onClick={() => adjustZoom(1)}>
-                  &#43;
-                </button>
-                <button type="button" aria-label={tr('reader_fit_width')} title={tr('reader_fit_width_hint')}
-                  disabled={!totalPages} onClick={fitWidth}>{tr('reader_fit_width')}</button>
+                {toolbarTools.zoom}
+                {toolbarTools.fit_width}
               </span>
             </div>
             <span style={TOOLBAR_SEPARATOR_STYLE} />
             <div style={TOOLBAR_STACK_STYLE}>
-              <label htmlFor="pdf-appearance-mode" style={TOOLBAR_LABEL_STYLE}>
-                {tr('reader_pdf_appearance')}
-              </label>
-              <select
-                id="pdf-appearance-mode"
-                aria-label={tr("reader_pdf_appearance")}
-                title={tr("reader_pdf_appearance_hint")}
-                value={appearanceMode}
-                onChange={(event) => applyAppearanceMode(event.target.value)}
-                style={{
-                  ...PDF_APPEARANCE_SELECT_STYLE,
-                  height: 32,
-                  minWidth: 104,
-                }}
-              >
-                {PDF_APPEARANCE_MODES.map((mode) => (
-                  <option key={mode} value={mode} style={PDF_APPEARANCE_OPTION_STYLE}>
-                    {tr(`reader_pdf_appearance_${mode}`)}
-                  </option>
-                ))}
-              </select>
+              {toolbarTools.pdf_appearance}
             </div>
             </div>
           </div>}
 
-          {controlVisibility.reading && <div className="reader-expanded-group" role="group" aria-label={tr('reader_reading')} style={TOOLBAR_GROUP_STYLE}>
+          {!personal && shown.reading && <div className="reader-expanded-group" role="group" aria-label={tr('reader_reading')} style={TOOLBAR_GROUP_STYLE}>
             <span className="reader-expanded-heading">{tr('reader_reading')}</span>
             <div className="reader-expanded-body">
             <div style={TOOLBAR_STACK_STYLE}>
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <button
-                  title={readPage > 0 ? tr("reader_read_to_page", { page: readPage }) : tr("reader_mark_read_to_here")}
-                  style={{
-                    background:  readPage > 0 && page <= readPage ? 'rgba(34,197,94,0.3)' : 'transparent',
-                    border:      '1px solid rgba(34,197,94,0.6)', borderRadius: 8,
-                    color:       readPage > 0 && page <= readPage ? '#9ce7b7' : 'inherit',
-                    cursor:      'pointer', padding: '4px 10px', fontSize: 12,
-                    fontWeight:  readPage > 0 && page <= readPage ? 'bold' : 'normal',
-                  }}
-                  onClick={limitAwareMarkRead}
-                >
-                  ✓ {tr('reader_read_to_here')}
-                </button>
-                <button
-                  title={showReadMarker ? tr("reader_move_exact_marker") : tr("reader_place_exact_marker")}
-                  aria-label={tr("reader_set_exact_marker")}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    minWidth: 34,
-                    minHeight: 30,
-                    padding: '4px 10px',
-                    fontSize: 12,
-                    fontWeight: 400,
-                    borderRadius: 8,
-                    cursor: 'pointer',
-                    background: showReadMarker ? 'rgba(14,165,233,0.22)' : 'rgba(255,255,255,0.03)',
-                    color: showReadMarker ? 'rgb(125,211,252)' : 'inherit',
-                    border: showReadMarker ? '1px solid rgba(14,165,233,0.75)' : '1px solid rgba(180,180,180,0.32)',
-                    boxShadow: showReadMarker ? '0 0 0 1px rgba(14,165,233,0.12) inset' : 'none',
-                  }}
-                  onClick={limitAwareMarkReadAnchor}
-                >
-                  {tr('reader_exact_read_marker')}
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={clickableLinks}
-                  title={clickableLinks ? tr("reader_links_disable") : tr("reader_links_enable")}
-                  onClick={() => setClickableLinks(value => !value)}
-                  style={{
-                    background: clickableLinks ? 'rgba(59,130,246,0.22)' : 'rgba(255,255,255,0.03)',
-                    border: clickableLinks ? '1px solid rgba(96,165,250,0.78)' : '1px solid rgba(180,180,180,0.32)',
-                    borderRadius: 8,
-                    color: clickableLinks ? 'rgb(147,197,253)' : 'inherit',
-                    cursor: 'pointer',
-                    padding: '4px 10px',
-                    fontSize: 12,
-                    fontWeight: clickableLinks ? 700 : 400,
-                  }}
-                >
-                  {tr('reader_links_state', { state: clickableLinks ? tr('reader_on') : tr('reader_off') })}
-                </button>
-                <button
-                  type="button"
-                  disabled={linkBackHistory.length === 0 && !documentBackAvailable}
-                  onClick={jumpBackFromPdfLink}
-                  title={linkBackHistory.length > 0 ? tr("reader_jump_back_page", { page: linkBackHistory.at(-1).page }) : tr("reader_jump_back_hint")}
-                  style={{
-                    background: 'rgba(255,255,255,0.03)',
-                    border: '1px solid rgba(180,180,180,0.32)',
-                    borderRadius: 8,
-                    color: 'inherit',
-                    cursor: linkBackHistory.length > 0 || documentBackAvailable ? 'pointer' : 'default',
-                    opacity: linkBackHistory.length > 0 || documentBackAvailable ? 1 : 0.48,
-                    padding: '4px 10px',
-                    fontSize: 12,
-                  }}
-                >
-                  ↩ {tr('reader_jump_back')}
-                </button>
-                <PdfPageLinks linksState={pageLinksState} tr={tr} />
+                {toolbarTools.read_to_here}
+                {toolbarTools.exact_read_marker}
+                {toolbarTools.links_back}
+                {toolbarTools.page_links}
                 {readPage > 0 && (
                   <span style={{
                     fontSize: 11,
@@ -2843,37 +3286,7 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
               </span>
             </div>
             <span style={TOOLBAR_SEPARATOR_STYLE} />
-            <span
-              title={totalPages > 0 ? tr("reader_read_progress_pages", { read: readPage, total: totalPages }) : tr("reader_read_progress")}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 8,
-                padding: '6px 8px',
-                borderRadius: 10,
-                background: 'rgba(20,20,20,0.45)',
-                border: '1px solid rgba(120,120,120,0.35)',
-              }}
-            >
-              <span style={{ minWidth: 36, textAlign: 'right', fontWeight: 'bold', fontSize: 12 }}>
-                {progressPct}%
-              </span>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
-                {Array.from({ length: progressSegments }).map((_, idx) => (
-                  <span
-                    key={idx}
-                    style={{
-                      width: 14,
-                      height: 20,
-                      borderRadius: 4,
-                      background: idx < filledSegments ? 'rgba(14,165,233,0.85)' : 'rgba(80,80,80,0.28)',
-                      border: idx < filledSegments ? '1px solid rgba(14,165,233,0.95)' : '1px solid rgba(130,130,130,0.55)',
-                      boxSizing: 'border-box',
-                    }}
-                  />
-                ))}
-              </span>
-            </span>
+            {toolbarTools.read_progress}
             </div>
           </div>}
         </div>
@@ -2881,229 +3294,61 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
             </>}
         {/* ── Row 4: Tools + card management ── */}
         <div className="reader-expanded-rows">
-          {hasPdfCard && (controlsCollapsed ? compactPanel === 'annotation' : controlVisibility.annotation) && (
+          {hasPdfCard && (controlsCollapsed ? compactPanel === 'annotation' : !personal && shown.annotation) && (
             <div className="reader-expanded-group" role="group" aria-label={tr('reader_annotation_capture')} style={TOOLBAR_GROUP_STYLE}>
               <span className="reader-expanded-heading">{tr('reader_annotation_capture')}</span>
             <div className="reader-expanded-body">
               <div style={TOOLBAR_STACK_STYLE}>
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                  <label style={{display: 'inline-flex', alignItems: 'center', gap: 6}}>
-                    {tr('reader_annotation_style')}
-                    <select aria-label={tr('reader_annotation_style')} value={markStyle}
-                      title={tr('reader_annotation_style_help')}
-                      onChange={event => {
-                        markStyleRef.current = event.target.value;
-                        setMarkStyle(event.target.value);
-                      }}>
-                      {ANNOTATION_STYLES.map(style => <option key={style} value={style}>
-                        {tr(`reader_style_${style}`)}
-                      </option>)}
-                    </select>
-                  </label>
-                  <button type="button" onMouseDown={event => event.preventDefault()}
-                    title={tr('reader_annotation_style_help')}
-                    onClick={() => makeHighlight(window.getSelection(), hlColorRef.current)}>
-                    {tr('reader_mark_selection')}
-                  </button>
-                  <button
-                    aria-label={tr('reader_default_annotation_color')}
-                    title={tr('reader_default_annotation_color_help')}
-                    onMouseDown={e => e.preventDefault()}
-                    onClick={() => openHighlightColorPicker(null, true)}
-                    style={{ background: 'transparent', border: '1px solid rgba(138,138,138,0.4)',
-                      color: '#ddd', borderRadius: 6, padding: '5px 8px', cursor: 'pointer' }}
-                  >
-                    <span aria-hidden="true" style={{ display: 'inline-block', width: 12, height: 12,
-                      background: highlightSolidColor(defaultHighlightColor), borderRadius: 3, marginRight: 6 }} />
-                    {tr('reader_default_annotation_color')}
-                  </button>
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, padding: '2px 4px' }}>
-                    {Object.keys(HL_COLORS).map(c => (
-                      <button
-                        key={c}
-                        aria-label={tr('reader_use_highlight_color', { color: tr(`reader_color_${c}`) })}
-                        aria-pressed={hlColor === c}
-                        title={tr('reader_highlight_color', { color: tr(`reader_color_${c}`) })}
-                        onMouseDown={(e) => {
-                          e.preventDefault();
-                        }}
-                        onClick={() => pickHighlightColor(c, true)}
-                        style={{
-                          background:  HL_SOLID[c],
-                          border:      hlColor === c ? '2px solid white' : '2px solid transparent',
-                          width: 22, height: 22, minHeight: 22,
-                          borderRadius: 6, padding: 0, cursor: 'pointer',
-                          boxShadow: hlColor === c ? '0 0 0 2px rgba(255,255,255,0.12)' : 'none',
-                        }}
-                      />
-                    ))}
-                  </span>
-                  <button
-                    title={`${tr('reader_choose_annotation_color')} (${highlightSolidColor(hlColor)})`}
-                    onMouseDown={e => e.preventDefault()}
-                    onClick={() => openHighlightColorPicker()}
-                    style={{ background: 'transparent', border: '1px solid rgba(138,138,138,0.4)',
-                      color: '#ddd', borderRadius: 6, padding: '5px 8px', cursor: 'pointer' }}
-                  >
-                    <span aria-hidden="true" style={{ display: 'inline-block', width: 12, height: 12,
-                      background: highlightSolidColor(hlColor), borderRadius: 3, marginRight: 6 }} />
-                    {tr('reader_more_colors')}
-                  </button>
-                  <label style={{
-                    fontSize: 12,
-                    cursor: 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 6,
-                    padding: '6px 10px',
-                    borderRadius: 999,
-                    background: 'rgba(255,255,255,0.04)',
-                    border: '1px solid rgba(255,255,255,0.08)',
-                  }}>
-                    <input
-                      type="checkbox"
-                      checked={autoHighlight}
-                      onChange={e => applyAutoHighlightSetting(e.target.checked)}
-                    />
-                    {tr('reader_highlight_when_extracting')}
-                  </label>
+                  {toolbarTools.annotation_style}
+                  {toolbarTools.mark_selection}
+                  {toolbarTools.default_annotation_color}
+                  {toolbarTools.palette}
+                  {toolbarTools.more_colors}
+                  {toolbarTools.highlight_when_extracting}
                 </span>
               </div>
               <span style={TOOLBAR_SEPARATOR_STYLE} />
               <div style={TOOLBAR_STACK_STYLE}>
                 <span style={TOOLBAR_LABEL_STYLE}>{tr('reader_capture')}</span>
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                  <button type="button" onMouseDown={event => event.preventDefault()} onClick={() => window.incrementoHandleExtractShortcut?.(0)}>{tr('reader_extract')}</button>
-                  <PdfSnapshotButton mode={snapshotMode} tr={tr} onToggle={() => {
-                    paintPdfSnapshotPreview(snapPreviewRef.current, null);
-                    snapStartRef.current = null;
-                  }} />
-                  <button
-                    title={tr("reader_show_highlights")}
-                    style={{
-                      background: showHighlightsPanel ? 'rgba(56,189,248,0.2)' : 'transparent',
-                      border: showHighlightsPanel ? '1px solid rgba(56,189,248,0.55)' : '1px solid #555',
-                      borderRadius: 8,
-                      color: showHighlightsPanel ? 'rgb(56,189,248)' : 'inherit',
-                      cursor: 'pointer',
-                      padding: '4px 10px',
-                      fontSize: 12,
-                      fontWeight: showHighlightsPanel ? 'bold' : 'normal',
-                    }}
-                    onClick={() => {
-                      setHighlightsScope('all');
-                      setShowHighlightsPanel(o => !o);
-                    }}
-                  >
-                    &#x1F4D1; {tr('reader_highlights_count', { count: highlights.length })}
-                  </button>
-                  <button
-                    title={tr("reader_bookmark_current")}
-                    onClick={addBookmark}
-                  >
-                    &#9733; {tr('reader_bookmark')}
-                  </button>
-                  <button
-                    title={tr("reader_show_bookmarks")}
-                    style={{
-                      background: showBookmarksPanel ? 'rgba(250,204,21,0.18)' : 'transparent',
-                      border: showBookmarksPanel ? '1px solid rgba(250,204,21,0.55)' : '1px solid #555',
-                      borderRadius: 8,
-                      color: showBookmarksPanel ? 'rgb(234,179,8)' : 'inherit',
-                      cursor: 'pointer',
-                      padding: '4px 10px',
-                      fontSize: 12,
-                      fontWeight: showBookmarksPanel ? 'bold' : 'normal',
-                    }}
-                    onClick={() => {
-                      refreshBookmarks();
-                      setShowBookmarksPanel(o => !o);
-                    }}
-                  >
-                    {tr('reader_bookmarks_count', { count: bookmarks.length })}
-                  </button>
+                  {toolbarTools.extract}
+                  {toolbarTools.snapshot}
+                  {toolbarTools.show_highlights}
+                  {toolbarTools.bookmark}
+                  {toolbarTools.show_bookmarks}
                 </span>
               </div>
             </div>
             </div>
           )}
 
-          {!readingOnly && (controlsCollapsed ? compactPanel === 'review' : controlVisibility.review) && <div className="reader-expanded-group" role="group" aria-label={tr('reader_review_cards')} style={TOOLBAR_GROUP_STYLE}>
+          {!readingOnly && (controlsCollapsed ? compactPanel === 'review' : !personal && shown.review) && <div className="reader-expanded-group" role="group" aria-label={tr('reader_review_cards')} style={TOOLBAR_GROUP_STYLE}>
             <span className="reader-expanded-heading">{tr('reader_review_cards')}</span>
             <div className="reader-expanded-body">
             {hasPdfCard && (
               <>
                 <div style={TOOLBAR_STACK_STYLE}>
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    <button onClick={() => window.pycmd(`incremento_pdf_due_review:${cardIdRef.current}:${pageRef.current}`)}>
-                      &#x1F9E0; {tr('reader_review_due')}
-                    </button>
-                    <button
-                      title={tr("reader_review_all_tooltip")}
-                      onClick={() => window.pycmd(`incremento_pdf_review_all:${cardIdRef.current}:${pageRef.current}`)}
-                    >
-                      &#x25B6; {tr('reader_review_all')}
-                    </button>
-                    <button onClick={() => window.pycmd(`incremento_pdf_limit_settings:${cardIdRef.current}`)}>
-                      &#x1F4D6; {tr('reader_reading_limit')}
-                    </button>
-                    <button onClick={() => window.pycmd(`incremento_pdf_regenerate_cover:${cardIdRef.current}`)}>
-                      {tr('reader_regenerate_cover')}
-                    </button>
+                    {toolbarTools.review_due}
+                    {toolbarTools.review_all}
+                    {toolbarTools.reading_limit}
+                    {toolbarTools.regenerate_cover}
                   </span>
                 </div>
                 <span style={TOOLBAR_SEPARATOR_STYLE} />
                 <div style={TOOLBAR_STACK_STYLE}>
                   <span style={TOOLBAR_LABEL_STYLE}>{tr('reader_cards')}</span>
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    <button
-                      title={tr("reader_open_all_cards")}
-                      onClick={() => window.pycmd('incremento_open_all_pdf_cards:' + cardIdRef.current)}
-                    >
-                      {tr('reader_open_all_in_browser')}
-                    </button>
-                    {pageCards.length > 0 && (
-                      <button
-                        title={plural('reader_page_cards_tooltip', pageCards.length)}
-                        onClick={() => window.pycmd('incremento_open_page_cards:' + JSON.stringify(
-                          pageCards
-                            .map((card) => Number(card.note_id || 0))
-                            .filter((noteId) => Number.isInteger(noteId) && noteId > 0),
-                        ))}
-                        style={{
-                          background:  'rgba(74,144,217,0.12)',
-                          border:      '1px solid rgba(74,144,217,0.6)', borderRadius: 8,
-                          color:       'rgb(74,144,217)', cursor: 'pointer',
-                          padding:     '4px 10px', fontSize: 12, fontWeight: 'bold',
-                        }}
-                      >
-                        &#x1F4C4; {tr('reader_page_cards_count', { count: pageCards.length })}
-                      </button>
-                    )}
-                    <button onClick={() => window.pycmd('incremento_open_add_card')}>
-                      &#43; {tr('reader_add_card')}
-                    </button>
+                    {toolbarTools.open_all_in_browser}
+                    {toolbarTools.page_cards}
+                    {toolbarTools.add_card}
                   </span>
                 </div>
                 <span style={TOOLBAR_SEPARATOR_STYLE} />
                 <div style={TOOLBAR_STACK_STYLE}>
                   <span style={TOOLBAR_LABEL_STYLE}>{tr('reader_status')}</span>
-                  <button
-                    title={tr("reader_finished_tooltip")}
-                    style={{
-                      background:  'transparent',
-                      border:      '1px solid rgba(220,50,50,0.45)', borderRadius: 8,
-                      color:       'rgba(220,70,70,0.9)', cursor: 'pointer',
-                      padding:     '4px 10px', fontSize: 12,
-                    }}
-                    onClick={() => {
-                      if (window.confirm(tr("reader_finished_confirm"))) {
-                        window.pycmd('incremento_pdf_finished:' + cardIdRef.current);
-                      }
-                    }}
-                  >
-                    ✓ {tr('reader_finished_reading')}
-                  </button>
+                  {toolbarTools.finished_reading}
                 </div>
               </>
             )}
@@ -3124,85 +3369,8 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
 
       </div>
 
-      {showControlChooser && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={tr("reader_customize_pdf_controls")}
-          onClick={() => setShowControlChooser(false)}
-          style={{
-            position: 'fixed',
-            inset: 0,
-            zIndex: 100,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: 20,
-            background: 'rgba(0,0,0,0.48)',
-          }}
-        >
-          <div
-            onClick={(event) => event.stopPropagation()}
-            style={{
-              width: 'min(380px, calc(100vw - 40px))',
-              padding: 18,
-              borderRadius: 14,
-              background: 'linear-gradient(180deg, rgba(48,48,48,0.99), rgba(27,27,27,0.99))',
-              border: '1px solid rgba(170,170,170,0.32)',
-              boxShadow: '0 18px 50px rgba(0,0,0,0.5)',
-              color: '#f4f4f5',
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, marginBottom: 14 }}>
-              <div>
-                <div style={{ fontSize: 16, fontWeight: 700 }}> {tr("reader_customize_controls")}</div>
-                <div style={{ marginTop: 4, fontSize: 12, color: 'rgba(220,220,220,0.68)' }}>
-                  {tr('reader_customize_intro')}
-                </div>
-              </div>
-              <button type="button" onClick={() => setShowControlChooser(false)} aria-label={tr("reader_close")}>×</button>
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              {CONTROL_GROUPS.filter(([key]) => pdfReaderGroups(readingOnly).includes(key)).map(([key, labelId]) => (
-                <label
-                  key={key}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 10,
-                    padding: '10px 12px',
-                    borderRadius: 9,
-                    background: 'rgba(255,255,255,0.05)',
-                    border: '1px solid rgba(255,255,255,0.09)',
-                    cursor: 'pointer',
-                  }}
-                >
-                  <input
-                    type="checkbox"
-                    checked={!!controlVisibility[key]}
-                    onChange={(event) => setControlVisibility((current) => ({
-                      ...current,
-                      [key]: event.target.checked,
-                    }))}
-                  />
-                  <span>{tr(labelId)}</span>
-                </label>
-              ))}
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
-              <button type="button" onClick={() => setControlVisibility(DEFAULT_CONTROL_VISIBILITY)}>
-                {tr('reader_show_all')}
-              </button>
-              <button type="button" onClick={() => setShowControlChooser(false)} style={{ fontWeight: 700 }}>
-                {tr('reader_done')}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* Bookmarks panel */}
-      {hasPdfCard && (controlsCollapsed || controlVisibility.annotation) && showBookmarksPanel && (
+      {hasPdfCard && (controlsCollapsed || personal || shown.annotation) && showBookmarksPanel && (
         <div
           style={{
             position: 'fixed',
@@ -3284,308 +3452,196 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
       )}
 
       {/* Highlights panel */}
-      {hasPdfCard && (controlsCollapsed || controlVisibility.annotation) && showHighlightsPanel && (
-        <div
+      {hasPdfCard && (controlsCollapsed || personal || shown.annotation) && showHighlightsPanel && (
+        <div className="pdf-highlights" role="region" aria-label={tr('reader_pdf_highlights')}
+          onKeyDown={event => {
+            if (event.key !== 'Escape') return;
+            event.preventDefault();
+            event.stopPropagation();
+            if (confirmDeleteId != null) {
+              highlightList.current?.querySelector('.remove[aria-expanded=true]')?.focus({preventScroll: true});
+              setConfirmDeleteId(null);
+            } else closeHighlightPanel();
+          }}
           style={{
-            position: 'fixed',
-            top: 8,
-            right: 12,
+            position: 'fixed', top: 8, right: 12, zIndex: 60,
             width: 'min(520px, calc(100vw - 24px))',
             maxHeight: 'calc(100vh - var(--pdf-controls-height, 58px) - 24px)',
-            boxSizing: 'border-box',
-            overflowY: 'auto',
-            background: 'rgba(25,25,25,0.97)',
-            border: '1px solid rgba(120,120,120,0.45)',
-            borderRadius: 8,
-            boxShadow: '0 8px 20px rgba(0,0,0,0.35)',
-            padding: 10,
-            zIndex: 60,
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
-            <strong style={{ fontSize: 13 }}>{tr('reader_pdf_highlights')}</strong>
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-              <button
-                onClick={() => window.pycmd?.('incremento_pdf_annotations')}
-                style={{ fontSize: 12, padding: '1px 8px' }}
-              >
-                {tr('reader_pdf_sync_title')}
-              </button>
-              <button
-                onClick={() => moveHighlightCursor(-1)}
-                disabled={sortedHighlights.length === 0}
-                style={{ fontSize: 12, padding: '1px 8px' }}
-              >
-                {tr('reader_previous_highlight')}
-              </button>
-              <button
-                onClick={() => moveHighlightCursor(1)}
-                disabled={sortedHighlights.length === 0}
-                style={{ fontSize: 12, padding: '1px 8px' }}
-              >
-                {tr('reader_next_highlight')}
-              </button>
-              <button
-                onClick={() => setHighlightsScope('all')}
-                style={{
-                  border: '1px solid rgba(59,130,246,0.55)',
-                  borderRadius: 4,
-                  background: highlightsScope === 'all' ? 'rgba(59,130,246,0.2)' : 'transparent',
-                  color: highlightsScope === 'all' ? 'rgb(96,165,250)' : 'inherit',
-                  cursor: 'pointer',
-                  fontSize: 12,
-                  padding: '1px 8px',
-                }}
-              >
-                {tr('reader_whole_pdf')}
-              </button>
-              <button
-                onClick={() => setHighlightsScope('page')}
-                style={{
-                  border: '1px solid rgba(59,130,246,0.55)',
-                  borderRadius: 4,
-                  background: highlightsScope === 'page' ? 'rgba(59,130,246,0.2)' : 'transparent',
-                  color: highlightsScope === 'page' ? 'rgb(96,165,250)' : 'inherit',
-                  cursor: 'pointer',
-                  fontSize: 12,
-                  padding: '1px 8px',
-                }}
-              >
-                {tr('reader_this_page')}
-              </button>
-              {!readingOnly && <button
-                onClick={() => window.pycmd('incremento_pdf_hl_bulk_cards')}
-                disabled={missingCardHighlightCount === 0}
-                style={{
-                  border: '1px solid rgba(59,130,246,0.55)',
-                  borderRadius: 4,
-                  background: missingCardHighlightCount > 0 ? 'rgba(59,130,246,0.2)' : 'transparent',
-                  color: missingCardHighlightCount > 0 ? 'rgb(96,165,250)' : 'rgba(229,231,235,0.45)',
-                  cursor: missingCardHighlightCount > 0 ? 'pointer' : 'default',
-                  fontSize: 12,
-                  padding: '1px 8px',
-                }}
-                title={missingCardHighlightCount > 0
-                  ? plural('reader_create_missing_tooltip', missingCardHighlightCount)
-                  : tr('reader_no_unlinked_highlights')}
-              >
-                {tr('reader_create_missing_cards', { count: missingCardHighlightCount })}
-              </button>}
-              <button
-                onClick={() => setHighlightsNotesOnly((value) => !value)}
-                style={{
-                  border: '1px solid rgba(59,130,246,0.55)',
-                  borderRadius: 4,
-                  background: highlightsNotesOnly ? 'rgba(59,130,246,0.2)' : 'transparent',
-                  color: highlightsNotesOnly ? 'rgb(96,165,250)' : 'inherit',
-                  cursor: 'pointer',
-                  fontSize: 12,
-                  padding: '1px 8px',
-                }}
-              >
+            overflowY: 'auto', display: 'flex', flexDirection: 'column',
+            boxSizing: 'border-box', background: '#202124', color: '#edf0f4',
+            border: '1px solid #494b50', borderRadius: 10, boxShadow: '0 8px 24px #0006',
+          }}>
+          <style>{`
+            .pdf-highlights { font-size: 13px; overflow-wrap: anywhere; overscroll-behavior: contain; }
+            .pdf-highlights header { padding: 10px 12px; border-bottom: 1px solid #45474d; flex: none; }
+            .pdf-highlights .line { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+            .pdf-highlights button, .pdf-highlights summary {
+              background: transparent; border: 1px solid transparent; border-radius: 6px;
+              color: #cbd1db; font-size: 12px; padding: 5px 7px; cursor: pointer; min-height: 28px;
+              box-sizing: border-box; max-width: 100%;
+            }
+            .pdf-highlights button:hover, .pdf-highlights summary:hover { background: #41444a; color: white; }
+            .pdf-highlights :focus-visible { outline: 2px solid #ffca69; outline-offset: 1px; }
+            .pdf-highlights button:disabled { opacity: .5; cursor: default; }
+            .pdf-highlights button[aria-pressed] { border-color: #50535a; }
+            .pdf-highlights button[aria-pressed=true], .pdf-highlights button.card-action {
+              background: #243f5c; border-color: #4376a8; color: #cce6ff;
+            }
+            .pdf-highlights button[aria-pressed=true]:hover, .pdf-highlights button.card-action:hover { background: #315377; }
+            .pdf-highlights button.link { color: #a4d2ff; }
+            .pdf-highlights button.remove { margin-inline-start: auto; }
+            .pdf-highlights button.remove:hover, .pdf-highlights button.danger { color: #ffb8b8; background: #592e35; }
+            .pdf-highlights article { background: #292b2f; border: 1px solid #404247; border-radius: 8px; padding: 9px 12px; }
+            .pdf-highlights article + article { margin-top: 8px; }
+            .pdf-highlights article[aria-current=true] { border-color: #81bfff; background: #233344; }
+            .pdf-highlights .passage { line-height: 1.55; margin: 6px 0 10px; user-select: text; }
+            .pdf-highlights .annotation { border-inline-start: 2px solid #8bb9e7; color: #bedcff; padding-inline-start: 10px; margin: 8px 0; }
+            .pdf-highlights .entries { padding: 10px; overflow-y: auto; min-height: 90px; overscroll-behavior: contain; }
+            @media (max-height: 560px) {
+              .pdf-highlights .entries { overflow-y: visible; flex: none; }
+            }
+          `}</style>
+          <header>
+            <div className="line">
+              <strong style={{fontSize: 15, marginInlineEnd: 'auto'}}>{tr('reader_pdf_highlights')}</strong>
+              <button title={tr('reader_previous_highlight')} aria-label={tr('reader_previous_highlight')}
+                disabled={!highlightsForPanel.length} onClick={() => moveHighlightCursor(-1)}>↑</button>
+              <span role="status" aria-live="polite" style={{fontVariantNumeric: 'tabular-nums'}}>
+                {currentHighlightIndex < 0 ? String(highlightsForPanel.length) : `${currentHighlightIndex + 1} / ${highlightsForPanel.length}`}
+              </span>
+              <button title={tr('reader_next_highlight')} aria-label={tr('reader_next_highlight')}
+                disabled={!highlightsForPanel.length} onClick={() => moveHighlightCursor(1)}>↓</button>
+              <button ref={closeHighlightsButton} autoFocus aria-keyshortcuts="Escape" onClick={closeHighlightPanel}>{tr('reader_close')}</button>
+            </div>
+            <div className="line" style={{marginTop: 7}}>
+              <button aria-pressed={highlightsScope === 'all'} onClick={() => setHighlightsScope('all')}>{tr('reader_whole_pdf')}</button>
+              <button aria-pressed={highlightsScope === 'page'} onClick={() => setHighlightsScope('page')}>{tr('reader_this_page')}</button>
+              <button aria-pressed={highlightsNotesOnly} onClick={() => setHighlightsNotesOnly(value => !value)}>
                 {tr('reader_notes_only')}
               </button>
-              <button
-                onClick={() => setShowHighlightsPanel(false)}
-                style={{
-                  border: '1px solid rgba(140,140,140,0.5)',
-                  borderRadius: 4,
-                  background: 'transparent',
-                  color: 'inherit',
-                  cursor: 'pointer',
-                  fontSize: 12,
-                  padding: '1px 8px',
-                }}
-              >
-                {tr('reader_close')}
+            </div>
+            <div className="line" style={{marginTop: 4}}>
+              {!readingOnly && <button className="link" onClick={() => window.pycmd('incremento_pdf_hl_bulk_cards')}
+                disabled={!missingCardHighlightCount}
+                title={missingCardHighlightCount ? plural('reader_create_missing_tooltip', missingCardHighlightCount) : tr('reader_no_unlinked_highlights')}>
+                {tr('reader_create_missing_cards', {count: missingCardHighlightCount})}
+              </button>}
+              <details style={{marginInlineStart: 'auto'}}>
+                <summary>{tr('reader_pdf_tools')}</summary>
+                <div className="line">
+                  <button onClick={() => window.pycmd?.('incremento_pdf_annotations')}>{tr('reader_pdf_sync_title')}</button>
+                  <button className="incremento-pdf-highlight-controls-toggle" title={tr('reader_highlight_controls_hint')}
+                    onClick={() => {
+                      setShowHighlightControls(value => !value);
+                      deactivateHighlightResize();
+                      setHighlightColorPopover(null);
+                      hideHighlightNote();
+                      setFocusedHighlightId(null);
+                      closeHighlightPanel();
+                    }}>
+                    {tr(showHighlightControls ? 'reader_hide_highlight_controls' : 'reader_show_highlight_controls')}
+                  </button>
+                </div>
+              </details>
+            </div>
+            {highlightsForPanel.length > 50 && <nav className="line" style={{justifyContent: 'space-between'}}>
+              <button disabled={!highlightPanelPage.start} onClick={() => setHighlightPanelOffset(highlightPanelPage.previous)}>
+                {tr('reader_previous_page')}
               </button>
-            </span>
-          </div>
-
-          <button
-            type="button"
-            className="incremento-pdf-highlight-controls-toggle"
-            title={tr('reader_highlight_controls_hint')}
-            onClick={() => {
-              setShowHighlightControls(value => !value);
-              deactivateHighlightResize();
-              setHighlightColorPopover(null);
-              hideHighlightNote();
-              setFocusedHighlightId(null);
-              setShowHighlightsPanel(false);
-            }}
-            style={{ fontSize: 12, padding: '4px 8px', marginBottom: 8 }}
-          >
-            {tr(showHighlightControls ? 'reader_hide_highlight_controls' : 'reader_show_highlight_controls')}
-          </button>
-
-          {highlightsForPanel.length > 50 && <nav style={{display: 'flex', gap: 12, marginBottom: 8}}>
-            <button type="button" disabled={highlightPanelPage.start === 0}
-              onClick={() => setHighlightPanelOffset(highlightPanelPage.previous)}>{tr('reader_previous_page')}</button>
-            <span role="status" aria-live="polite">{highlightPanelPage.start + 1}–{highlightPanelPage.end} / {highlightsForPanel.length}</span>
-            <button type="button" disabled={highlightPanelPage.end === highlightsForPanel.length}
-              onClick={() => setHighlightPanelOffset(highlightPanelPage.next)}>{tr('reader_next_page')}</button>
-          </nav>}
-          {highlightsForPanel.length === 0 ? (
-            <div style={{ fontSize: 12, opacity: 0.75 }}>
+              <span>{highlightPanelPage.start + 1}–{highlightPanelPage.end} / {highlightsForPanel.length}</span>
+              <button disabled={highlightPanelPage.end === highlightsForPanel.length} onClick={() => setHighlightPanelOffset(highlightPanelPage.next)}>
+                {tr('reader_next_page')}
+              </button>
+            </nav>}
+          </header>
+          <div className="entries" ref={highlightList}>
+            {!highlightsForPanel.length && <div role="status" style={{padding: 10}}>
               {highlightsNotesOnly
                 ? (highlightsScope === 'page' ? tr('reader_no_highlight_notes_page') : tr('reader_no_highlight_notes'))
-                : tr('reader_no_highlights')}
-            </div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              {highlightsForPanel.slice(highlightPanelPage.start, highlightPanelPage.end).map((hl) => {
+                : tr(highlightsScope === 'page' ? 'reader_empty_highlight_page' : 'reader_no_highlights')}
+              {sortedHighlights.length > 0 && <div><button className="link" onClick={() => {
+                setHighlightsScope('all');
+                setHighlightsNotesOnly(false);
+              }}>{tr('reader_reset_filters')}</button></div>}
+            </div>}
+            {highlightsForPanel.slice(highlightPanelPage.start, highlightPanelPage.end).map((hl) => {
                 const note = String(hl.note || '').trim();
                 const hasNote = hasAnnotationNote(hl);
                 const excerpt = String(hl.text || tr('reader_no_text')).trim();
                 const linkedNoteId = Number(hl.linked_note_id || 0);
                 const hasLinkedCard = Number.isInteger(linkedNoteId) && linkedNoteId > 0;
                 const isActive = String(hl.id || '') === String(activeHighlightId || '');
-                return (
-                  <button
-                    key={hl.id}
-                    onClick={() => jumpToHighlight(hl, { closePanel: true })}
-                    style={{
-                      textAlign: 'left',
-                      border: isActive ? '1px solid rgba(96,165,250,0.75)' : '1px solid rgba(90,90,90,0.55)',
-                      borderRadius: 6,
-                      background: isActive ? 'rgba(30,58,138,0.32)' : 'rgba(35,35,35,0.75)',
-                      color: 'inherit',
-                      cursor: 'pointer',
-                      padding: '8px 10px',
-                    }}
-                    title={tr('reader_go_to_page', { page: hl.page || 1 })}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 3 }}>
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11, opacity: 0.9 }}>
-                        <span
-                          style={{
-                            width: 10,
-                            height: 10,
-                            borderRadius: 999,
-                            background: highlightSolidColor(hl.color),
-                            border: '1px solid rgba(255,255,255,0.35)',
-                            display: 'inline-block',
-                            flexShrink: 0,
-                          }}
-                        />
-                        <span>{tr('reader_page_number', { page: hl.page || 1 })}</span>
-                      </span>
-                      {!readingOnly && <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, marginLeft: 'auto', fontSize: 11 }}>
-                        <span
-                          style={{
-                            color: hasLinkedCard ? 'rgb(147,197,253)' : 'rgba(229,231,235,0.72)',
-                            fontWeight: 700,
-                          }}
-                        >
-                          {hasLinkedCard ? tr('reader_preview_card') : tr('reader_create_card')}
-                        </span>
-                      </span>}
-                    </div>
-                    {hl.color !== 'snapshot' && (
-                      <button
-                        type="button"
-                        title={tr('reader_choose_annotation_color')}
-                        aria-label={tr('reader_choose_annotation_color')}
-                        onClick={e => { e.stopPropagation(); openHighlightColorPicker(hl); }}
-                      >
-                        {tr('reader_choose_annotation_color')}
-                      </button>
-                    )}
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 6 }}>
-                      {!readingOnly && <button
-                        title={hasLinkedCard ? tr('reader_preview_linked_card') : tr('reader_prefill_card')}
-                        onClick={(e) => {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          if (hasLinkedCard) {
-                            window.pycmd(`incremento_open_card:${linkedNoteId}`);
-                            return;
-                          }
-                          window.pycmd('incremento_pdf_hl_card:' + JSON.stringify({ id: hl.id }));
-                        }}
-                        style={{
-                          border: '1px solid rgba(74,144,217,0.55)',
-                          borderRadius: 4,
-                          background: 'rgba(74,144,217,0.12)',
-                          color: 'rgba(147,197,253,0.95)',
-                          cursor: 'pointer',
-                          fontSize: 11,
-                          padding: '1px 7px',
-                          flexShrink: 0,
-                        }}
-                      >
-                        {hasLinkedCard ? tr('reader_preview_card') : tr('reader_create_card')}
-                      </button>}
-                      <button
-                        title={hasNote ? tr('reader_edit_note_tooltip') : tr('reader_add_note_tooltip')}
-                        onClick={(e) => {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          editHighlightNote(hl.id);
-                        }}
-                        style={{
-                          border: '1px solid rgba(74,144,217,0.55)',
-                          borderRadius: 4,
-                          background: 'rgba(74,144,217,0.12)',
-                          color: 'rgba(147,197,253,0.95)',
-                          cursor: 'pointer',
-                          fontSize: 11,
-                          padding: '1px 7px',
-                          flexShrink: 0,
-                        }}
-                      >
-                        {hasNote ? tr('reader_edit_note') : tr('reader_add_note')}
-                      </button>
-                      <button
-                        title={tr('reader_delete_highlight')}
-                        onClick={(e) => {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          deleteHighlight(hl.id);
-                        }}
-                        style={{
-                          border: '1px solid rgba(220,70,70,0.55)',
-                          borderRadius: 4,
-                          background: 'rgba(220,70,70,0.12)',
-                          color: 'rgba(248,113,113,0.95)',
-                          cursor: 'pointer',
-                          fontSize: 11,
-                          padding: '1px 7px',
-                          flexShrink: 0,
-                        }}
-                      >
-                        {tr('reader_delete')}
-                      </button>
-                    </div>
-                    {hasNote && highlightsNotesOnly ? (
-                      <>
-                        <div style={{ fontSize: 12, lineHeight: 1.35, color: 'rgb(191,219,254)' }}>
-                          <AnnotationNote note={note} html={hl.note_html} onOpenLink={url => window.pycmd(
-                            'incremento_pdf_open_link:' + JSON.stringify({cardId: cardIdRef.current, url}))} />
-                        </div>
-                        <div style={{ fontSize: 11, lineHeight: 1.35, color: 'rgba(229,231,235,0.72)', marginTop: 6 }}>
-                          {tr('reader_highlight_excerpt', { excerpt })}
-                        </div>
-                      </>
-                    ) : (
-                      <>
-                        <div style={{ fontSize: 12, lineHeight: 1.35 }}>
-                          {excerpt}
-                        </div>
-                        {hasNote && (
-                          <div style={{ fontSize: 12, lineHeight: 1.35, color: 'rgb(147,197,253)', marginTop: 6 }}>
-                            <AnnotationNote note={note} html={hl.note_html} onOpenLink={url => window.pycmd(
-                              'incremento_pdf_open_link:' + JSON.stringify({cardId: cardIdRef.current, url}))} />
-                          </div>
-                        )}
-                      </>
-                    )}
-                  </button>
+                const preview = hl.color === 'snapshot' && (
+                  previewMaxPage != null && hl.page > previewMaxPage ? tr('reader_link_preview_limit') :
+                  pdfDocRef.current && renderInfo.cardId === cardIdRef.current ?
+                    <PdfSnapshotPreview key={contentsGenerationRef.current} doc={pdfDocRef.current}
+                      page={hl.page} rect={hl.rects?.[0]} tr={tr} /> : tr('reader_link_preview_loading')
                 );
-              })}
-            </div>
-          )}
+                const expanded = expandedExcerpts.has(hl.id);
+                const long = excerpt.length > 360;
+                const annotation = hasNote && (
+                  <div className="annotation">
+                    <AnnotationNote note={note} html={hl.note_html} onOpenLink={url => window.pycmd(
+                      'incremento_pdf_open_link:' + JSON.stringify({cardId: cardIdRef.current, url}))} />
+                  </div>
+                );
+                return (
+                  <article key={hl.id} aria-current={isActive ? 'true' : undefined}>
+                    <div className="line">
+                      <span style={{width: 10, height: 10, borderRadius: '50%', background: highlightSolidColor(hl.color),
+                        border: '1px solid #ffffff55'}} />
+                      <button className="link" onClick={() => jumpToHighlight(hl, {closePanel: true})}>
+                        {tr('reader_go_to_page', {page: hl.page || 1})}
+                      </button>
+                      {hl.color === 'snapshot' && typeof preview !== 'string' && <span>{tr('reader_snapshot')} · {tr('reader_zoom_in')}</span>}
+                    </div>
+                    <div className="passage">
+                      {highlightsNotesOnly && annotation}
+                      {preview || <>
+                        <span dir="auto">{long && !expanded ? excerpt.slice(0, 360).replace(/[\uD800-\uDBFF]$/, '').trimEnd() + '…' : excerpt}</span>
+                        {long && <button className="link" aria-expanded={expanded}
+                          onClick={() => setExpandedExcerpts(previous => {
+                            const next = new Set(previous);
+                            if (next.has(hl.id)) next.delete(hl.id);
+                            else next.add(hl.id);
+                            return next;
+                          })}>{tr(expanded ? 'reader_show_less' : 'reader_show_more')}</button>}
+                      </>}
+                      {!highlightsNotesOnly && annotation}
+                    </div>
+                    <div className="line">
+                      {!readingOnly && <button className="card-action"
+                        title={tr(hasLinkedCard ? 'reader_preview_linked_card' : 'reader_prefill_card')}
+                        onClick={() => window.pycmd(hasLinkedCard ? `incremento_open_card:${linkedNoteId}`
+                          : 'incremento_pdf_hl_card:' + JSON.stringify({id: hl.id}))}>
+                        {tr(hasLinkedCard ? 'reader_preview_card' : 'reader_create_card')}
+                      </button>}
+                      <button title={tr(hasNote ? 'reader_edit_note_tooltip' : 'reader_add_note_tooltip')}
+                        onClick={() => editHighlightNote(hl.id)}>
+                        {tr(hasNote ? 'reader_edit_note' : 'reader_add_note')}
+                      </button>
+                      {hl.color !== 'snapshot' && <button title={tr('reader_choose_annotation_color')}
+                        aria-label={tr('reader_choose_annotation_color')} onClick={() => openHighlightColorPicker(hl)}>
+                        {tr('reader_color')}
+                      </button>}
+                      <button className="remove" aria-expanded={confirmDeleteId === hl.id}
+                        onClick={() => setConfirmDeleteId(confirmDeleteId === hl.id ? null : hl.id)}>
+                        {tr(confirmDeleteId === hl.id ? 'reader_cancel' : 'reader_delete')}
+                      </button>
+                    </div>
+                    {confirmDeleteId === hl.id && <div className="line" style={{marginTop: 6, justifyContent: 'flex-end'}}>
+                      <button className="danger" onClick={event => {
+                        const row = event?.currentTarget.closest('article');
+                        const neighbor = row?.nextElementSibling || row?.previousElementSibling;
+                        (neighbor?.querySelector('button') || closeHighlightsButton.current)?.focus({preventScroll: true});
+                        setConfirmDeleteId(null);
+                        deleteHighlight(hl.id);
+                      }}>{tr('reader_delete_highlight')}</button>
+                    </div>}
+                  </article>
+                );
+            })}
+          </div>
         </div>
       )}
 
@@ -3679,8 +3735,7 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
       <PdfLinkPreview containerRef={containerRef} pdfDocRef={pdfDocRef}
         links={linkAnnotations} tlLeft={renderInfo.tlLeft} sourcePage={page}
         documentToken={contentsGenerationRef.current} snapshotMode={snapshotMode} disabled={!!resizingHighlightId}
-        maxPage={limitEnabled && limitMode !== 'warning' && !overrideEnabled && allowedMaxPage != null
-          ? Math.max(page, allowedMaxPage) : null}
+        maxPage={previewMaxPage}
         pageLabels={pageLabels} appearance={pageAppearance} tr={tr}
         zoom={linkPreviewZoom} onZoom={applyLinkPreviewZoom}
         size={linkPreviewSize} onResize={applyLinkPreviewSize} />
@@ -3817,6 +3872,9 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
           textLayerRef={textLayerRef}
           renderInfo={renderInfo}
           onTextClick={activateHighlightAtClientPoint}
+          controlsRef={controlsRef}
+          markColor={hlColor}
+          onMarkSelection={showHighlightControls ? () => makeHighlight(window.getSelection(), hlColor) : null}
         />
 
         <HighlightLayer

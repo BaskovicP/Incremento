@@ -277,9 +277,8 @@ def _media_position_from_note(
     normalized_kind = normalize_media_kind(media_kind)
     if normalized_kind == MEDIA_KIND_PDF:
         try:
-            reference = inline_pdf_reference(note) or {}
-            reference_card_id = int(reference.get("card_id", 0) or 0)
-            if reference_card_id in {0, int(source_card_id)}:
+            reference = inline_pdf_reference(note)
+            if reference and int(reference.get("card_id", 0) or 0) in {0, int(source_card_id)}:
                 return _normalized_position(reference.get("page"))
         except Exception:
             pass
@@ -542,6 +541,25 @@ def _target_filtered_deck_id(col, deck_name: str) -> int | None:
         return int(deck.get("id"))
     except Exception:
         return None
+
+
+def reminder_home_due_is_zero(due: int, odid: int, odue: int) -> bool:
+    """Anki Preview uses zero as the sentinel for a missing original due value."""
+    return (odue if odid else due) == 0
+
+
+def filtered_decks_with_zero_due_retries(col, deck_ids: Iterable[int]) -> set[int]:
+    """Find decks whose release would lose a pending Preview card's home due value."""
+    ids = _positive_unique(deck_ids)
+    blocked: set[int] = set()
+    for start in range(0, len(ids), _SEARCH_CARD_CHUNK_SIZE):
+        chunk = ids[start : start + _SEARCH_CARD_CHUNK_SIZE]
+        placeholders = ",".join("?" for _ in chunk)
+        blocked.update(col.db.list(
+            f"SELECT DISTINCT did FROM cards WHERE did IN ({placeholders}) "
+            "AND queue = 4 AND odid != 0 AND odue = 0", *chunk,
+        ))
+    return blocked
 
 
 def _card_availability(card, *, target_deck_id: int | None) -> str:
@@ -967,12 +985,23 @@ def inspect_linked_media_review_rows(
                 # ordering even for legacy notes without imported-at metadata.
                 "created_at": int(card_id),
                 "is_due": int(card_id) in due_ids,
+                "reminder_home_due_zero": reminder_home_due_is_zero(
+                    due, getattr(card, "odid", 0), getattr(card, "odue", 0),
+                ),
                 "filtered_deck_id": filtered_deck_id,
                 "filtered_deck_name": _deck_display_name(col, filtered_deck_id),
                 "availability": availability,
             }
         )
         rows.append(row)
+    if rows and not attachment_preview:
+        affected_decks = {row["filtered_deck_id"] for row in rows}
+        if target_deck_id:
+            affected_decks.add(target_deck_id)
+        blocked = filtered_decks_with_zero_due_retries(col, affected_decks)
+        for row in rows:
+            if target_deck_id in blocked or row["filtered_deck_id"] in blocked:
+                row["reminder_blocked_deck"] = True
     return rows
 
 
@@ -1137,6 +1166,7 @@ def select_linked_media_review_rows(
     limit=0,
     random_seed: int | None = None,
     include_filtered: bool = False,
+    reschedule: bool = True,
 ) -> dict:
     """Apply Review All choices and return inspectable, exclusively classified rows."""
     normalized_kind = normalize_media_review_card_kind(card_kind)
@@ -1153,6 +1183,7 @@ def select_linked_media_review_rows(
         MEDIA_REVIEW_AVAILABILITY_BURIED: 0,
         MEDIA_REVIEW_AVAILABILITY_FILTERED: 0,
         MEDIA_REVIEW_AVAILABILITY_MISSING: 0,
+        "reminder_blocked_deck": 0,
         "nested": 0,
         "beyond_current": 0,
         "unknown_position": 0,
@@ -1161,6 +1192,8 @@ def select_linked_media_review_rows(
         "limit": 0,
     }
     eligible: list[dict] = []
+    if not reschedule:
+        exclusions["reminder_home_due_zero"] = 0
     excluded_rows: list[dict] = []
     all_rows = [dict(row) for row in list(rows or [])]
 
@@ -1184,6 +1217,12 @@ def select_linked_media_review_rows(
                 else MEDIA_REVIEW_AVAILABILITY_MISSING
             )
             _exclude(row, key)
+            continue
+        if not reschedule and row.get("reminder_home_due_zero"):
+            _exclude(row, "reminder_home_due_zero")
+            continue
+        if row.get("reminder_blocked_deck"):
+            _exclude(row, "reminder_blocked_deck")
             continue
         if (
             normalized_tree_scope == MEDIA_REVIEW_TREE_DIRECT
@@ -1274,6 +1313,7 @@ def linked_media_review_card_ids(
     linked_card_positions: Mapping[int, float] | None = None,
     include_tree_descendants: bool = True,
     include_filtered: bool = False,
+    reschedule: bool = True,
     target_deck_name: str = "",
     topic_classifier=None,
 ) -> list[int]:
@@ -1304,5 +1344,6 @@ def linked_media_review_card_ids(
             limit=limit,
             random_seed=random_seed,
             include_filtered=include_filtered,
+            reschedule=reschedule,
         )["card_ids"]
     )

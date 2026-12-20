@@ -494,6 +494,7 @@ class IncrementoSettingsDialog(QDialog):
         current_reviewer_priority_badge_card_types: dict[str, bool] | None = None,
         current_reviewer_button_visibility: dict[str, bool] | None = None,
         current_reviewer_button_group_visible: bool = True,
+        current_button_hover_help: bool = True,
         current_reviewer_parent_context_enabled: bool = True,
         current_show_incremento_fields: bool = False,
         current_remember_browser_card_scroll: bool = True,
@@ -1092,6 +1093,10 @@ class IncrementoSettingsDialog(QDialog):
         )
         availability_hint.setWordWrap(True)
         reviewer_controls_layout.addWidget(availability_hint)
+
+        self._button_hover_help_cb = QCheckBox(t('settings_button_hover_help'))
+        self._button_hover_help_cb.setChecked(current_button_hover_help)
+        reviewer_controls_layout.addWidget(self._button_hover_help_cb)
 
         self._reviewer_parent_context_cb = QCheckBox(t('settings_show_parent_context_icon'))
         self._reviewer_parent_context_cb.setChecked(
@@ -2321,6 +2326,10 @@ class IncrementoSettingsDialog(QDialog):
     @property
     def reviewer_button_group_visible(self) -> bool:
         return bool(self._reviewer_button_group_cb.isChecked())
+
+    @property
+    def button_hover_help(self) -> bool:
+        return self._button_hover_help_cb.isChecked()
 
     @property
     def reviewer_parent_context_enabled(self) -> bool:

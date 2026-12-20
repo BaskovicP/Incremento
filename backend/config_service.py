@@ -46,6 +46,7 @@ _BOOLEAN_DEFAULTS = {
     "study_workspace_enabled": True,
     "priority_lower_is_more_important": True,
     "reviewer_button_group_visible": True,
+    "button_hover_help": True,
     "reviewer_parent_context_enabled": True,
     "remember_browser_card_scroll": True,
     "show_priority_dialog_after_answer": False,
@@ -120,13 +121,13 @@ def normalize_bookshelf_sort_preferences(value: Any) -> dict:
     return result
 
 
-def normalize_bookshelf_reading_queues(value: Any) -> dict[str, list[int]]:
+def _normalize_ordered_ids_by_profile(value: Any) -> dict[str, list[int]]:
     if not isinstance(value, Mapping):
         return {}
     return {
-        profile: list(dict.fromkeys(card_id for card_id in queue if type(card_id) is int and 0 < card_id < 2**63))
-        for profile, queue in value.items()
-        if isinstance(profile, str) and 0 < len(profile) <= 255 and isinstance(queue, list)
+        profile: list(dict.fromkeys(item_id for item_id in order if type(item_id) is int and 0 < item_id < 2**63))
+        for profile, order in value.items()
+        if isinstance(profile, str) and 0 < len(profile) <= 255 and isinstance(order, list)
     }
 
 
@@ -141,6 +142,41 @@ def normalize_pdf_controls_preferences(value: Any) -> dict:
         choices = {key: readers[key] for key in ('main', 'side') if type(readers.get(key)) is bool}
         if choices:
             result[profile] = choices
+    return result
+
+
+PDF_TOOLBAR_ITEMS = frozenset("""
+    contents search page zoom fit_width
+    pdf_appearance read_to_here exact_read_marker links_back page_links
+    read_progress annotation_style mark_selection default_annotation_color palette
+    more_colors highlight_when_extracting extract snapshot show_highlights
+    bookmark show_bookmarks review_due review_all reading_limit
+    regenerate_cover open_all_in_browser page_cards add_card finished_reading
+""".split())
+
+
+def normalize_pdf_toolbar(value: Any) -> dict | None:
+    if not isinstance(value, Mapping) or type(value.get('active')) is not bool:
+        return None
+    items = value.get('items')
+    if (not isinstance(items, list) or not 1 <= len(items) <= len(PDF_TOOLBAR_ITEMS)
+            or not all(isinstance(item, str) and item in PDF_TOOLBAR_ITEMS for item in items)
+            or len(set(items)) != len(items)):
+        return None
+    breaks = value.get('breaks', [])
+    sizes = value.get('sizes', {})
+    if (not isinstance(breaks, list) or len(breaks) >= len(items)
+            or not all(isinstance(key, str) and key in items[1:] for key in breaks)
+            or len(set(breaks)) != len(breaks)
+            or not isinstance(sizes, Mapping) or len(sizes) > len(items)
+            or not all(key in items and type(size) is int and 80 <= size <= 150
+                       for key, size in sizes.items())):
+        return None
+    result = {'active': value['active'], 'items': list(items)}
+    if breaks:
+        result['breaks'] = [key for key in items if key in breaks]
+    if sizes:
+        result['sizes'] = dict(sizes)
     return result
 
 
@@ -486,8 +522,8 @@ def normalize_config(raw: Mapping[str, Any] | None) -> dict:
     config['study_workspace_enabled'] = configured_study_workspace_enabled(config)
     config['bookshelf_caption_fields'] = normalize_bookshelf_caption_fields(config.get('bookshelf_caption_fields'))
     config['bookshelf_sort_by_profile'] = normalize_bookshelf_sort_preferences(config.get('bookshelf_sort_by_profile'))
-    config['bookshelf_reading_queue_by_profile'] = normalize_bookshelf_reading_queues(
-        config.get('bookshelf_reading_queue_by_profile'))
+    for key in ('bookshelf_reading_queue_by_profile', 'bookshelf_list_order_by_profile'):
+        config[key] = _normalize_ordered_ids_by_profile(config.get(key))
     config["config_schema_version"] = CONFIG_SCHEMA_VERSION
     config["extract_default_type"] = configured_extract_default_type(config)
     config["topic_done_tag"] = configured_topic_done_tag(config)
@@ -497,6 +533,12 @@ def normalize_config(raw: Mapping[str, Any] | None) -> dict:
         config["learning_leech_tag"],
     ) = configured_learning_leech(config)
     config["pdf_default_appearance"] = configured_pdf_default_appearance(config)
+    toolbars = config.get('pdf_toolbar_by_profile')
+    config['pdf_toolbar_by_profile'] = {
+        profile: choice for profile, raw_toolbar in toolbars.items()
+        if isinstance(profile, str) and 0 < len(profile) <= 255
+        and (choice := normalize_pdf_toolbar(raw_toolbar)) is not None
+    } if isinstance(toolbars, Mapping) else {}
     config['pdf_controls_collapsed_by_profile'] = normalize_pdf_controls_preferences(
         config.get('pdf_controls_collapsed_by_profile'))
     config['epub_controls_collapsed_by_profile'] = normalize_pdf_controls_preferences(
@@ -523,6 +565,7 @@ def normalize_config(raw: Mapping[str, Any] | None) -> dict:
     config["pdf_citation_page_numbering"] = configured_pdf_citation_page_numbering(config)
     config["pdf_force_default_appearance"] = configured_pdf_force_default_appearance(config)
     config.setdefault("pdf_focus_mode", False)
+    config.setdefault("button_hover_help", True)
     config["pdf_snapshot_auto_field_enabled"] = (
         configured_pdf_snapshot_auto_field_enabled(config)
     )

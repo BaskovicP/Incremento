@@ -40,6 +40,10 @@ msgstr "Install your distribution's DjVuLibre tools (Debian/Ubuntu: sudo apt ins
 msgid "backend_activity_failed"
 msgstr "The operation failed."
 
+#. Failure message followed by the reason supplied by Anki or SQLite
+msgid "backend_activity_failed_detail"
+msgstr "The operation failed.\n\n{error}"
+
 #. Incremento UI: activity general
 msgid "backend_activity_general"
 msgstr "General"
@@ -311,6 +315,17 @@ msgid "backend_session_start_incremento_failed"
 msgstr "Could not start the Incremento session:\n\n{error}"
 
 #. Incremento UI: session unavailable linked
+msgid "backend_session_filtered_decks_changed"
+msgstr "Another filtered deck now contains a selected card. Open Review All again to confirm which decks will be emptied."
+
+msgid "backend_session_reminder_pending_zero"
+msgstr "Emptying this filtered deck would change a pending Preview card’s original due date."
+
+msgid "backend_session_reminder_skipped"
+msgid_plural "backend_session_reminder_skipped_plural"
+msgstr[0] "Reminder skipped {count} card because Anki Preview cannot restore its original due value of zero."
+msgstr[1] "Reminder skipped {count} cards because Anki Preview cannot restore their original due value of zero."
+
 msgid "backend_session_unavailable_linked"
 msgid_plural "backend_session_unavailable_linked_plural"
 msgstr[0] "{count} linked card was unavailable because Anki cannot move suspended, buried, or already-filtered cards into this review deck."

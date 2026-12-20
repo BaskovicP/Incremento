@@ -50,12 +50,15 @@ knowledge_tree_postpone_presets — saved postpone presets for tree/global/brows
 
 import atexit
 from concurrent.futures import CancelledError
+from contextlib import closing
+from functools import cached_property
 import heapq
 import json
 import math
 import re
 import sqlite3
 import time
+from uuid import uuid4
 from unicodedata import normalize
 from urllib.parse import urlparse
 
@@ -147,15 +150,18 @@ def open_database_editor_connection(
     profile: str,
     *,
     read_only: bool = True,
+    initialize_missing: bool = True,
 ) -> sqlite3.Connection:
     db_path = get_db_path(addon_dir, profile)
-    db_path.parent.mkdir(parents=True, exist_ok=True)
     if not db_path.exists():
+        if not initialize_missing:
+            raise FileNotFoundError(db_path)
+        db_path.parent.mkdir(parents=True, exist_ok=True)
         conn = get_connection(addon_dir, profile)
         conn.commit()
     if read_only:
         conn = sqlite3.connect(
-            f"file:{db_path}?mode=ro",
+            db_path.resolve().as_uri() + "?mode=ro",
             uri=True,
             check_same_thread=False,
         )
@@ -174,26 +180,30 @@ def create_database_checkpoint(
     *,
     label: str = "sqlite_editor",
 ) -> dict[str, object]:
-    conn = get_connection(addon_dir, profile)
-    conn.commit()
     checkpoints_dir = get_db_checkpoint_dir(addon_dir, profile)
     checkpoints_dir.mkdir(parents=True, exist_ok=True)
     created_at = int(time.time())
     safe_label = re.sub(r"[^a-z0-9_-]+", "_", str(label or "checkpoint").strip().lower()).strip("_")
     if not safe_label:
         safe_label = "checkpoint"
-    checkpoint_name = f"{created_at}_{safe_label}.sqlite3"
+    checkpoint_name = f"{created_at}_{uuid4().hex}_{safe_label}.sqlite3"
     checkpoint_path = checkpoints_dir / checkpoint_name
-    snapshot_conn = sqlite3.connect(str(checkpoint_path))
+    staged_path = checkpoint_path.with_suffix(".tmp")
     try:
-        conn.backup(snapshot_conn)
+        # A separate reader sees a consistent committed snapshot even if the
+        # caller has an unfinished write on its managed connection.
+        with closing(open_database_editor_connection(addon_dir, profile)) as reader:
+            with closing(sqlite3.connect(str(staged_path))) as snapshot:
+                reader.backup(snapshot)
+        size_bytes = staged_path.stat().st_size
+        staged_path.replace(checkpoint_path)
     finally:
-        snapshot_conn.close()
+        staged_path.unlink(missing_ok=True)
     return {
         "path": str(checkpoint_path),
         "filename": checkpoint_name,
         "created_at": created_at,
-        "size_bytes": int(checkpoint_path.stat().st_size),
+        "size_bytes": size_bytes,
     }
 
 
@@ -263,9 +273,12 @@ def find_card_database_entries(
     max_rows = max(1, min(2000, int(max_rows)))
     max_bytes = max(1024, min(2 * 1024 * 1024, int(max_bytes)))
     ids = normalized[card_offset:card_offset + max_cards]
+    next_group = (card_offset + max_cards, 0) if card_offset + max_cards < len(normalized) else None
     result = {"profile": profile, "db_path": str(get_db_path(addon_dir, profile)),
               "card_ids": ids, "selected_count": len(normalized), "entries": [],
-              "next_cursor": None, "values_bounded": False}
+              "next_cursor": next_group, "values_bounded": False,
+              "partial_card_group": row_offset > 0,
+              "topic_default_candidates": ids if row_offset == 0 else []}
     if not ids:
         return result
     started = time.monotonic()
@@ -274,22 +287,33 @@ def find_card_database_entries(
             raise CancelledError()
         if time.monotonic() - started > 5:
             raise TimeoutError("Database inspection page exceeded its time budget.")
-    conn = open_database_editor_connection(addon_dir, profile, read_only=True)
+    check()
+    try:
+        conn = open_database_editor_connection(addon_dir, profile, read_only=True, initialize_missing=False)
+    except FileNotFoundError:
+        return result
     def progress():
         return int((cancelled is not None and cancelled()) or time.monotonic() - started > 5)
     conn.set_progress_handler(progress, 1000)
     entries, size, skip, more = [], 0, row_offset, False
     try:
-        tables = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name COLLATE NOCASE").fetchall()
-        for table_row in tables:
+        conn.execute("BEGIN")
+        tables = [str(row["name"]) for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' "
+            "ORDER BY name COLLATE NOCASE")]
+        if row_offset == 0 and "topic_schedule" in tables:
+            marks = ",".join("?" for _ in ids)
+            persisted = {row[0] for row in conn.execute(
+                f"SELECT card_id FROM topic_schedule WHERE card_id IN ({marks})", ids)}
+            result["topic_default_candidates"] = [cid for cid in ids if cid not in persisted]
+        for table in tables:
             check()
-            table = str(table_row["name"])
             quoted = _quote_sqlite_identifier(table)
             names = [str(row["name"]) for row in conn.execute(f"PRAGMA table_info({quoted})")]
             columns = [name for name in names if _is_card_reference_column(name)]
             select = ", ".join(
                 f"CASE WHEN typeof({_quote_sqlite_identifier(name)}) IN ('text','blob') "
-                f"THEN substr({_quote_sqlite_identifier(name)},1,4096) ELSE {_quote_sqlite_identifier(name)} END AS {_quote_sqlite_identifier(name)}"
+                f"THEN substr({_quote_sqlite_identifier(name)},1,4097) ELSE {_quote_sqlite_identifier(name)} END AS {_quote_sqlite_identifier(name)}"
                 for name in names)
             for column in columns:
                 qcolumn = _quote_sqlite_identifier(column)
@@ -313,16 +337,22 @@ def find_card_database_entries(
                             more = True
                             break
                         values = {name: row[name] for name in names}
+                        truncated = [name for name, value in values.items()
+                                     if isinstance(value, (str, bytes)) and len(value) > 4096]
+                        for name in truncated:
+                            values[name] = values[name][:4096]
                         cost = sum(len(value.encode('utf-8')) if isinstance(value, str) else len(value) if isinstance(value, bytes) else 16 for value in values.values()) + 256
                         if size + cost > max_bytes:
                             if not entries:
                                 raise ValueError("Database row exceeds the inspection page budget.")
                             more = True
                             break
-                        result["values_bounded"] |= any(isinstance(value, (str, bytes)) and len(value) >= 4096 for value in values.values())
+                        if truncated:
+                            result["values_bounded"] = True
                         size += cost
                         entries.append({"card_id": int(row[column]), "table": table, "column": column,
-                                        "rowid": row["_incremento_rowid"], "columns": names, "values": values})
+                                        "rowid": row["_incremento_rowid"], "columns": names, "values": values,
+                                        "truncated_columns": truncated})
                     if more:
                         break
                 if more:
@@ -333,8 +363,7 @@ def find_card_database_entries(
         result["page_bytes"] = size
         if more:
             result["next_cursor"] = (card_offset, row_offset + len(entries))
-        elif card_offset + max_cards < len(normalized):
-            result["next_cursor"] = (card_offset + max_cards, 0)
+            result["partial_card_group"] = True
         return result
     except sqlite3.OperationalError:
         check()
@@ -511,20 +540,22 @@ def _migration_4_content_identity(conn: sqlite3.Connection) -> None:
         for row in conn.execute("PRAGMA table_info(import_journal)").fetchall()
     }
     if "content_id" not in columns:
-        conn.execute(
+        _begin_migration_script(
+            conn,
             "ALTER TABLE import_journal "
-            "ADD COLUMN content_id TEXT NOT NULL DEFAULT ''"
+            "ADD COLUMN content_id TEXT NOT NULL DEFAULT '';",
         )
 
 
 def _migration_5_document_index_state(conn: sqlite3.Connection) -> None:
-    conn.execute(
+    _begin_migration_script(
+        conn,
         "CREATE TABLE IF NOT EXISTS document_index_state ("
         "kind TEXT NOT NULL, card_id INTEGER NOT NULL, "
         "source_mtime_ns INTEGER NOT NULL DEFAULT 0, "
         "source_size INTEGER NOT NULL DEFAULT 0, "
         "status TEXT NOT NULL DEFAULT '', indexed_at INTEGER NOT NULL DEFAULT 0, "
-        "PRIMARY KEY (kind, card_id))"
+        "PRIMARY KEY (kind, card_id));",
     )
 
 
@@ -917,6 +948,16 @@ def _migration_26_passages_and_coverage(conn: sqlite3.Connection) -> None:
     """)
 
 
+def _migration_27_content_card_index(conn: sqlite3.Connection) -> None:
+    _begin_migration_script(conn, """
+        CREATE INDEX idx_content_items_card ON content_items(card_id) WHERE card_id > 0;
+    """)
+    # Preserve the existing planner estimates for legacy lookups on analyzed profiles.
+    if (conn.execute("SELECT 1 FROM sqlite_master WHERE name='sqlite_stat1'").fetchone()
+            and conn.execute("SELECT 1 FROM sqlite_stat1 WHERE tbl='content_items' LIMIT 1").fetchone()):
+        conn.execute("ANALYZE idx_content_items_card")
+
+
 _SCHEMA_MIGRATIONS = (
     (2, "operation_lifecycle", _migration_2_operation_lifecycle),
     (3, "search_fts", _migration_3_search_fts),
@@ -943,10 +984,12 @@ _SCHEMA_MIGRATIONS = (
     (24, "document_link_notes", _migration_24_document_link_notes),
     (25, "writing_links", _migration_25_writing_links),
     (26, "passages_and_coverage", _migration_26_passages_and_coverage),
+    (27, "content_card_index", _migration_27_content_card_index),
 )
 
 
 def _initialize_database(conn: sqlite3.Connection) -> None:
+    conn.create_function("incremento_contains_terms", 2, _contains_search_terms, deterministic=True)
     initialize_schema(
         conn,
         bootstrap=_create_tables,
@@ -2882,19 +2925,19 @@ def set_browser_tag_custom_color(
 # ── Export helpers (called by the export function in __init__.py) ─────────────
 
 
-def export_priorities_json(addon_dir: str, profile: str) -> str:
+def export_priorities_json(addon_dir: str, profile: str, *, connection=None) -> str:
+    conn = connection or get_connection(addon_dir, profile)
     rows = (
-        get_connection(addon_dir, profile)
-        .execute("SELECT card_id, priority FROM priorities ORDER BY card_id")
+        conn.execute("SELECT card_id, priority FROM priorities ORDER BY card_id")
         .fetchall()
     )
     return json.dumps({str(r[0]): r[1] for r in rows}, indent=2)
 
 
-def export_pdf_progress_json(addon_dir: str, profile: str) -> str:
+def export_pdf_progress_json(addon_dir: str, profile: str, *, connection=None) -> str:
+    conn = connection or get_connection(addon_dir, profile)
     rows = (
-        get_connection(addon_dir, profile)
-        .execute(
+        conn.execute(
             "SELECT card_id, page, zoom, scroll_ratio, read_page, read_anchor_json, appearance_mode "
             "FROM pdf_progress ORDER BY card_id"
         )
@@ -2919,10 +2962,10 @@ def export_pdf_progress_json(addon_dir: str, profile: str) -> str:
     return json.dumps(result, indent=2)
 
 
-def export_highlights_json(addon_dir: str, profile: str) -> str:
+def export_highlights_json(addon_dir: str, profile: str, *, connection=None) -> str:
+    conn = connection or get_connection(addon_dir, profile)
     rows = (
-        get_connection(addon_dir, profile)
-        .execute(
+        conn.execute(
             "SELECT card_id, id, page, color, text, note, rects FROM pdf_highlights ORDER BY card_id"
         )
         .fetchall()
@@ -3527,7 +3570,7 @@ def get_web_extract_anchors(
     return list(reversed(newest_first))
 
 
-def export_stats_json(addon_dir: str, profile: str) -> str:
+def export_stats_json(addon_dir: str, profile: str, *, connection=None) -> str:
     try:
         from .statistics import export_stats_data
     except Exception:
@@ -3538,7 +3581,7 @@ def export_stats_json(addon_dir: str, profile: str) -> str:
     if callable(export_stats_data):
         try:
             return json.dumps(
-                export_stats_data(addon_dir, profile),
+                export_stats_data(addon_dir, profile, connection=connection),
                 indent=2,
                 ensure_ascii=False,
             )
@@ -3566,9 +3609,9 @@ def export_stats_json(addon_dir: str, profile: str) -> str:
         except Exception:
             pass
 
+    conn = connection or get_connection(addon_dir, profile)
     rows = (
-        get_connection(addon_dir, profile)
-        .execute("SELECT scope, date, data FROM stats")
+        conn.execute("SELECT scope, date, data FROM stats")
         .fetchall()
     )
     result: dict = {}
@@ -3586,8 +3629,12 @@ def export_stats_json(addon_dir: str, profile: str) -> str:
     return json.dumps(_normalize_stats(result), indent=2, ensure_ascii=False)
 
 
+def _fold_search_text(text: str) -> str:
+    return normalize("NFC", (text or "").casefold())
+
+
 def normalize_search_text(text: str) -> str:
-    return " ".join((text or "").casefold().split())
+    return " ".join(_fold_search_text(text).split())
 
 
 def split_search_terms(text: str, *, min_len: int = 2) -> list[str]:
@@ -3598,9 +3645,12 @@ def split_search_terms(text: str, *, min_len: int = 2) -> list[str]:
     ]
 
 
-def _fts_prefix_query(query_terms: list[str]) -> str:
-    """Build a safe prefix-AND expression from already-tokenized words."""
-    return " AND ".join(f'"{term.replace(chr(34), chr(34) * 2)}"*' for term in query_terms)
+def _contains_search_terms(text: str, terms: str) -> bool:
+    """Unicode-aware candidate filter for ordinary (non-FTS) search tables."""
+    folded = _fold_search_text(text)
+    if " " not in terms:
+        return terms in folded
+    return all(term in folded for term in terms.split())
 
 
 def _fts_table_available(conn: sqlite3.Connection, table_name: str) -> bool:
@@ -3661,9 +3711,35 @@ class CompiledSearch(str):
     def __new__(cls, query, *, cancel=None):
         value = super().__new__(cls, str(query or ""))
         value.terms = tuple(tok for tok in _SEARCH_WORD_RE.findall(normalize_search_text(value)) if len(tok) >= 2)
+        value.candidate_terms = " ".join(dict.fromkeys(value.terms))
+        # For unordered matches, reserve specific words before a broader prefix
+        # can consume them (e.g. "car cardinal" in "cardinal careful").
+        value.unordered_terms = sorted(value.terms, key=len, reverse=True)
         value.cancel = cancel
         value.started = time.monotonic()
         return value
+
+    @cached_property
+    def fts_query(self):
+        # FTS5 unicode61 does not expand ß to ss. Search both indexed spellings;
+        # only regex word tokens are interpolated into the quoted MATCH syntax.
+        folded_query = " AND ".join(f'"{term}"*' for term in self.terms)
+        if self.isascii():
+            return folded_query
+        groups = []
+        mapped_terms = []
+        for literal in _SEARCH_WORD_RE.findall(normalize("NFC", self)):
+            terms = [term for term in _SEARCH_WORD_RE.findall(_fold_search_text(literal)) if len(term) >= 2]
+            if not terms:
+                continue
+            mapped_terms.extend(terms)
+            prefix = " AND ".join(f'"{term}"*' for term in terms)
+            if len(terms) > 1 or literal.lower() != terms[0]:
+                prefix = f'("{literal}"* OR ({prefix}))'
+            groups.append(prefix)
+        # Some combining marks fold into letters and change word boundaries.
+        # In that case use the same complete word sequence as the scorer.
+        return " AND ".join(groups) if tuple(mapped_terms) == self.terms else folded_query
 
     def check(self):
         if self.cancel is not None and self.cancel.is_set():
@@ -3677,7 +3753,7 @@ class CompiledSearch(str):
             return None
         # The word regex already separates whitespace. Avoid a second
         # page-sized split/join and the redundant minimum-length filter.
-        text_terms = _SEARCH_WORD_RE.findall((text or "").casefold())
+        text_terms = _SEARCH_WORD_RE.findall(_fold_search_text(text))
         if not text_terms:
             return None
 
@@ -3690,7 +3766,7 @@ class CompiledSearch(str):
         if ordered is not None:
             return (1, ordered[-1] - ordered[0], ordered[0], len(text_terms))
 
-        unordered = _find_unordered_prefix_match(self.terms, text_terms)
+        unordered = _find_unordered_prefix_match(self.unordered_terms, text_terms)
         if unordered is not None:
             return (2, unordered[-1] - unordered[0], unordered[0], len(text_terms))
 
@@ -3780,6 +3856,26 @@ def _search_request(function):
     return bounded
 
 
+def _replace_search_index_rows(conn, delete_sql, owner_id, insert_sql, rows, *, commit=True):
+    """Replace the owner's rows and FTS entries without committing a caller's work."""
+    nested = conn.in_transaction
+    conn.execute("SAVEPOINT replace_search_index" if nested else "BEGIN")
+    try:
+        conn.execute(delete_sql, (owner_id,))
+        conn.executemany(insert_sql, rows)
+        if nested:
+            conn.execute("RELEASE replace_search_index")
+        elif commit:
+            conn.commit()
+    except BaseException:
+        if nested and conn.in_transaction:
+            conn.execute("ROLLBACK TO replace_search_index")
+            conn.execute("RELEASE replace_search_index")
+        elif not nested:
+            conn.rollback()
+        raise
+
+
 def replace_note_ocr_index(
     addon_dir: str,
     profile: str,
@@ -3790,28 +3886,25 @@ def replace_note_ocr_index(
     fallback_text: str = "",
 ) -> None:
     conn = get_connection(addon_dir, profile)
-    conn.execute("DELETE FROM note_ocr_index WHERE note_id = ?", (note_id,))
     normalized_card_ids = sorted(
-        {int(card_id) for card_id in list(card_ids or []) if int(card_id) > 0}
+        {int(card_id) for card_id in (card_ids or []) if int(card_id) > 0}
     )
     normalized_rows = [
         (str(image_name or "").strip(), (text or "").strip())
-        for image_name, text in list(image_rows or [])
+        for image_name, text in (image_rows or [])
         if (text or "").strip()
     ]
     if not normalized_rows and str(fallback_text or "").strip():
         normalized_rows = [("", str(fallback_text or "").strip())]
-    rows = [
+    rows = (
         (int(note_id), int(card_id), image_name, text)
         for card_id in normalized_card_ids
         for image_name, text in normalized_rows
-    ]
-    if rows:
-        conn.executemany(
-            "INSERT INTO note_ocr_index (note_id, card_id, image_name, text) VALUES (?, ?, ?, ?)",
-            rows,
-        )
-    conn.commit()
+    )
+    _replace_search_index_rows(
+        conn, "DELETE FROM note_ocr_index WHERE note_id = ?", note_id,
+        "INSERT INTO note_ocr_index (note_id, card_id, image_name, text) VALUES (?, ?, ?, ?)", rows,
+    )
 
 
 @_search_request
@@ -3829,15 +3922,14 @@ def search_note_ocr_index(
             "SELECT note_id, card_id, image_name, text FROM note_ocr_fts "
             "WHERE note_ocr_fts MATCH ? "
             "ORDER BY rank, note_id, card_id LIMIT ?",
-            (_fts_prefix_query(query_terms), candidate_limit),
+            (query.fts_query, candidate_limit),
         )
     else:
-        pre = query_terms[0]
         rows = conn.execute(
             "SELECT note_id, card_id, image_name, text FROM note_ocr_index "
-            "WHERE lower(text) LIKE lower(?) "
+            "WHERE incremento_contains_terms(text, ?) "
             "ORDER BY note_id, card_id, image_name LIMIT ?",
-            (f"%{pre}%", candidate_limit),
+            (query.candidate_terms, candidate_limit),
         )
 
     rows = _bounded_search_rows(rows, query)
@@ -3950,18 +4042,15 @@ def prune_document_text_index_rows(
 def replace_pdf_text_index(addon_dir: str, profile: str, card_id: int, page_texts: list[str]) -> None:
     """Replace stored per-page extracted text for a PDF card."""
     conn = get_connection(addon_dir, profile)
-    conn.execute("DELETE FROM pdf_text_index WHERE card_id = ?", (card_id,))
-    rows = [
+    rows = (
         (card_id, i + 1, (txt or "").strip())
         for i, txt in enumerate(page_texts)
         if (txt or "").strip()
-    ]
-    if rows:
-        conn.executemany(
-            "INSERT INTO pdf_text_index (card_id, page, text) VALUES (?, ?, ?)",
-            rows,
-        )
-    conn.commit()
+    )
+    _replace_search_index_rows(
+        conn, "DELETE FROM pdf_text_index WHERE card_id = ?", card_id,
+        "INSERT INTO pdf_text_index (card_id, page, text) VALUES (?, ?, ?)", rows,
+    )
 
 
 @_search_request
@@ -3979,14 +4068,13 @@ def search_pdf_text_index(
         rows = conn.execute(
             "SELECT card_id, page, text FROM pdf_text_fts "
             "WHERE pdf_text_fts MATCH ? ORDER BY rank, card_id, page LIMIT ?",
-            (_fts_prefix_query(query_terms), candidate_limit),
+            (query.fts_query, candidate_limit),
         )
     else:
-        pre = query_terms[0]
         rows = conn.execute(
             "SELECT card_id, page, text FROM pdf_text_index "
-            "WHERE lower(text) LIKE lower(?) ORDER BY card_id, page LIMIT ?",
-            (f"%{pre}%", candidate_limit),
+            "WHERE incremento_contains_terms(text, ?) ORDER BY card_id, page LIMIT ?",
+            (query.candidate_terms, candidate_limit),
         )
 
     rows = _bounded_search_rows(rows, query)
@@ -4034,19 +4122,16 @@ def replace_epub_text_index(
     addon_dir: str, profile: str, card_id: int, sections: list[tuple[str, str]], *, commit: bool = True
 ) -> None:
     conn = get_connection(addon_dir, profile)
-    conn.execute("DELETE FROM epub_text_index WHERE card_id = ?", (card_id,))
-    rows = [
+    rows = (
         (card_id, idx, str(title or "").strip(), (text or "").strip())
         for idx, (title, text) in enumerate(sections)
         if (title or "").strip() or (text or "").strip()
-    ]
-    if rows:
-        conn.executemany(
-            "INSERT INTO epub_text_index (card_id, section_index, title, text) VALUES (?, ?, ?, ?)",
-            rows,
-        )
-    if commit:
-        conn.commit()
+    )
+    _replace_search_index_rows(
+        conn, "DELETE FROM epub_text_index WHERE card_id = ?", card_id,
+        "INSERT INTO epub_text_index (card_id, section_index, title, text) VALUES (?, ?, ?, ?)", rows,
+        commit=commit,
+    )
 
 
 @_search_request
@@ -4064,15 +4149,14 @@ def search_epub_text_index(
             "SELECT card_id, section_index, title, text FROM epub_text_fts "
             "WHERE epub_text_fts MATCH ? "
             "ORDER BY rank, card_id, section_index LIMIT ?",
-            (_fts_prefix_query(query_terms), candidate_limit),
+            (query.fts_query, candidate_limit),
         )
     else:
-        pre = query_terms[0]
         rows = conn.execute(
             "SELECT card_id, section_index, title, text FROM epub_text_index "
-            "WHERE lower(title || ' ' || text) LIKE lower(?) "
+            "WHERE incremento_contains_terms(title || ' ' || text, ?) "
             "ORDER BY card_id, section_index LIMIT ?",
-            (f"%{pre}%", candidate_limit),
+            (query.candidate_terms, candidate_limit),
         )
 
     rows = _bounded_search_rows(rows, query)
@@ -4106,15 +4190,14 @@ def search_epub_text_index_for_card(
             "SELECT section_index, title, text FROM epub_text_fts "
             "WHERE epub_text_fts MATCH ? AND card_id = ? "
             "ORDER BY rank, section_index LIMIT ?",
-            (_fts_prefix_query(query_terms), int(card_id), candidate_limit),
+            (query.fts_query, int(card_id), candidate_limit),
         )
     else:
-        pre = query_terms[0]
         rows = conn.execute(
             "SELECT section_index, title, text FROM epub_text_index "
-            "WHERE card_id = ? AND lower(title || ' ' || text) LIKE lower(?) "
+            "WHERE card_id = ? AND incremento_contains_terms(title || ' ' || text, ?) "
             "ORDER BY section_index LIMIT ?",
-            (int(card_id), f"%{pre}%", candidate_limit),
+            (int(card_id), query.candidate_terms, candidate_limit),
         )
 
     rows = _bounded_search_rows(rows, query)
@@ -4253,6 +4336,26 @@ def set_topic_schedule(
         ),
     )
     conn.commit()
+
+
+def write_topic_a_factors(conn: sqlite3.Connection, cards, a_factor: float) -> None:
+    """Write factors in the caller's transaction, seeding intervals only for new rows."""
+    factor = _normalize_topic_a_factor(a_factor)
+    rows = []
+    for card_id, seed in cards:
+        precise = _normalize_topic_interval(seed)
+        rows.append((int(card_id), factor, _rounded_topic_interval(precise), precise))
+    conn.executemany(
+        "INSERT INTO topic_schedule (card_id, a_factor, interval, precise_interval) "
+        "VALUES (?, ?, ?, ?) ON CONFLICT(card_id) DO UPDATE SET a_factor = excluded.a_factor",
+        rows,
+    )
+
+
+def set_topic_a_factors(addon_dir: str, profile: str, cards, a_factor: float) -> None:
+    if cards:
+        with get_connection(addon_dir, profile) as conn:
+            write_topic_a_factors(conn, cards, a_factor)
 
 
 def set_topic_schedules(
@@ -4496,6 +4599,31 @@ def _topic_schedule_matches_on_connection(
         )
         and current[2] == _rounded_topic_interval(interval)
     )
+
+
+def set_manual_topic_interval(addon_dir, profile, card_id, interval, *, default_a_factor):
+    """Save a manual interval and capture both sides of that exact edit for Undo."""
+    conn = get_connection(addon_dir, profile)
+    conn.execute("BEGIN IMMEDIATE")
+    with conn:
+        before = _topic_schedule_state_on_connection(conn, card_id)
+        factor = before[0] if before else _normalize_topic_a_factor(default_a_factor)
+        after = (factor, _normalize_topic_interval(interval), _rounded_topic_interval(interval))
+        _upsert_topic_schedule_on_connection(conn, card_id, *after)
+    return before, after
+
+
+def restore_manual_topic_state(addon_dir, profile, card_id, *, expected, replacement):
+    """Restore the corresponding side of a manual edit unless another edit superseded it."""
+    conn = get_connection(addon_dir, profile)
+    conn.execute("BEGIN IMMEDIATE")
+    with conn:
+        if _topic_schedule_state_on_connection(conn, card_id) != expected:
+            return
+        if replacement is None:
+            conn.execute("DELETE FROM topic_schedule WHERE card_id = ?", (int(card_id),))
+        else:
+            _upsert_topic_schedule_on_connection(conn, card_id, *replacement)
 
 
 def _upsert_custom_schedule_rule_on_connection(
@@ -4972,6 +5100,41 @@ def _normalize_custom_schedule_revision(value) -> int:
     return max(0, parsed)
 
 
+def _custom_schedule_settings(enabled, mode, interval_value, interval_unit, preset_label) -> dict:
+    return {
+        "enabled": bool(enabled),
+        "mode": _normalize_custom_schedule_mode(mode),
+        "interval_value": _normalize_custom_schedule_interval_value(interval_value),
+        "interval_unit": _normalize_custom_schedule_unit(interval_unit),
+        "preset_label": _normalize_custom_schedule_preset_label(preset_label),
+    }
+
+
+def get_custom_schedule_selection(addon_dir: str, profile: str, card_ids) -> tuple[bool, dict | None]:
+    """Report whether any rules exist and whether every selected card shares one."""
+    if not card_ids:
+        return False, None
+    conn = get_connection(addon_dir, profile)
+    seen = False
+    shared = None
+    conn.execute("SAVEPOINT custom_schedule_selection")
+    try:
+        for chunk in _iter_sql_chunks(card_ids):
+            values = ",".join("(?)" for _ in chunk)
+            rows = conn.execute(
+                f"WITH selected(id) AS (VALUES {values}) "
+                "SELECT DISTINCT r.enabled, r.mode, r.interval_value, r.interval_unit, r.preset_label "
+                "FROM selected LEFT JOIN custom_schedule_rules r ON r.card_id = selected.id", chunk)
+            for row in rows:
+                rule = None if row[0] is None else _custom_schedule_settings(*row)
+                if seen and rule != shared:
+                    return True, None
+                seen, shared = True, rule
+    finally:
+        conn.execute("RELEASE custom_schedule_selection")
+    return shared is not None, shared
+
+
 def get_custom_schedule_rule(addon_dir: str, profile: str, card_id: int) -> dict | None:
     row = (
         get_connection(addon_dir, profile)
@@ -4986,11 +5149,7 @@ def get_custom_schedule_rule(addon_dir: str, profile: str, card_id: int) -> dict
         return None
     return {
         "card_id": int(row[0] or 0),
-        "enabled": bool(row[1]),
-        "mode": _normalize_custom_schedule_mode(row[2]),
-        "interval_value": _normalize_custom_schedule_interval_value(row[3]),
-        "interval_unit": _normalize_custom_schedule_unit(row[4]),
-        "preset_label": _normalize_custom_schedule_preset_label(row[5]),
+        **_custom_schedule_settings(*row[1:6]),
         "created_at": int(row[6] or 0),
         "updated_at": int(row[7] or 0),
         "revision": _normalize_custom_schedule_revision(row[8]),
@@ -5025,17 +5184,69 @@ def get_custom_schedule_rules(
     return {
         int(row[0]): {
             "card_id": int(row[0] or 0),
-            "enabled": bool(row[1]),
-            "mode": _normalize_custom_schedule_mode(row[2]),
-            "interval_value": _normalize_custom_schedule_interval_value(row[3]),
-            "interval_unit": _normalize_custom_schedule_unit(row[4]),
-            "preset_label": _normalize_custom_schedule_preset_label(row[5]),
+            **_custom_schedule_settings(*row[1:6]),
             "created_at": int(row[6] or 0),
             "updated_at": int(row[7] or 0),
             "revision": _normalize_custom_schedule_revision(row[8]),
         }
         for row in rows
     }
+
+
+def _write_custom_schedule_rules(
+    conn: sqlite3.Connection, card_ids: list[int], *, enabled: bool, mode: str,
+    interval_value: int, interval_unit: str, preset_label: str, created_at: int | None = None,
+) -> None:
+    now = int(time.time())
+    fields = (
+        int(bool(enabled)), _normalize_custom_schedule_mode(mode),
+        _normalize_custom_schedule_interval_value(interval_value),
+        _normalize_custom_schedule_unit(interval_unit),
+        _normalize_custom_schedule_preset_label(preset_label),
+        now if created_at is None else max(0, int(created_at)), now,
+    )
+    for chunk in _iter_sql_chunks(card_ids):
+        # Allocate versions in the write statement itself. An active rule restored
+        # by Undo can be older than the ledger, and a cleared rule has no active row.
+        values = ",".join("(?)" for _ in chunk)
+        conn.execute(
+            "INSERT INTO custom_schedule_rule_versions (card_id, last_revision) "
+            f"WITH selected(card_id) AS (VALUES {values}) "
+            "SELECT selected.card_id, MAX(0, COALESCE(r.revision, 0)) + 1 FROM selected "
+            "LEFT JOIN custom_schedule_rules AS r ON r.card_id=selected.card_id WHERE 1 "
+            "ON CONFLICT(card_id) DO UPDATE SET last_revision="
+            "MAX(custom_schedule_rule_versions.last_revision + 1, excluded.last_revision)",
+            chunk,
+        )
+        marks = ",".join("?" for _ in chunk)
+        conn.execute(
+            "INSERT INTO custom_schedule_rules "
+            "(card_id, enabled, mode, interval_value, interval_unit, preset_label, created_at, updated_at, revision) "
+            "SELECT card_id, ?, ?, ?, ?, ?, ?, ?, last_revision FROM custom_schedule_rule_versions "
+            f"WHERE card_id IN ({marks}) "
+            "ON CONFLICT(card_id) DO UPDATE SET enabled=excluded.enabled, mode=excluded.mode, "
+            "interval_value=excluded.interval_value, interval_unit=excluded.interval_unit, "
+            "preset_label=excluded.preset_label, revision=excluded.revision, "
+            "updated_at=MAX(excluded.updated_at, custom_schedule_rules.updated_at + 1)",
+            (*fields, *chunk),
+        )
+
+
+def set_custom_schedule_rules(
+    addon_dir: str, profile: str, card_ids, *, mode: str, interval_value: int,
+    interval_unit: str, preset_label: str = "",
+) -> int:
+    """Save one Browser rule for every distinct card in one transaction."""
+    ids = sorted({int(cid) for cid in card_ids})
+    if not ids:
+        return 0
+    conn = get_connection(addon_dir, profile)
+    with conn:
+        _write_custom_schedule_rules(
+            conn, ids, enabled=True, mode=mode, interval_value=interval_value,
+            interval_unit=interval_unit, preset_label=preset_label,
+        )
+    return len(ids)
 
 
 def set_custom_schedule_rule(
@@ -5050,78 +5261,47 @@ def set_custom_schedule_rule(
     preset_label: str = "",
     created_at: int | None = None,
 ) -> dict:
-    card_id = int(card_id)
-    existing = get_custom_schedule_rule(addon_dir, profile, card_id) or {}
     conn = get_connection(addon_dir, profile)
-    ledger_row = conn.execute(
-        "SELECT last_revision FROM custom_schedule_rule_versions WHERE card_id = ?",
-        (card_id,),
-    ).fetchone()
-    last_revision = max(
-        _normalize_custom_schedule_revision(existing.get("revision")),
-        _normalize_custom_schedule_revision(ledger_row[0] if ledger_row else 0),
-    )
-    now = max(
-        int(time.time()),
-        int(existing.get("updated_at") or 0) + (1 if existing else 0),
-    )
-    created_at = int(existing.get("created_at") or now) if created_at is None else max(0, int(created_at))
-    normalized = {
-        "card_id": card_id,
-        "enabled": bool(enabled),
-        "mode": _normalize_custom_schedule_mode(mode),
-        "interval_value": _normalize_custom_schedule_interval_value(interval_value),
-        "interval_unit": _normalize_custom_schedule_unit(interval_unit),
-        "preset_label": _normalize_custom_schedule_preset_label(preset_label),
-        "created_at": created_at,
-        "updated_at": now,
-        "revision": max(1, last_revision + 1),
-    }
     with conn:
-        _record_custom_schedule_rule_revision_on_connection(
-            conn,
-            card_id,
-            normalized["revision"],
+        _write_custom_schedule_rules(
+            conn, [int(card_id)], enabled=enabled, mode=mode, interval_value=interval_value,
+            interval_unit=interval_unit, preset_label=preset_label, created_at=created_at,
         )
-        conn.execute(
-            "INSERT INTO custom_schedule_rules "
-            "(card_id, enabled, mode, interval_value, interval_unit, preset_label, "
-            "created_at, updated_at, revision) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
-            "ON CONFLICT(card_id) DO UPDATE SET "
-            "enabled = excluded.enabled, "
-            "mode = excluded.mode, "
-            "interval_value = excluded.interval_value, "
-            "interval_unit = excluded.interval_unit, "
-            "preset_label = excluded.preset_label, "
-            "updated_at = excluded.updated_at, "
-            "revision = excluded.revision",
-            (
-                normalized["card_id"],
-                1 if normalized["enabled"] else 0,
-                normalized["mode"],
-                normalized["interval_value"],
-                normalized["interval_unit"],
-                normalized["preset_label"],
-                normalized["created_at"],
-                normalized["updated_at"],
-                normalized["revision"],
-            ),
-        )
-    return dict(normalized)
+        return get_custom_schedule_rules(addon_dir, profile, [card_id])[int(card_id)]
+
+
+def clear_custom_schedule_rules(addon_dir: str, profile: str, card_ids) -> int:
+    ids = sorted({int(cid) for cid in card_ids})
+    if not ids:
+        return 0
+    conn = get_connection(addon_dir, profile)
+    deleted = 0
+    with conn:
+        for chunk in _iter_sql_chunks(ids):
+            marks = ",".join("?" for _ in chunk)
+            deleted += conn.execute(
+                f"DELETE FROM custom_schedule_rules WHERE card_id IN ({marks})", chunk,
+            ).rowcount
+    return deleted
 
 
 def clear_custom_schedule_rule(addon_dir: str, profile: str, card_id: int) -> bool:
-    conn = get_connection(addon_dir, profile)
-    cursor = conn.execute(
-        "DELETE FROM custom_schedule_rules WHERE card_id = ?",
-        (int(card_id),),
-    )
-    conn.commit()
-    return int(getattr(cursor, "rowcount", 0) or 0) > 0
+    return bool(clear_custom_schedule_rules(addon_dir, profile, [card_id]))
 
 
 # ── Knowledge tree ────────────────────────────────────────────────────────────
+
+
+def _knowledge_tree_row(row) -> dict:
+    card_id, parent_card_id, node_kind, sort_order, created_at, updated_at = row
+    return {
+        "card_id": int(card_id),
+        "parent_card_id": None if parent_card_id is None else int(parent_card_id),
+        "node_kind": str(node_kind or "topic"),
+        "sort_order": int(sort_order or 0),
+        "created_at": int(created_at or 0),
+        "updated_at": int(updated_at or 0),
+    }
 
 
 def get_knowledge_tree_nodes(addon_dir: str, profile: str) -> list[dict]:
@@ -5135,17 +5315,40 @@ def get_knowledge_tree_nodes(addon_dir: str, profile: str) -> list[dict]:
         )
         .fetchall()
     )
-    return [
-        {
-            "card_id": int(card_id),
-            "parent_card_id": None if parent_card_id is None else int(parent_card_id),
-            "node_kind": str(node_kind or "topic"),
-            "sort_order": int(sort_order or 0),
-            "created_at": int(created_at or 0),
-            "updated_at": int(updated_at or 0),
-        }
-        for card_id, parent_card_id, node_kind, sort_order, created_at, updated_at in rows
-    ]
+    return [_knowledge_tree_row(row) for row in rows]
+
+
+def get_knowledge_tree_branch_rows(addon_dir: str, profile: str, root_card_id: int, *, cancel=None) -> list[dict]:
+    """Read only nodes reachable from this root, through the parent index."""
+    if cancel is not None and cancel.is_set():
+        raise CancelledError()
+    conn = get_connection(addon_dir, profile)
+    if cancel is not None:
+        conn.set_progress_handler(lambda: int(cancel.is_set()), 1000)
+    try:
+        # Keep branch IDs on the outside of both lookups. SQLite 3.49 can
+        # otherwise scan every tree row and probe a bloom filter for a leaf.
+        rows = conn.execute(
+            """WITH RECURSIVE branch(card_id) AS (
+                SELECT card_id FROM knowledge_tree_nodes WHERE card_id = ?
+                UNION
+                SELECT n.card_id FROM branch b CROSS JOIN knowledge_tree_nodes n ON n.parent_card_id = b.card_id
+            )
+            SELECT n.card_id,n.parent_card_id,n.node_kind,n.sort_order,n.created_at,n.updated_at
+            FROM branch b CROSS JOIN knowledge_tree_nodes n ON n.card_id = b.card_id""",
+            (int(root_card_id),),
+        )
+        result = [_knowledge_tree_row(row) for row in rows]
+        if cancel is not None and cancel.is_set():
+            raise CancelledError()
+        return result
+    except sqlite3.OperationalError:
+        if cancel is not None and cancel.is_set():
+            raise CancelledError() from None
+        raise
+    finally:
+        if cancel is not None:
+            conn.set_progress_handler(None, 0)
 
 
 def get_knowledge_tree_node(addon_dir: str, profile: str, card_id: int) -> dict | None:
@@ -5158,16 +5361,7 @@ def get_knowledge_tree_node(addon_dir: str, profile: str, card_id: int) -> dict 
         )
         .fetchone()
     )
-    if not row:
-        return None
-    return {
-        "card_id": int(row[0]),
-        "parent_card_id": None if row[1] is None else int(row[1]),
-        "node_kind": str(row[2] or "topic"),
-        "sort_order": int(row[3] or 0),
-        "created_at": int(row[4] or 0),
-        "updated_at": int(row[5] or 0),
-    }
+    return _knowledge_tree_row(row) if row else None
 
 
 def _validate_knowledge_tree_parents(parent_map: dict[int, int | None]) -> None:
@@ -5270,18 +5464,22 @@ def set_knowledge_tree_structure(
         raise
 
 
-def get_knowledge_tree_postpone_presets(addon_dir: str, profile: str) -> list[dict]:
-    rows = (
-        get_connection(addon_dir, profile)
-        .execute(
-            "SELECT name, branch_root_card_id, config_json, is_default, created_at, updated_at "
-            "FROM knowledge_tree_postpone_presets "
-            "ORDER BY is_default DESC, lower(name), name"
-        )
-        .fetchall()
+def get_knowledge_tree_postpone_presets(addon_dir: str, profile: str, *, branch_card_ids=None) -> list[dict]:
+    conn = get_connection(addon_dir, profile)
+    select = (
+        "SELECT name, branch_root_card_id, config_json, is_default, created_at, updated_at, lower(name) "
+        "FROM knowledge_tree_postpone_presets "
     )
+    if branch_card_ids is None:
+        rows = conn.execute(select + "ORDER BY is_default DESC, lower(name), name").fetchall()
+    else:
+        rows = []
+        for ids in _iter_sql_chunks(dict.fromkeys(branch_card_ids)):
+            marks = ",".join("?" for _ in ids)
+            rows.extend(conn.execute(select + f"WHERE branch_root_card_id IN ({marks})", ids))
+        rows.sort(key=lambda row: (-row[3], row[6], row[0]))
     presets: list[dict] = []
-    for name, branch_root_card_id, config_json, is_default, created_at, updated_at in rows:
+    for name, branch_root_card_id, config_json, is_default, created_at, updated_at, _lower_name in rows:
         try:
             config = json.loads(str(config_json or "{}"))
             if not isinstance(config, dict):

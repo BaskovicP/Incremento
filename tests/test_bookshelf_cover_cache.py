@@ -31,6 +31,19 @@ def test_pixels_survive_module_reload_and_are_isolated_by_profile(tmp_path, monk
         assert next(root.glob("*.rgba")).stat().st_mode & 0o777 == 0o600
 
 
+def test_windows_cached_cover_loads_when_no_follow_utime_is_unavailable(tmp_path, monkeypatch):
+    cache = cache_module()
+    monkeypatch.setattr(cache, "_FD", False)
+    assert cache.write(str(tmp_path), "A", (1,), 1, 1, b"rgba")
+
+    def unsupported_utime(path, *, follow_symlinks=True):
+        assert follow_symlinks is False
+        raise NotImplementedError("utime: follow_symlinks unavailable on this platform")
+
+    monkeypatch.setattr(os, "utime", unsupported_utime)
+    assert cache.read(str(tmp_path), "A", (1,)) == (1, 1, b"rgba")
+
+
 @pytest.mark.parametrize("width,height,pixels", [(0, 1, b""), (161, 1, b"x" * 644),
     (1, 321, b"x" * 1284), (2, 3, b"too short")])
 def test_invalid_pixel_shapes_do_not_create_cache_files(tmp_path, width, height, pixels):

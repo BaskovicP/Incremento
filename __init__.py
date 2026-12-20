@@ -118,6 +118,7 @@ from .backend.priority_manager import (
 )
 from .backend.custom_schedule import (
     apply_custom_schedule_after_answer as _apply_custom_schedule_after_answer,
+    ManualScheduleBatch as _ManualScheduleBatch,
     apply_rule_now_to_card as _apply_custom_schedule_now_to_card,
     clear_custom_schedule_rules as _clear_custom_schedule_rules,
     configured_custom_schedule_default_mode as _configured_custom_schedule_default_mode,
@@ -241,7 +242,6 @@ from .backend.db import (
     get_card_browser_media_ref,
     get_custom_schedule_rule,
     get_knowledge_tree_node,
-    get_topic_schedule,
     prune_document_text_index_rows,
     prune_note_ocr_index_rows,
     get_recent_reviewer_tags,
@@ -288,9 +288,12 @@ from .frontend.onboarding_dialog import (
     should_show_onboarding,
 )
 from .frontend.reviewer_extract_button import build_reviewer_extract_button_js
+from .frontend.button_hints import editor_button_hints_js, native_shortcut_text, shortcut_hint
+from .frontend.qt_button_hints import configure_button_hover_help
 from .frontend.reviewer_button_style import build_reviewer_button_style_js
 from .frontend.reviewer_button_visibility import (
     add_reviewer_button_visibility_menu,
+    build_answer_button_hints_js,
     build_item_skip_button_js,
     build_reviewer_button_visibility_js,
     build_topic_postpone_button_js,
@@ -486,6 +489,7 @@ def _apply_shortcuts_from_config() -> None:
     cfg, _config_changed = _migrate_persisted_config(mw.addonManager, __name__)
     user_shortcuts = cfg.get("shortcuts") or {}
     _runtime_shortcuts = resolved_runtime_shortcuts(user_shortcuts)
+    configure_button_hover_help(cfg.get("button_hover_help", True), _runtime_shortcuts)
 
     for action_id, action_targets in _shortcut_actions.items():
         shortcut_text = _runtime_shortcuts.get(action_id, "")
@@ -1511,22 +1515,55 @@ def _sync_reviewer_extract_button(reviewer) -> None:
         reviewer.bottom.web.eval(build_reviewer_button_style_js())
     except Exception:
         pass
-    _sync_reviewer_button_visibility(reviewer)
+    try:
+        cfg = _load_addon_config(mw.addonManager, __name__)
+    except Exception:
+        cfg = {}
+    hover_help = cfg.get("button_hover_help", True)
+    _sync_reviewer_button_visibility(reviewer, config=cfg)
     try:
         reviewer.bottom.web.eval(
-            build_reviewer_extract_button_js(_configured_shortcut_text("extract_card"))
+            build_reviewer_extract_button_js(
+                native_shortcut_text(_configured_shortcut_text("extract_card")), hover_help=hover_help
+            )
         )
     except Exception:
         pass
     try:
-        _topic_review_actions.sync(reviewer)
+        _topic_review_actions.sync(reviewer, hover_help=hover_help)
     except Exception:
         pass
+    if reviewer.state == "answer":
+        try:
+            _sync_reviewer_answer_hints(reviewer, hover_help)
+        except Exception:
+            pass
 
 
-def _sync_reviewer_button_visibility(reviewer) -> None:
+def _sync_reviewer_answer_hints(reviewer, hover_help: bool) -> None:
+    mode = _reviewer_button_mode(reviewer, getattr(reviewer, "card", None))
+    keys = {
+        "topic": ("reviewer_hover_more", "reviewer_hover_same", "reviewer_hover_less"),
+        "items_fail_pass": ("reviewer_hover_fail", "reviewer_hover_pass"),
+    }.get(mode)
+    if not keys:
+        return
+    descriptions = {ease: _t(key) for ease, key in enumerate(keys, 1)}
+    hints = {}
+    if hover_help:
+        for ease, description in descriptions.items():
+            try:
+                shortcut = native_shortcut_text(mw.pm.get_answer_key(ease) or "")
+            except (AttributeError, TypeError, ValueError):
+                shortcut = ""
+            hints[ease] = shortcut_hint(description, shortcut)
+    reviewer.bottom.web.eval(build_answer_button_hints_js(descriptions, hints))
+
+
+def _sync_reviewer_button_visibility(reviewer, *, config: dict | None = None) -> None:
     try:
-        cfg = _load_addon_config(mw.addonManager, __name__)
+        cfg = _load_addon_config(mw.addonManager, __name__) if config is None else config
+        hover_help = cfg.get("button_hover_help", True)
         reviewer.bottom.web.eval(
             build_reviewer_button_visibility_js(
                 effective_reviewer_button_visibility(
@@ -1538,13 +1575,13 @@ def _sync_reviewer_button_visibility(reviewer) -> None:
         card = getattr(reviewer, "card", None)
         if reviewer.state in ("question", "answer") and _reviewer_topic_postpone_enabled(card, cfg):
             reviewer.bottom.web.eval(build_topic_postpone_button_js(
-                f"incremento_topic_postpone:{card.id}", _topic_postpone_due_label(cfg)
+                f"incremento_topic_postpone:{card.id}", _topic_postpone_due_label(cfg), hover_help=hover_help
             ))
         else:
             reviewer.bottom.web.eval(build_topic_postpone_button_js(None))
         if reviewer.state == "question" and _reviewer_item_skip_enabled(card, cfg):
             reviewer.bottom.web.eval(build_item_skip_button_js(
-                f"incremento_item_skip:{card.id}", _item_skip_due_label(cfg)
+                f"incremento_item_skip:{card.id}", _item_skip_due_label(cfg), hover_help=hover_help
             ))
         else:
             reviewer.bottom.web.eval(build_item_skip_button_js(None))
@@ -1675,6 +1712,14 @@ mw.addonManager.setWebExports(__name__, r"web/.*")
 _last_opened_pdf_cid: int | None = None
 _last_opened_writing_cid: int | None = None
 _last_opened_document_cid: int | None = None
+_profile_generation = 0
+
+
+def _reset_reader_picker_state() -> None:
+    global _last_opened_pdf_cid, _last_opened_writing_cid, _last_opened_document_cid, _profile_generation
+    _last_opened_pdf_cid = _last_opened_writing_cid = _last_opened_document_cid = None
+    # Anki's close hooks can run while mw.col still refers to the old collection.
+    _profile_generation += 1
 
 
 # Wire add_card_dock callbacks to pdf_dock.
@@ -1699,51 +1744,36 @@ _epub_dock_mod.register_epub_view_callbacks(
 
 
 def _browser_selected_incremento_card_ids(browser) -> list[int]:
-    card_ids: list[int] = []
-    seen: set[int] = set()
+    # Anki resolves the active table mode here. In Cards mode, expanding
+    # selected notes again would silently add unselected sibling cards.
+    refs = _browser_priority_toolbar_mod.selected_browser_card_refs(browser)
+    if refs:
+        return [int(getattr(ref, "id", ref)) for ref in refs]
 
-    def _add_card_id(raw_card_id) -> None:
-        try:
-            card_id = int(raw_card_id)
-        except Exception:
-            return
-        if card_id in seen:
-            return
-        seen.add(card_id)
-        card_ids.append(card_id)
-
-    for method_name in ("selected_cards", "selectedCards"):
-        method = getattr(browser, method_name, None)
+    # Older wrappers may expose only the note-selection API.
+    for name in ("selected_notes", "selectedNotes"):
+        method = getattr(browser, name, None)
         if not callable(method):
             continue
         try:
-            for card_id in list(method() or []):
-                _add_card_id(card_id)
+            note_ids = list(dict.fromkeys(int(nid) for nid in method() or ()))
         except Exception:
-            pass
-
-    for method_name in ("selected_notes", "selectedNotes"):
-        method = getattr(browser, method_name, None)
-        if not callable(method):
             continue
-        try:
-            note_ids = list(method() or [])
-        except Exception:
-            note_ids = []
-        for raw_note_id in note_ids:
+        if not note_ids:
+            continue
+        collection = getattr(browser, "col", None) or mw.col
+        cards = []
+        for start in range(0, len(note_ids), 900):
+            batch = note_ids[start:start + 900]
             try:
-                note_id = int(raw_note_id)
-                note_card_ids = mw.col.find_cards(f"nid:{note_id}")
+                cards.extend(collection.find_cards("nid:" + ",".join(map(str, batch))))
             except Exception:
-                note_card_ids = []
-            for card_id in note_card_ids:
-                _add_card_id(card_id)
-
-    return card_ids
+                return []
+        return list(dict.fromkeys(int(cid) for cid in cards))
+    return []
 
 
-def _convert_browser_selection_to_knowledge_kind(browser, node_kind: str) -> None:
-    card_ids = _browser_selected_incremento_card_ids(browser)
+def _convert_browser_selection_to_knowledge_kind(browser, card_ids: list[int], node_kind: str) -> None:
     if not card_ids:
         showInfo(_t("root_browser_select_rows"))
         return
@@ -1774,47 +1804,96 @@ def _convert_browser_selection_to_knowledge_kind(browser, node_kind: str) -> Non
 
 
 def _open_custom_schedule_dialog(card_ids: list[int]) -> None:
+    profile, collection, generation = _active_profile(), mw.col, _profile_generation
+
+    def current():
+        return mw.col is collection and _active_profile() == profile and _profile_generation == generation
+
+    if collection is None or not current():
+        return
     normalized_ids = sorted({int(card_id) for card_id in (card_ids or [])})
     if not normalized_ids:
         showInfo(_t("root_browser_select_rows"))
         return
 
     cfg = _load_addon_config(mw.addonManager, __name__)
-    dlg = CustomScheduleDialog(
-        _ADDON_DIR,
-        normalized_ids,
-        config=cfg,
-        parent=mw,
-    )
-    if not dlg.exec():
+    dlg = CustomScheduleDialog(_ADDON_DIR, normalized_ids, config=cfg, profile=profile, parent=mw)
+    if not dlg.exec() or not current():
         return
 
-    if dlg.clear_requested:
-        cleared = _clear_custom_schedule_rules(normalized_ids)
-        tooltip(_tn("root_browser_schedule_cleared", cleared))
-        return
+    clear = dlg.clear_requested
+    rule = {} if clear else dlg.selected_rule
+    apply_now = not clear and dlg.apply_now
 
-    rule = dlg.selected_rule
-    updated = _save_custom_schedule_rule(
-        normalized_ids,
-        mode=str(rule.get("mode") or ""),
-        interval_value=int(rule.get("interval_value") or 0),
-        interval_unit=str(rule.get("interval_unit") or ""),
-        preset_label=str(rule.get("preset_label") or ""),
-    )
-    applied_now = 0
-    if dlg.apply_now:
-        for card_id in normalized_ids:
+    def save(col):
+        if col is not collection or not current():
+            return None
+        for start in range(0, len(normalized_ids), 900):
+            chunk = normalized_ids[start:start + 900]
+            marks = ",".join("?" for _ in chunk)
+            if col.db.scalar(f"SELECT COUNT(*) FROM cards WHERE id IN ({marks})", *chunk) != len(chunk):
+                raise ValueError("Selected cards no longer exist")
+        if not current():
+            return None
+        if clear:
+            return _clear_custom_schedule_rules(normalized_ids, profile=profile)
+        return _save_custom_schedule_rule(
+            normalized_ids, mode=str(rule.get("mode") or ""),
+            interval_value=int(rule.get("interval_value") or 0),
+            interval_unit=str(rule.get("interval_unit") or ""),
+            preset_label=str(rule.get("preset_label") or ""), profile=profile,
+        )
+
+    def saved(updated):
+        if updated is None or not current():
+            return
+        if clear:
+            tooltip(_tn("root_browser_schedule_cleared", updated))
+            return
+        saved_count = _tn("root_browser_schedule_saved_cards", updated)
+        summary = _format_custom_schedule_rule(rule)
+        tooltip(_t("root_browser_schedule_saved", summary=summary, saved=saved_count))
+
+    def failed(exc):
+        if current():
+            showInfo(_t("backend_activity_failed_detail", error=exc))
+
+    if apply_now:
+        from aqt.operations import QueryOp, on_op_finished
+        classifier = _resolve_topic_card_classifier(cfg)
+
+        def schedule(col):
+            result = _ManualScheduleBatch(cfg, classifier, current)
+            result.saved = save(col)
+            if result.saved is None:
+                return result
+            for card_id in normalized_ids:
+                if not current():
+                    break
+                try:
+                    if _apply_custom_schedule_now_to_card(
+                        card_id, rule, collection=col, profile=profile, batch=result,
+                    ):
+                        result.applied += 1
+                except Exception:
+                    continue
+            return result
+
+        def scheduled(result):
+            if result.saved is None or not current():
+                return
+            result.publish_topic_edits()
             try:
-                applied_now += 1 if _apply_custom_schedule_now_to_card(int(card_id), rule) else 0
-            except Exception:
-                pass
+                tooltip(_t("root_browser_schedule_saved_applied", summary=_format_custom_schedule_rule(rule),
+                           saved=_tn("root_browser_schedule_saved_cards", result.saved), applied=result.applied))
+            finally:
+                on_op_finished(mw, result, None)
 
-    summary = _format_custom_schedule_rule(rule)
-    if dlg.apply_now:
-        tooltip(_t("root_browser_schedule_saved_applied", summary=summary, saved=_tn("root_browser_schedule_saved_cards", updated), applied=applied_now))
+        # Use Anki's serialized collection worker. Its UI notifications require a live originating collection.
+        QueryOp(parent=mw, op=schedule, success=scheduled).with_progress().failure(failed).run_in_background()
     else:
-        tooltip(_t("root_browser_schedule_saved", summary=summary, saved=_tn("root_browser_schedule_saved_cards", updated)))
+        from aqt.operations import QueryOp
+        QueryOp(parent=mw, op=save, success=saved).failure(failed).run_in_background()
 
 
 def _open_browser_priority_dialog(browser, card_ids: list[int]) -> None:
@@ -1827,6 +1906,7 @@ def _open_browser_priority_dialog(browser, card_ids: list[int]) -> None:
         return
 
     profile, collection = _active_profile(), mw.col
+    generation = _profile_generation
     dlg = PriorityDialog(
         card_label=_t(
             "root_browser_priority_scope",
@@ -1840,7 +1920,7 @@ def _open_browser_priority_dialog(browser, card_ids: list[int]) -> None:
     priority = dlg.priority
 
     def current():
-        return mw.col is collection and _active_profile() == profile
+        return mw.col is collection and _active_profile() == profile and _profile_generation == generation
 
     def ui_current():
         try:
@@ -1881,249 +1961,161 @@ def _open_browser_priority_dialog(browser, card_ids: list[int]) -> None:
 
 
 def _open_browser_a_factor_dialog(browser, card_ids: list[int]) -> None:
-    normalized_ids = sorted({int(card_id) for card_id in (card_ids or [])})
-    if not normalized_ids:
+    from aqt.operations import QueryOp
+
+    selected = tuple(dict.fromkeys(int(cid) for cid in card_ids))
+    if not selected:
         showInfo(_t("root_browser_select_rows"))
         return
 
+    profile, collection = _active_profile(), mw.col
+    generation = _profile_generation
+    config = _load_addon_config(mw.addonManager, __name__)
     value, accepted = QInputDialog.getDouble(
-        mw,
-        _t("root_browser_a_factor_title"),
-        _t("root_browser_a_factor_label"),
-        3.5,
-        1.1,
-        100.0,
-        3,
+        browser, _t("root_browser_a_factor_title"), _t("root_browser_a_factor_label"),
+        _configured_default_topic_a_factor(config), 1.1, 100.0, 3,
     )
     if not accepted:
         return
+    classifier = _resolve_topic_card_classifier(config)
 
-    try:
-        result = _apply_bulk_topic_a_factor(
-            _ADDON_DIR,
-            _active_profile(),
-            normalized_ids,
-            value,
-            get_card=mw.col.get_card,
-            is_topic_card=_is_topic_card,
+    def current():
+        return mw.col is collection and profile == _active_profile() and generation == _profile_generation
+
+    def save(col):
+        if col is not collection or not current():
+            return None
+        return _apply_bulk_topic_a_factor(
+            _ADDON_DIR, profile, selected, value, collection=col, classifier=classifier, still_current=current,
         )
-    except ValueError as exc:
-        showInfo(str(exc))
-        return
 
-    updated = int(result.get("updated") or 0)
-    skipped = int(result.get("skipped") or 0)
-    errors = int(result.get("errors") or 0)
-    if not updated:
+    def ui_current():
+        try:
+            return current() and browser.isVisible()
+        except RuntimeError:
+            return False
+
+    def saved(result):
+        if result is None or not ui_current():
+            return
+        updated, skipped, errors = result["updated"], result["skipped"], result["errors"]
+        if not updated:
+            if errors:
+                showInfo(_t("root_browser_a_factor_no_updates_error", failed=_tn("root_browser_failed_cards", errors)))
+            else:
+                showInfo(_t("root_browser_no_topic_cards"))
+            return
+        browser.search()
+        _sync_reviewer_priority_badge()
+        msg = _t("root_browser_a_factor_set", value=f"{value:.3f}", updated=_tn("root_browser_topic_cards", updated))
+        if skipped:
+            msg += " " + _tn("root_browser_skipped_non_topic", skipped)
         if errors:
-            showInfo(_t("root_browser_a_factor_no_updates_error", failed=_tn("root_browser_failed_cards", errors)))
-        else:
-            showInfo(_t("root_browser_no_topic_cards"))
+            msg += " " + _tn("root_browser_failed_cards", errors) + "."
+        tooltip(msg)
+
+    def failed(_error):
+        if ui_current():
+            showInfo(_t("root_browser_a_factor_no_updates_error", failed=_tn("root_browser_failed_cards", len(selected))))
+
+    QueryOp(parent=mw, op=save, success=saved).failure(failed).run_in_background()
+
+
+def _browser_document_cover_cards(collection, selected_ids: list[int], note_type: str) -> tuple[list[int], int]:
+    """Take the first selected card per matching note, in the Browser's order."""
+    documents = []
+    seen_notes = set()
+    skipped = 0
+    for start in range(0, len(selected_ids), 900):
+        batch = selected_ids[start:start + 900]
+        marks = ",".join("?" for _ in batch)
+        matches = dict(collection.db.all(
+            "SELECT c.id, c.nid FROM cards c CROSS JOIN notes n ON n.id=c.nid "
+            "CROSS JOIN notetypes m ON m.id=n.mid "
+            f"WHERE c.id IN ({marks}) AND m.name = ? COLLATE BINARY",
+            *batch, note_type,
+        ))
+        for cid in batch:
+            nid = matches.get(cid)
+            if nid is None:
+                skipped += 1
+            elif nid not in seen_notes:
+                seen_notes.add(nid)
+                documents.append(cid)
+    return documents, skipped
+
+
+def _regenerate_pdf_covers_for_browser_selection(browser, card_ids: list[int]) -> None:
+    _regenerate_browser_covers(browser, card_ids, "pdf", PDF_NOTE_TYPE, regenerate_pdf_card_cover)
+
+
+def _regenerate_epub_covers_for_browser_selection(browser, card_ids: list[int]) -> None:
+    _regenerate_browser_covers(browser, card_ids, "epub", EPUB_NOTE_TYPE, regenerate_epub_card_cover)
+
+
+def _regenerate_browser_covers(browser, card_ids, kind, note_type, regenerate) -> None:
+    collection, profile, generation = mw.col, _active_profile(), _profile_generation
+
+    def current():
+        return mw.col is collection and _profile_generation == generation and _active_profile() == profile
+
+    try:
+        documents, skipped = _browser_document_cover_cards(collection, card_ids, note_type)
+    except Exception as exc:
+        showInfo(_t("root_note_formats_inspect_failed", error=exc))
         return
-
-    try:
-        mw.col.reset()
-    except Exception:
-        pass
-    try:
-        browser.search()
-    except Exception:
-        pass
-
-    msg = _t("root_browser_a_factor_set", value=f"{float(value):.3f}", updated=_tn("root_browser_topic_cards", updated))
-    if skipped:
-        msg += " " + _tn("root_browser_skipped_non_topic", skipped)
-    if errors:
-        msg += " " + _tn("root_browser_failed_cards", errors) + "."
-    tooltip(msg)
-
-
-def _browser_selected_pdf_card_ids(browser) -> tuple[list[int], int]:
-    selected_card_ids = _browser_selected_incremento_card_ids(browser)
-    if not selected_card_ids:
-        return [], 0
-
-    pdf_card_ids: list[int] = []
-    skipped = 0
-    seen_notes: set[int] = set()
-    for raw_card_id in selected_card_ids:
-        try:
-            card = mw.col.get_card(int(raw_card_id))
-        except Exception:
-            skipped += 1
-            continue
-        if card is None:
-            skipped += 1
-            continue
-        try:
-            note = mw.col.get_note(card.nid)
-            model = mw.col.models.get(note.mid)
-            model_name = str((model or {}).get("name") or "")
-        except Exception:
-            skipped += 1
-            continue
-        if model_name != PDF_NOTE_TYPE:
-            skipped += 1
-            continue
-        note_id = int(getattr(card, "nid", 0) or 0)
-        if note_id > 0 and note_id in seen_notes:
-            continue
-        if note_id > 0:
-            seen_notes.add(note_id)
-        pdf_card_ids.append(int(card.id))
-    return pdf_card_ids, skipped
-
-
-def _browser_selected_epub_card_ids(browser) -> tuple[list[int], int]:
-    selected_card_ids = _browser_selected_incremento_card_ids(browser)
-    if not selected_card_ids:
-        return [], 0
-
-    epub_card_ids: list[int] = []
-    skipped = 0
-    seen_notes: set[int] = set()
-    for raw_card_id in selected_card_ids:
-        try:
-            card = mw.col.get_card(int(raw_card_id))
-        except Exception:
-            skipped += 1
-            continue
-        if card is None:
-            skipped += 1
-            continue
-        try:
-            note = mw.col.get_note(card.nid)
-            model = mw.col.models.get(note.mid)
-            model_name = str((model or {}).get("name") or "")
-        except Exception:
-            skipped += 1
-            continue
-        if model_name != EPUB_NOTE_TYPE:
-            skipped += 1
-            continue
-        note_id = int(getattr(card, "nid", 0) or 0)
-        if note_id > 0 and note_id in seen_notes:
-            continue
-        if note_id > 0:
-            seen_notes.add(note_id)
-        epub_card_ids.append(int(card.id))
-    return epub_card_ids, skipped
-
-
-def _regenerate_pdf_covers_for_browser_selection(browser) -> None:
-    pdf_card_ids, skipped = _browser_selected_pdf_card_ids(browser)
-    if not pdf_card_ids:
-        showInfo(_t("root_browser_no_pdf_cards"))
+    if not documents:
+        showInfo(_t(f"root_browser_no_{kind}_cards"))
         return
 
     regenerated = 0
     cleared = 0
-    failed: list[str] = []
-
-    mw.progress.start(label=_t("root_browser_cover_progress_pdf_label"), immediate=True)
+    failures = []
+    progress = mw.progress
+    progress.start(label=_t(f"root_browser_cover_progress_{kind}_label"), immediate=True)
     try:
-        total = len(pdf_card_ids)
-        for index, card_id in enumerate(pdf_card_ids, start=1):
+        for index, card_id in enumerate(documents, start=1):
             try:
-                mw.progress.update(label=_t("root_browser_cover_progress_pdf", index=index, total=total))
+                progress.update(label=_t(f"root_browser_cover_progress_{kind}", index=index, total=len(documents)))
             except Exception:
                 pass
+            # A progress callback can close or replace the collection between documents.
+            if not current():
+                return
             try:
-                cover_filename = regenerate_pdf_card_cover(_ADDON_DIR, mw.col, int(card_id))
-                if cover_filename:
+                if regenerate(_ADDON_DIR, collection, card_id):
                     regenerated += 1
                 else:
                     cleared += 1
             except Exception as exc:
-                failed.append(_t("root_browser_cover_failed_card", card_id=card_id, error=exc))
+                failures.append(_t("root_browser_cover_failed_card", card_id=card_id, error=exc))
     finally:
         try:
-            mw.progress.finish()
-        except Exception:
-            pass
+            progress.finish()
+        except RuntimeError:
+            pass  # Qt may have disposed of the progress window during shutdown.
 
+    if not current():
+        return
     try:
-        mw.col.reset()
+        collection.reset()
     except Exception:
         pass
     try:
         browser.search()
     except Exception:
         pass
-
-    if failed:
-        details = "\n".join(failed[:10])
-        if len(failed) > 10:
-            details += "\n" + _t("root_browser_more_failures", count=len(failed) - 10)
-        message = _t("root_browser_cover_summary_pdf", regenerated=_tn("root_browser_pdf_covers", regenerated), cleared=cleared)
-        if skipped:
-            message += " " + _tn("root_browser_skipped_non_pdf", skipped)
-        message += "\n\n" + _t("root_browser_failures_heading") + "\n" + details
-        showInfo(message)
-        return
-
-    message = _t("root_browser_cover_summary_pdf", regenerated=_tn("root_browser_pdf_covers", regenerated), cleared=cleared)
+    message = _t(f"root_browser_cover_summary_{kind}",
+                 regenerated=_tn(f"root_browser_{kind}_covers", regenerated), cleared=cleared)
     if skipped:
-        message += " " + _tn("root_browser_skipped_non_pdf", skipped)
-    tooltip(message)
-
-
-def _regenerate_epub_covers_for_browser_selection(browser) -> None:
-    epub_card_ids, skipped = _browser_selected_epub_card_ids(browser)
-    if not epub_card_ids:
-        showInfo(_t("root_browser_no_epub_cards"))
-        return
-
-    regenerated = 0
-    cleared = 0
-    failed: list[str] = []
-
-    mw.progress.start(label=_t("root_browser_cover_progress_epub_label"), immediate=True)
-    try:
-        total = len(epub_card_ids)
-        for index, card_id in enumerate(epub_card_ids, start=1):
-            try:
-                mw.progress.update(label=_t("root_browser_cover_progress_epub", index=index, total=total))
-            except Exception:
-                pass
-            try:
-                cover_filename = regenerate_epub_card_cover(_ADDON_DIR, mw.col, int(card_id))
-                if cover_filename:
-                    regenerated += 1
-                else:
-                    cleared += 1
-            except Exception as exc:
-                failed.append(_t("root_browser_cover_failed_card", card_id=card_id, error=exc))
-    finally:
-        try:
-            mw.progress.finish()
-        except Exception:
-            pass
-
-    try:
-        mw.col.reset()
-    except Exception:
-        pass
-    try:
-        browser.search()
-    except Exception:
-        pass
-
-    if failed:
-        details = "\n".join(failed[:10])
-        if len(failed) > 10:
-            details += "\n" + _t("root_browser_more_failures", count=len(failed) - 10)
-        message = _t("root_browser_cover_summary_epub", regenerated=_tn("root_browser_epub_covers", regenerated), cleared=cleared)
-        if skipped:
-            message += " " + _tn("root_browser_skipped_non_epub", skipped)
-        message += "\n\n" + _t("root_browser_failures_heading") + "\n" + details
-        showInfo(message)
-        return
-
-    message = _t("root_browser_cover_summary_epub", regenerated=_tn("root_browser_epub_covers", regenerated), cleared=cleared)
-    if skipped:
-        message += " " + _tn("root_browser_skipped_non_epub", skipped)
-    tooltip(message)
+        message += " " + _tn(f"root_browser_skipped_non_{kind}", skipped)
+    if failures:
+        details = "\n".join(failures[:10])
+        if len(failures) > 10:
+            details += "\n" + _t("root_browser_more_failures", count=len(failures) - 10)
+        showInfo(message + "\n\n" + _t("root_browser_failures_heading") + "\n" + details)
+    else:
+        tooltip(message)
 
 
 def _format_database_entry_value(value) -> str:
@@ -2148,6 +2140,9 @@ def _format_browser_database_entries(payload: dict[str, object]) -> str:
     separator = "-" * 72
     for card_id in card_ids:
         card_entries = by_card.get(card_id, [])
+        if not card_entries and payload.get("partial_card_group"):
+            # This card may have rows on another page of the same selection.
+            continue
         lines.extend(["", separator, _t("root_browser_database_card", card_id=card_id)])
         if not card_entries:
             lines.append(_t("root_browser_database_no_rows", card_id=card_id))
@@ -2174,36 +2169,23 @@ def _format_browser_database_entries(payload: dict[str, object]) -> str:
             lines.append(f"  {row_label}")
             values = dict(entry.get("values") or {})
             columns = list(entry.get("columns") or values.keys())
+            truncated = set(entry.get("truncated_columns") or ())
             for column in columns:
                 value = values.get(column)
-                suffix = "…" if isinstance(value, (str, bytes)) and len(value) >= 4096 else ""
+                suffix = "…" if column in truncated else ""
                 lines.append(f"    {column}: {_format_database_entry_value(value)}{suffix}")
     return "\n".join(lines)
 
 
-def _add_effective_topic_schedule_entries(payload: dict[str, object], *, col=None, profile=None, classifier=None) -> dict[str, object]:
-    col = col if col is not None else mw.col
-    profile = profile or _active_profile()
-    entries = list(payload.get("entries") or [])
-    existing_topic_schedule_ids = {
-        int((entry or {}).get("card_id") or 0)
-        for entry in entries
-        if str((entry or {}).get("table") or "") == "topic_schedule"
-    }
+def _add_effective_topic_schedule_entries(payload, *, col, classifier, default_a_factor):
+    from .backend.topic_a_factor_bulk import selected_topic_intervals
 
-    augmented = dict(payload)
-    for raw_card_id in list(payload.get("card_ids") or []):
-        try:
-            card_id = int(raw_card_id)
-            card = col.get_card(card_id)
-        except Exception:
-            continue
-        if card is None or not _is_topic_card(card, classifier=classifier, col=col) or card_id in existing_topic_schedule_ids:
-            continue
-        try:
-            a_factor, interval = get_topic_schedule(_ADDON_DIR, profile, card_id)
-        except Exception:
-            continue
+    candidates = payload["topic_default_candidates"]
+    if not candidates:
+        return payload
+    intervals, _ = selected_topic_intervals(candidates, collection=col, classifier=classifier)
+    entries = list(payload["entries"])
+    for card_id, interval in intervals:
         entries.append(
             {
                 "card_id": card_id,
@@ -2213,57 +2195,40 @@ def _add_effective_topic_schedule_entries(payload: dict[str, object], *, col=Non
                 "columns": ["card_id", "a_factor", "interval", "persisted"],
                 "values": {
                     "card_id": card_id,
-                    "a_factor": a_factor,
-                    "interval": interval,
+                    "a_factor": default_a_factor,
+                    "interval": max(1, int(interval or 0)),
                     "persisted": "no",
                 },
                 "virtual": True,
             }
         )
-    augmented["entries"] = entries
-    return augmented
+    return {**payload, "entries": entries}
 
 
-def _show_browser_database_entries(browser) -> None:
+def _show_browser_database_entries(card_ids: list[int]) -> None:
     from .frontend.latest_query import LatestQuery
-    from .backend.topic_scheduler import resolve_topic_card_classifier
     from aqt.operations import QueryOp
-    profile, collection = _active_profile(), mw.col
-    selected_cards = []
-    selected_notes = []
-    for name in ("selected_cards", "selectedCards"):
-        method = getattr(browser, name, None)
-        if callable(method):
-            selected_cards = list(method() or [])
-            if selected_cards:
-                break
-    if not selected_cards:
-        for name in ("selected_notes", "selectedNotes"):
-            method = getattr(browser, name, None)
-            if callable(method):
-                selected_notes = list(method() or [])
-                if selected_notes:
-                    break
-    if not selected_cards and not selected_notes:
+    profile, collection, generation = _active_profile(), mw.col, _profile_generation
+    if not card_ids:
         showInfo(_t("root_browser_select_rows"))
         return
-    classifier = resolve_topic_card_classifier(_load_addon_config(mw.addonManager, __name__))
+    config = _load_addon_config(mw.addonManager, __name__)
+    classifier = _resolve_topic_card_classifier(config)
+    default_a_factor = _configured_default_topic_a_factor(config)
     def dispatch(ticket, success, failure, _progress):
+        def cancelled():
+            return ticket.cancel.is_set() or generation != _profile_generation
+
         def read(col):
-            if col is not collection or ticket.cancel.is_set():
+            if col is not collection or cancelled():
                 return None
-            ids = selected_cards
-            if not ids:
-                ids = []
-                for start in range(0, len(selected_notes), 900):
-                    if ticket.cancel.is_set():
-                        return None
-                    batch = selected_notes[start:start + 900]
-                    marks = ",".join("?" for _ in batch)
-                    ids.extend(cid for cid, in col.db.all(f"SELECT id FROM cards WHERE nid IN ({marks}) ORDER BY id", *batch))
-            payload = find_card_database_entries(_ADDON_DIR, profile, ids,
-                        cursor=ticket.payload[1], cancelled=ticket.cancel.is_set)
-            payload = _add_effective_topic_schedule_entries(payload, col=col, profile=profile, classifier=classifier)
+            payload = find_card_database_entries(_ADDON_DIR, profile, card_ids,
+                        cursor=ticket.payload[1], cancelled=cancelled)
+            if cancelled():
+                return None
+            payload = _add_effective_topic_schedule_entries(
+                payload, col=col, classifier=classifier, default_a_factor=default_a_factor,
+            )
             return _format_browser_database_entries(payload), payload.get("next_cursor")
         QueryOp(parent=mw, op=read, success=success).failure(failure).run_in_background()
     def success(request, result):
@@ -2271,7 +2236,7 @@ def _show_browser_database_entries(browser) -> None:
             request[0].set_page(*result)
     queries = LatestQuery(dispatch=dispatch, success=success,
         failure=lambda request, error: request[0].set_page(_t("root_browser_database_read_failed", error=error), None),
-        accept=lambda request: profile == _active_profile() and collection is mw.col)
+        accept=lambda request: generation == _profile_generation and collection is mw.col and profile == _active_profile())
     def load_page(dialog, cursor):
         dialog._previous_page.setEnabled(False)
         dialog._next_page.setEnabled(False)
@@ -2391,96 +2356,44 @@ def _on_browser_context_menu(browser, menu: QMenu) -> None:
 
     menu.addSeparator()
     submenu = QMenu(_t("root_menu_incremento"), menu)
+    submenu.setProperty("incrementoButtonHints", True)
     count_label = _tn("root_browser_selected_card", len(card_ids))
-    study_action = QAction(_t("root_browser_study_selected", count_label=count_label), submenu)
-    topic_action = QAction(_t("root_browser_make_topic", count_label=count_label), submenu)
-    item_action = QAction(_t("root_browser_make_item", count_label=count_label), submenu)
-    priority_card_ids = [
-        int(getattr(ref, "id", ref))
-        for ref in _browser_priority_toolbar_mod._selected_browser_card_refs(browser)
-    ]
-    priority_action = QAction(_t(
-        "root_browser_set_priority",
-        count_label=_tn("root_browser_selected_card", len(priority_card_ids)),
-    ), submenu)
-    a_factor_action = QAction(_t("root_browser_set_a_factor", count_label=count_label), submenu)
-    schedule_action = QAction(_t("root_browser_custom_schedule", count_label=count_label), submenu)
-    pdf_cover_action = QAction(_t("root_browser_regenerate_pdf_covers", count_label=count_label), submenu)
-    epub_cover_action = QAction(_t("root_browser_regenerate_epub_covers", count_label=count_label), submenu)
-    ocr_action = QAction(_t("root_browser_ocr_image_text", count_label=count_label), submenu)
-    hidden_fields_action = QAction(_t("root_browser_show_hidden_fields", count_label=count_label), submenu)
-    database_entries_action = QAction(_t("root_browser_show_database_entries", count_label=count_label), submenu)
+    profile, collection, generation = _active_profile(), mw.col, _profile_generation
 
-    qconnect(
-        study_action.triggered,
-        lambda _checked=False, card_ids=list(card_ids): _start_direct_browser_review(card_ids),
-    )
-    qconnect(
-        topic_action.triggered,
-        lambda _checked=False, b=browser: _convert_browser_selection_to_knowledge_kind(
-            b,
-            _KT_NODE_KIND_TOPIC,
-        ),
-    )
-    qconnect(
-        item_action.triggered,
-        lambda _checked=False, b=browser: _convert_browser_selection_to_knowledge_kind(
-            b,
-            _KT_NODE_KIND_ITEM,
-        ),
-    )
-    qconnect(
-        schedule_action.triggered,
-        lambda _checked=False, card_ids=list(card_ids): _open_custom_schedule_dialog(card_ids),
-    )
-    qconnect(
-        priority_action.triggered,
-        lambda _checked=False, b=browser, card_ids=list(priority_card_ids): _open_browser_priority_dialog(
-            b,
-            card_ids,
-        ),
-    )
-    qconnect(
-        a_factor_action.triggered,
-        lambda _checked=False, b=browser, card_ids=list(card_ids): _open_browser_a_factor_dialog(
-            b,
-            card_ids,
-        ),
-    )
-    qconnect(
-        pdf_cover_action.triggered,
-        lambda _checked=False, b=browser: _regenerate_pdf_covers_for_browser_selection(b),
-    )
-    qconnect(
-        epub_cover_action.triggered,
-        lambda _checked=False, b=browser: _regenerate_epub_covers_for_browser_selection(b),
-    )
-    qconnect(
-        ocr_action.triggered,
-        lambda _checked=False, b=browser: _ocr_browser_selection(b),
-    )
-    qconnect(
-        hidden_fields_action.triggered,
-        lambda _checked=False, b=browser: _show_browser_hidden_fields(b),
-    )
-    qconnect(
-        database_entries_action.triggered,
-        lambda _checked=False, b=browser: _show_browser_database_entries(b),
-    )
+    def add_action(label, callback):
+        action = QAction(label, submenu)
 
-    submenu.addAction(study_action)
+        def trigger(_checked=False):
+            if mw.col is collection and generation == _profile_generation and profile == _active_profile():
+                callback()
+
+        qconnect(action.triggered, trigger)
+        submenu.addAction(action)
+
+    add_action(_t("root_browser_study_selected", count_label=count_label),
+               lambda: _start_direct_browser_review(card_ids))
     submenu.addSeparator()
-    submenu.addAction(topic_action)
-    submenu.addAction(item_action)
+    add_action(_t("root_browser_make_topic", count_label=count_label),
+               lambda: _convert_browser_selection_to_knowledge_kind(browser, card_ids, _KT_NODE_KIND_TOPIC))
+    add_action(_t("root_browser_make_item", count_label=count_label),
+               lambda: _convert_browser_selection_to_knowledge_kind(browser, card_ids, _KT_NODE_KIND_ITEM))
     submenu.addSeparator()
-    submenu.addAction(priority_action)
-    submenu.addAction(a_factor_action)
-    submenu.addAction(schedule_action)
-    submenu.addAction(pdf_cover_action)
-    submenu.addAction(epub_cover_action)
-    submenu.addAction(ocr_action)
-    submenu.addAction(hidden_fields_action)
-    submenu.addAction(database_entries_action)
+    add_action(_t("root_browser_set_priority", count_label=count_label),
+               lambda: _open_browser_priority_dialog(browser, card_ids))
+    add_action(_t("root_browser_set_a_factor", count_label=count_label),
+               lambda: _open_browser_a_factor_dialog(browser, card_ids))
+    add_action(_t("root_browser_custom_schedule", count_label=count_label),
+               lambda: _open_custom_schedule_dialog(card_ids))
+    add_action(_t("root_browser_regenerate_pdf_covers", count_label=count_label),
+               lambda: _regenerate_pdf_covers_for_browser_selection(browser, card_ids))
+    add_action(_t("root_browser_regenerate_epub_covers", count_label=count_label),
+               lambda: _regenerate_epub_covers_for_browser_selection(browser, card_ids))
+    add_action(_t("root_browser_ocr_image_text", count_label=count_label),
+               lambda: _ocr_browser_selection(card_ids))
+    add_action(_t("root_browser_show_hidden_fields", count_label=count_label),
+               lambda: _show_browser_hidden_fields(card_ids))
+    add_action(_t("root_browser_show_database_entries", count_label=count_label),
+               lambda: _show_browser_database_entries(card_ids))
     menu.addMenu(submenu)
 
 
@@ -2811,6 +2724,7 @@ def _add_document_link_context_actions(view, menu):
     for key, callback in (("reader_reference_add", _document_link_ui_mod.link_pdf),
                            ("reader_reference_links", _document_link_ui_mod.show_links)):
         action = menu.addAction(_t(key))
+        action.setProperty("incrementoButtonHints", True)
         action.triggered.connect(lambda checked=False, fn=callback: fn(source, is_current=current) if current() else None)
 
 
@@ -2886,6 +2800,8 @@ gui_hooks.reviewer_will_init_answer_buttons.append(_topic_review_buttons)
 gui_hooks.reviewer_will_show_context_menu.append(_topic_review_actions.add_context_menu)
 gui_hooks.reviewer_will_show_context_menu.append(_add_reviewer_button_visibility_menu)
 gui_hooks.profile_will_close.append(_topic_review_actions.reset)
+gui_hooks.profile_will_close.append(_review_time_mod.on_profile_will_close)
+gui_hooks.profile_did_open.append(reset_session_counts)
 gui_hooks.profile_will_close.append(_add_card_dock_mod.reset_reviewer_extract_session)
 gui_hooks.profile_will_close.append(_pdf_dock_mod.reset_for_profile_switch)
 gui_hooks.profile_will_close.append(_epub_dock_mod.reset_for_profile_switch)
@@ -3237,6 +3153,7 @@ def _pdf_search_collection_changed(changes, handler=None) -> None:
 def _on_profile_did_open() -> None:
     """Activate per-profile paths and run one-time migration on first load."""
     global _diagnostic_pending_final_interval, _diagnostic_recorder, _pdf_search_lifecycle
+    _reset_reader_picker_state()
     _stop_postpone_runtime_timers()
     profile = _current_profile_name()
     cfg = _load_addon_config(mw.addonManager, __name__)
@@ -3294,6 +3211,7 @@ def _on_profile_did_open() -> None:
 
 _anki_hooks.notes_will_be_deleted.append(_pdf_notes_will_be_deleted)
 gui_hooks.operation_did_execute.append(_pdf_search_collection_changed)
+gui_hooks.profile_will_close.append(_reset_reader_picker_state)
 gui_hooks.profile_will_close.append(_close_pdf_search_lifecycle)
 gui_hooks.profile_did_open.append(_on_profile_did_open)
 gui_hooks.profile_will_close.append(_close_diagnostic_profile)
@@ -3597,12 +3515,10 @@ def _sync_reviewer_priority_badge(_card=None) -> None:
             priority = None
         try:
             if is_topic:
-                from .backend.db import get_topic_schedule
+                from .backend.topic_scheduler import effective_topic_schedule_state
 
-                a_factor, _interval = get_topic_schedule(
-                    _ADDON_DIR,
-                    _active_profile(),
-                    int(card.id),
+                a_factor, _, _ = effective_topic_schedule_state(
+                    _ADDON_DIR, _active_profile(), card, config=badge_config,
                 )
         except Exception:
             a_factor = None
@@ -3895,14 +3811,16 @@ def _build_timer_toolbar() -> None:
 
 
 def _open_pdf_quick_jump() -> None:
-    global _last_opened_pdf_cid, _last_opened_writing_cid
+    collection, generation = mw.col, _profile_generation
+    if collection is None:
+        return
     dlg = _PdfQuickJumpDialog(
         mw,
         addon_dir=_ADDON_DIR,
         last_opened_pdf_cid=_last_opened_pdf_cid,
         last_opened_writing_cid=_last_opened_writing_cid,
     )
-    if not dlg.exec():
+    if not dlg.exec() or mw.col is not collection or _profile_generation != generation:
         return
     cid = dlg.selected_card_id
     if cid is None:
@@ -3930,8 +3848,17 @@ def _open_document_bookshelf(*, new_window: bool = False) -> None:
     from aqt.operations import QueryOp
 
     captured_profile = _active_profile()
+    captured_collection, generation = mw.col, _profile_generation
+    if captured_collection is None:
+        return
+
+    def current() -> bool:
+        return (mw.col is captured_collection and _active_profile() == captured_profile
+                and _profile_generation == generation)
 
     def load_entries(col):
+        if col is not captured_collection or not current():
+            return None
         return _load_bookshelf_snapshot(
             _ADDON_DIR,
             captured_profile,
@@ -3939,7 +3866,7 @@ def _open_document_bookshelf(*, new_window: bool = False) -> None:
         )
 
     def show_bookshelf(snapshot) -> None:
-        if captured_profile != _active_profile():
+        if snapshot is None or not current():
             return
         entries, attachment_counts, cached_covers = snapshot
         if new_window:
@@ -3955,10 +3882,16 @@ def _open_document_bookshelf(*, new_window: bool = False) -> None:
             import_pdf=addPdfFunction,
             import_epub=addEpubFunction,
         )
+        try:
+            choose_book(dlg)
+        finally:
+            mw.deferred_delete_and_garbage_collect(dlg)
+
+    def choose_book(dlg) -> None:
         if new_window:
             dlg.setWindowTitle(_t('workspace_open_pdf_window'))
         accepted = dlg.exec()
-        if captured_profile != _active_profile():
+        if not current():
             return
         if not new_window:
             _refresh_reading_queue_controls()
@@ -3991,7 +3924,7 @@ def _open_document_bookshelf(*, new_window: bool = False) -> None:
             showInfo(_t("root_document_open_failed", error=exc))
 
     def failed(exc: Exception) -> None:
-        if captured_profile == _active_profile():
+        if current():
             showInfo(_t("root_bookshelf_load_failed", error=exc))
 
     try:
@@ -4201,13 +4134,17 @@ _epub_dock_mod.register_reading_queue_next_callback(_read_next_queued_book)
 
 
 def _open_search_all(initial_query: str = "") -> None:
-    _SearchAllDialog(
+    dialog = _SearchAllDialog(
         mw,
         addon_dir=_ADDON_DIR,
         open_pdf_card=_open_pdf_card,
         open_epub_card=_open_epub_card,
         initial_query=initial_query,
-    ).exec()
+    )
+    try:
+        dialog.exec()
+    finally:
+        mw.deferred_delete_and_garbage_collect(dialog)
 
 
 def _open_current_document_search() -> bool:
@@ -4225,53 +4162,43 @@ def _open_current_document_contents() -> bool:
 
 
 def _open_current_document_search_results() -> bool:
-    search_profile = _active_profile()
-    pdf_context = _pdf_dock_mod.current_pdf_search_context()
-    if pdf_context is not None:
-        card_id = int(pdf_context.get("cardId") or 0)
+    profile, collection, generation = _active_profile(), mw.col, _profile_generation
+    context = _pdf_dock_mod.current_pdf_search_context()
+    if context is not None:
+        kind = "pdf"
+        current_card_id = _pdf_dock_mod.current_pdf_card_id
+        search_hits = _pdf_dock_mod.current_card_pdf_search_hits
+        open_hit = _pdf_dock_mod.open_current_pdf_search_hit
+    else:
+        context = _epub_dock_mod.current_epub_search_context()
+        if context is None:
+            return False
+        kind = "epub"
+        current_card_id = _epub_dock_mod.current_epub_card_id
+        search_hits = _epub_dock_mod.current_card_epub_search_hits
+        open_hit = _epub_dock_mod.open_current_epub_search_hit
 
-        def current():
-            return _active_profile() == search_profile and _pdf_dock_mod.current_pdf_card_id() == card_id
+    card_id = int(context.get("cardId") or 0)
 
-        dialog = _CurrentDocumentSearchDialog(
-            mw,
-            request_is_current=current,
-            document_kind="pdf",
-            document_label=str(pdf_context.get("documentLabel") or "PDF"),
-            initial_query=str(pdf_context.get("query") or ""),
-            search_hits_fn=lambda query, cancel=None: _pdf_dock_mod.current_card_pdf_search_hits(
-                card_id,
-                query, profile=search_profile, cancel=cancel,
-            ),
-            open_hit_fn=lambda hit, index, query: current() and _pdf_dock_mod.open_current_pdf_search_hit(
-                hit, index, query, hits=dialog._hits),
-            open_search_all_fn=_open_search_all,
-        )
+    def current():
+        return (generation == _profile_generation and collection is mw.col
+                and profile == _active_profile() and card_id == current_card_id())
+
+    dialog = _CurrentDocumentSearchDialog(
+        mw,
+        request_is_current=current,
+        document_kind=kind,
+        document_label=str(context.get("documentLabel") or kind.upper()),
+        initial_query=str(context.get("query") or ""),
+        search_hits_fn=lambda query, cancel=None: search_hits(card_id, query, profile=profile, cancel=cancel),
+        open_hit_fn=lambda hit, index, query: open_hit(hit, index, query, hits=dialog._hits),
+        open_search_all_fn=_open_search_all,
+    )
+    try:
         dialog.exec()
-        return True
-
-    epub_context = _epub_dock_mod.current_epub_search_context()
-    if epub_context is not None:
-        _CurrentDocumentSearchDialog(
-            mw,
-            request_is_current=lambda: _epub_dock_mod.current_epub_card_id() == int(epub_context.get("cardId") or 0),
-            document_kind="epub",
-            document_label=str(epub_context.get("documentLabel") or "EPUB"),
-            initial_query=str(epub_context.get("query") or ""),
-            search_hits_fn=lambda query, cancel=None: _epub_dock_mod.current_card_epub_search_hits(
-                int(epub_context.get("cardId") or 0),
-                query, profile=search_profile, cancel=cancel,
-            ),
-            open_hit_fn=lambda hit, index, query: _epub_dock_mod.open_current_epub_search_hit(
-                hit,
-                index,
-                query,
-            ),
-            open_search_all_fn=_open_search_all,
-        ).exec()
-        return True
-
-    return False
+    finally:
+        mw.deferred_delete_and_garbage_collect(dialog)
+    return True
 
 
 _pdf_dock_mod.register_current_document_search_results_callback(_open_current_document_search_results)
@@ -4419,7 +4346,7 @@ def _study_knowledge_tree_branch(card_id: int) -> None:
             _branch_study_reads.close()
         _branch_study_reads = BackgroundReads(mw, profile)
     def read(col, cancel):
-        return build_branch_study_scope(_ADDON_DIR, profile, int(card_id), col=col)
+        return build_branch_study_scope(_ADDON_DIR, profile, int(card_id), col=col, cancel=cancel)
     def done(scope):
         if not scope or not scope.get("card_ids"):
             tooltip(_t("root_reviewer_branch_empty"))
@@ -5077,15 +5004,9 @@ def _start_full_backup(
 
     from anki import hooks
     from .backend.backup_media import FullBackupPackageExporter
-    from .backend.db import (
-        get_connection,
-        DB_NAME,
-        export_priorities_json,
-        export_pdf_progress_json,
-        export_highlights_json,
-        export_stats_json,
-    )
-    from .backend.export_bundle import snapshot_database, snapshot_tree
+    from .backend.db import get_connection, DB_NAME
+    from .backend.export_bundle import snapshot_profile_database, snapshot_tree, walk_profile_tree, write_snapshot_summaries
+    from .backend.restore_bundle import verify_profile_file_counts
     from .frontend.backup_progress import AutomaticBackupProgress, ManualBackupProgress
     from .backend.activity_log import (
         start_activity, update_activity, finish_activity, fail_activity,
@@ -5185,13 +5106,8 @@ def _start_full_backup(
     def _task():
         if _active_profile() != profile:
             raise RuntimeError("The active profile changed before backup started")
-        conn = get_connection(_ADDON_DIR, profile)
-        conn.commit()
-
-        priority_count = conn.execute("SELECT COUNT(*) FROM priorities").fetchone()[0]
-        highlight_count = conn.execute("SELECT COUNT(*) FROM pdf_highlights").fetchone()[0]
-        pdf_progress_count = conn.execute("SELECT COUNT(*) FROM pdf_progress").fetchone()[0]
-        stats_count = conn.execute("SELECT COUNT(*) FROM stats").fetchone()[0]
+        # Initialize a new profile before opening the independent snapshot reader.
+        get_connection(_ADDON_DIR, profile)
 
         # Keep the package and full profile copy on the ZIP's filesystem too;
         # the system temp folder may be on a nearly full internal drive.
@@ -5201,11 +5117,14 @@ def _start_full_backup(
             tmp_root = Path(tmp_dir)
             apkg_path = tmp_root / "all_decks.apkg"
             db_snapshot_path = tmp_root / DB_NAME
+            stage_root = tmp_root / "bundle"
+            user_files_stage = stage_root / "user_files"
+            staged_stats = _paths.get_stats_path(str(stage_root), profile)
+            profile_stage = staged_stats.parent
+            profile_stage.mkdir(parents=True, exist_ok=True)
 
             _progress(_t("root_backup_activity_snapshotting"))
-            database = snapshot_database(
-                _paths.get_db_path(_ADDON_DIR, profile), db_snapshot_path,
-            )
+            database = snapshot_profile_database(_ADDON_DIR, profile, db_snapshot_path, staged_stats)
 
             _progress(_t("root_backup_activity_creating_package"))
             exporter = FullBackupPackageExporter(collection)
@@ -5226,42 +5145,32 @@ def _start_full_backup(
             if _active_profile() != profile:
                 raise RuntimeError("The active profile changed while backup was running")
 
-            stage_root = tmp_root / "bundle"
-            user_files_stage = stage_root / "user_files"
-            profile_stage = user_files_stage / profile
-            profile_stage.mkdir(parents=True, exist_ok=True)
-
             _progress(_t("root_backup_activity_snapshotting"))
             user_files_stats = snapshot_tree(
                 user_files_dir,
                 str(profile_stage),
-                skip_relpaths={DB_NAME, f"{DB_NAME}-wal", f"{DB_NAME}-shm"},
+                skip_relpaths={DB_NAME, f"{DB_NAME}-wal", f"{DB_NAME}-shm", staged_stats.name},
             )
-            db_stage_path = profile_stage / DB_NAME
-            db_stage_path.write_bytes(db_snapshot_path.read_bytes())
-
+            if staged_stats.is_file():
+                user_files_stats["files_copied"] += 1
+                user_files_stats["bytes_copied"] += staged_stats.stat().st_size
             if _active_profile() != profile:
                 raise RuntimeError("The active profile changed while backup was running")
 
             _progress(_t("root_backup_activity_writing_zip"))
             with zipfile.ZipFile(archive_tmp_path, "w", zipfile.ZIP_DEFLATED) as zf:
                 zf.write(apkg_path, "anki/all_decks.apkg")
-                zf.write(db_stage_path, f"user_files/{profile}/{DB_NAME}")
+                zf.write(db_snapshot_path, f"user_files/{profile}/{DB_NAME}")
 
-                for root, _, filenames in os.walk(user_files_stage):
+                for root, _, filenames in walk_profile_tree(user_files_stage):
                     for filename in filenames:
                         file_path = Path(root) / filename
-                        if file_path == db_stage_path:
-                            continue
                         arcname = file_path.relative_to(stage_root).as_posix()
                         zf.write(file_path, arcname)
 
                 zf.writestr("config.json", json.dumps(config, ensure_ascii=False, indent=2))
                 zf.writestr("restore.txt", _restore_instructions())
-                zf.writestr("data/priorities.json", export_priorities_json(_ADDON_DIR, profile))
-                zf.writestr("data/pdf_progress.json", export_pdf_progress_json(_ADDON_DIR, profile))
-                zf.writestr("data/highlights.json", export_highlights_json(_ADDON_DIR, profile))
-                zf.writestr("data/stats.json", export_stats_json(_ADDON_DIR, profile))
+                counts = write_snapshot_summaries(zf, db_snapshot_path, str(stage_root), profile)
 
                 manifest = {
                     "schema_version": 2,
@@ -5276,14 +5185,11 @@ def _start_full_backup(
                     "database": database,
                     "counts": {
                         "anki_cards_exported": int(getattr(exporter, "count", 0) or 0),
-                        "priorities": int(priority_count or 0),
-                        "pdf_progress": int(pdf_progress_count or 0),
-                        "highlights": int(highlight_count or 0),
-                        "stats_rows": int(stats_count or 0),
+                        **counts,
                         "user_files_copied": int(user_files_stats["files_copied"]) + 1,
                         "user_files_skipped": int(user_files_stats["files_skipped"]),
                         "user_files_bytes": int(user_files_stats["bytes_copied"])
-                        + int(db_stage_path.stat().st_size),
+                        + int(db_snapshot_path.stat().st_size),
                     },
                     "files": {
                         "anki/all_decks.apkg": "All decks from the current Anki profile, including scheduling and media",
@@ -5302,6 +5208,10 @@ def _start_full_backup(
 
             _progress(_t("admin_full_restore_checking_backup"))
             with zipfile.ZipFile(archive_tmp_path, "r") as check_zip:
+                verify_profile_file_counts(
+                    manifest["counts"], (entry for entry in check_zip.infolist()
+                                         if entry.filename.startswith(f"user_files/{profile}/") and not entry.is_dir()),
+                )
                 corrupt_member = check_zip.testzip()
             if corrupt_member:
                 raise RuntimeError("Backup ZIP validation failed")
@@ -5321,7 +5231,7 @@ def _start_full_backup(
 
             return {
                 "anki_cards_exported": int(getattr(exporter, "count", 0) or 0),
-                "priority_count": int(priority_count or 0),
+                "priority_count": counts["priorities"],
                 "user_files_copied": int(user_files_stats["files_copied"]) + 1,
                 "user_files_skipped": int(user_files_stats["files_skipped"]),
                 "retention_error": retention_error,
@@ -5540,20 +5450,22 @@ def _on_extract_selection(selected_text: str, parent_card) -> None:
 
 def _open_priority_dialog_for_card(card) -> bool:
     """Open the priority assignment dialog for a specific card."""
-    from .backend.topic_scheduler import is_topic_card
-    from .backend.db import get_topic_schedule, set_topic_schedule
+    from .backend.topic_scheduler import effective_topic_schedule_state, is_topic_card
 
     if card is None:
         return False
 
-    current = get_priority(_ADDON_DIR, _active_profile(), card.id)
+    profile = _active_profile()
+    collection = mw.col
+    generation = _profile_generation
+    current = get_priority(_ADDON_DIR, profile, card.id)
     note = card.note()
     label_text = note.fields[0][:80].strip() if note.fields else ""
 
     a_factor = None
     interval = None
     if is_topic_card(card):
-        a_factor, interval = get_topic_schedule(_ADDON_DIR, _active_profile(), card.id)
+        a_factor, _, interval = effective_topic_schedule_state(_ADDON_DIR, profile, card)
 
     dlg = PriorityDialog(
         current_priority=current,
@@ -5564,11 +5476,18 @@ def _open_priority_dialog_for_card(card) -> bool:
         parent=mw,
     )
     if dlg.exec():
-        set_priority(_ADDON_DIR, _active_profile(), card.id, dlg.priority)
+        if profile != _active_profile() or mw.col is not collection or generation != _profile_generation:
+            return False
+        edited_factor = dlg.a_factor if dlg.a_factor != a_factor else None
+        try:
+            set_priority(_ADDON_DIR, profile, card.id, dlg.priority, a_factor=edited_factor,
+                         default_interval=getattr(card, "ivl", 1))
+        except Exception:
+            showInfo(_t("backend_activity_failed"))
+            return False
         msg = _t("root_reviewer_priority_set", priority=f"{dlg.priority:.0f}")
-        if dlg.a_factor is not None:
-            set_topic_schedule(_ADDON_DIR, _active_profile(), card.id, dlg.a_factor, interval or 1)
-            msg += _t("root_reviewer_a_factor_set", value=f"{dlg.a_factor:.3f}")
+        if edited_factor is not None:
+            msg += _t("root_reviewer_a_factor_set", value=f"{edited_factor:.3f}")
         reviewer = getattr(mw, "reviewer", None)
         current_card = getattr(reviewer, "card", None) if reviewer else None
         if current_card is not None and getattr(current_card, "id", None) == getattr(card, "id", None):
@@ -5591,20 +5510,16 @@ def _open_priority_dialog() -> None:
     _open_priority_dialog_for_card(card)
 
 
-def _save_note_tags(note, tags: list[str]) -> None:
-    note.tags = list(tags)
-    try:
-        mw.col.update_note(note)
-        return
-    except Exception:
-        pass
-    try:
-        note.flush()
-    except Exception:
-        pass
-
-
 def _open_reviewer_tag_dialog() -> None:
+    from aqt.operations import CollectionOp
+
+    collection = mw.col
+    profile = _active_profile()
+    generation = _profile_generation
+
+    def is_current(col):
+        return col is collection and _profile_generation == generation and _active_profile() == profile
+
     reviewer = getattr(mw, "reviewer", None)
     card = getattr(reviewer, "card", None) if reviewer else None
     if card is None:
@@ -5619,35 +5534,52 @@ def _open_reviewer_tag_dialog() -> None:
         return
 
     try:
-        all_tags = sorted(mw.col.tags.all(), key=lambda value: (str(value).lower(), str(value)))
+        all_tags = sorted(collection.tags.all(), key=lambda value: (str(value).lower(), str(value)))
     except Exception:
         all_tags = []
     current_tags = normalize_tag_list(getattr(note, "tags", []) or [])
-    recent_tags = get_recent_reviewer_tags(_ADDON_DIR, _active_profile(), limit=10)
-    if not all_tags and not recent_tags:
-        showInfo(_t("root_reviewer_no_tags"))
-        return
+    recent_tags = get_recent_reviewer_tags(_ADDON_DIR, profile, limit=10)
+    note_id = int(card.nid)
     dlg = ReviewerTagDialog(
         current_tags=current_tags,
         recent_tags=recent_tags,
         all_tags=all_tags,
         parent=mw,
     )
-    if not dlg.exec():
+    try:
+        if not dlg.exec() or not is_current(mw.col):
+            return
+        selected_tags = normalize_tag_list(dlg.selected_tags())
+    finally:
+        mw.deferred_delete_and_garbage_collect(dlg)
+    if not selected_tags:
         return
+    added_tags = []
 
-    selected_tags = dlg.selected_tags()
-    updated_tags, added_tags = append_missing_tags(current_tags, selected_tags)
-    if not added_tags:
-        tooltip(_t("root_reviewer_tags_present"))
-        return
+    def append_tags(col):
+        if not is_current(col):
+            raise RuntimeError("Reviewer collection changed.")
+        _, added = append_missing_tags(col.get_note(note_id).tags, selected_tags)
+        added_tags.extend(added)
+        return col.tags.bulk_add([note_id], " ".join(selected_tags))
 
-    _save_note_tags(note, updated_tags)
-    touch_recent_reviewer_tags(_ADDON_DIR, _active_profile(), added_tags, limit=10)
-    summary = ", ".join(added_tags[:4])
-    if len(added_tags) > 4:
-        summary += ", ..."
-    tooltip(_t("root_reviewer_tags_added", tags=summary))
+    def saved(result):
+        if not is_current(mw.col):
+            return
+        if not result.count or not added_tags:
+            tooltip(_t("root_reviewer_tags_present"))
+            return
+        touch_recent_reviewer_tags(_ADDON_DIR, profile, added_tags, limit=10)
+        summary = ", ".join(added_tags[:4])
+        if len(added_tags) > 4:
+            summary += ", ..."
+        tooltip(_t("root_reviewer_tags_added", tags=summary))
+
+    def failed(_error):
+        if is_current(mw.col):
+            showInfo(_t("backend_activity_failed"))
+
+    CollectionOp(parent=mw, op=append_tags).success(saved).failure(failed).run_in_background()
 
 
 _priority_shortcut = QShortcut(QKeySequence("Alt+P"), mw)
@@ -6116,119 +6048,138 @@ def addWebpageFunction() -> None:
 
 def reindexPdfTextFunction() -> None:
     import threading
+    from concurrent.futures import CancelledError
+    from aqt.operations import QueryOp
+    from .backend.pdf_search import collect_pdf_index_sources, resolve_pdf_index_documents
+    from .backend.search_indexer import IndexResult, index_pdf_documents
 
-    from .backend.pdf_search import prepare_pdf_index_documents
-    from .backend.search_indexer import index_pdf_documents
-
-    profile = _active_profile()
-    try:
-        note_ids = mw.col.find_notes(f'note:"{PDF_NOTE_TYPE}"')
-    except Exception as e:
-        showInfo(_t("root_pdf_list_failed", error=e))
+    profile, collection, generation = _active_profile(), mw.col, _profile_generation
+    if collection is None:
         return
-
-    if not note_ids:
-        showInfo(_t("root_browser_no_pdf_reindex"))
-        return
-
-    card_ids = [int(cid) for nid in note_ids for cid in mw.col.card_ids_of_note(nid)]
-    documents = prepare_pdf_index_documents(_ADDON_DIR, profile, mw.col, card_ids)
-    missing = len(card_ids) - len(documents)
-
-    if not documents:
-        showInfo(_t("root_browser_no_pdf_files"))
-        return
-
     cancelled = threading.Event()
-    try:
-        mw.progress.start(
-            label=_t("root_pdf_reindex_background"),
-            immediate=True,
-            max=len(documents),
-            can_cancel=True,
-        )
-    except TypeError:
-        mw.progress.start(label=_t("root_pdf_reindex_background"), immediate=True)
+    progress = mw.progress
+    latest_progress = (0, 0)
+    displayed_progress = (0, 0)
 
-    def progress(completed: int, total: int) -> None:
-        def update() -> None:
-            try:
-                mw.progress.update(
-                    label=_t("root_pdf_reindex_progress", completed=completed, total=total),
-                    value=completed,
-                    max=total,
-                )
-            except TypeError:
-                mw.progress.update(label=_t("root_pdf_reindex_progress", completed=completed, total=total))
-            try:
-                want_cancel = getattr(mw.progress, "want_cancel", None)
-                if callable(want_cancel) and want_cancel():
-                    cancelled.set()
-            except Exception:
-                pass
+    def current():
+        return generation == _profile_generation and profile == _active_profile() and collection is mw.col
 
-        mw.taskman.run_on_main(update)
+    def report(completed, total):
+        nonlocal latest_progress
+        latest_progress = (completed, total)
 
-    def task():
-        return index_pdf_documents(
-            _ADDON_DIR,
-            profile,
-            documents,
-            cancelled=cancelled.is_set,
-            progress=progress,
-            force=True,
-        )
-
-    def done(future) -> None:
-        mw.progress.finish()
-        if profile != _active_profile():
+    def poll():
+        nonlocal displayed_progress
+        if not current() or progress.want_cancel():
+            cancelled.set()
             return
+        completed, total = latest_progress
+        if total and displayed_progress != (completed, total):
+            displayed_progress = (completed, total)
+            progress.update(label=_t("root_pdf_reindex_progress", completed=completed, total=total),
+                            value=completed, max=total)
+
+    timer = QTimer(mw)
+    timer.timeout.connect(poll)
+    progress.start(label=_t("root_pdf_reindex_background"), immediate=True)
+    timer.start(100)
+
+    def finish():
+        timer.stop()
+        timer.deleteLater()
+        progress.finish()
+
+    def discover(col):
+        if col is not collection or not current() or cancelled.is_set():
+            raise CancelledError()
+        card_ids = col.find_cards(f'note:"{PDF_NOTE_TYPE}"')
+        sources = collect_pdf_index_sources(_ADDON_DIR, profile, col, card_ids, cancel=cancelled)
+        return len(card_ids), sources
+
+    def failed(error):
+        finish()
+        if current():
+            if isinstance(error, CancelledError):
+                showInfo(_t("root_pdf_reindex_cancelled"))
+            else:
+                showInfo(_t("root_pdf_list_failed", error=error))
+
+    def discovered(snapshot):
+        count, sources = snapshot
+        if not current() or not count or cancelled.is_set():
+            finish()
+            if current():
+                showInfo(_t("root_pdf_reindex_cancelled" if cancelled.is_set() else "root_browser_no_pdf_reindex"))
+            return
+
+        def work():
+            if not current():
+                raise CancelledError()
+            try:
+                documents = resolve_pdf_index_documents(_ADDON_DIR, profile, sources, cancel=cancelled)
+            except CancelledError:
+                return 0, IndexResult(0, 0, 0, 0, True)
+            if not documents:
+                return count, IndexResult(0, 0, 0, 0, cancelled.is_set())
+            report(0, len(documents))
+            result = index_pdf_documents(_ADDON_DIR, profile, documents, force=True,
+                                         cancelled=lambda: cancelled.is_set() or not current(), progress=report)
+            return count - len(documents), result
+
+        def done(future):
+            finish()
+            if not current():
+                return
+            try:
+                missing, result = future.result()
+            except Exception as error:
+                showInfo(_t("root_pdf_reindex_failed", error=error))
+                return
+            if not result.total and not result.cancelled:
+                showInfo(_t("root_browser_no_pdf_files"))
+                return
+            status = "root_pdf_reindex_cancelled" if result.cancelled else "root_pdf_reindex_complete"
+            showInfo(_t(status) + "\n\n" + "\n".join([
+                _t("root_pdf_reindex_processed", count=result.indexed),
+                _t("root_pdf_reindex_skipped", count=result.skipped),
+                _t("root_pdf_reindex_missing", count=missing),
+                _t("root_pdf_reindex_errors", count=result.failed),
+            ]))
+
         try:
-            result = future.result()
-        except Exception as exc:
-            showInfo(_t("root_pdf_reindex_failed", error=exc))
-            return
-        status_key = "root_pdf_reindex_cancelled" if result.cancelled else "root_pdf_reindex_complete"
-        showInfo(_t(status_key) + "\n\n" + "\n".join([
-            _t("root_pdf_reindex_processed", count=result.indexed),
-            _t("root_pdf_reindex_skipped", count=result.skipped),
-            _t("root_pdf_reindex_missing", count=missing),
-            _t("root_pdf_reindex_errors", count=result.failed),
-        ]))
+            mw.taskman.run_in_background(work, done, uses_collection=False)
+        except Exception as error:
+            failed(error)
 
-    mw.taskman.run_in_background(task, done, uses_collection=False)
+    try:
+        QueryOp(parent=mw, op=discover, success=discovered).failure(failed).run_in_background()
+    except Exception as error:
+        failed(error)
 
 
 def _ocr_note_ids_for_card_ids(card_ids: list[int] | None = None) -> list[int]:
-    note_ids: list[int] = []
-    seen: set[int] = set()
     if card_ids is None:
         try:
-            rows = mw.col.db.list("SELECT DISTINCT nid FROM cards")
+            return list(mw.col.db.list("SELECT DISTINCT nid FROM cards"))
         except Exception:
-            rows = []
-        for raw_note_id in rows:
-            try:
-                note_id = int(raw_note_id)
-            except Exception:
-                continue
-            if note_id in seen:
-                continue
-            seen.add(note_id)
-            note_ids.append(note_id)
-        return note_ids
+            return []
 
-    for raw_card_id in list(card_ids or []):
+    ids = []
+    for raw_id in card_ids:
         try:
-            card = mw.col.get_card(int(raw_card_id))
-            note_id = int(card.nid)
-        except Exception:
+            cid = int(raw_id)
+        except (TypeError, ValueError, OverflowError):
             continue
-        if note_id in seen:
-            continue
-        seen.add(note_id)
-        note_ids.append(note_id)
-    return note_ids
+        if 0 < cid < 2 ** 63:
+            ids.append(cid)
+
+    note_ids = {}
+    for start in range(0, len(ids), 900):
+        batch = ids[start:start + 900]
+        marks = ",".join("?" for _ in batch)
+        rows = mw.col.db.all(f"SELECT id, nid FROM cards WHERE id IN ({marks})", *batch)
+        note_ids.update(rows)
+    return list(dict.fromkeys(note_ids[cid] for cid in ids if cid in note_ids))
 
 
 def _run_note_ocr_scan(note_ids: list[int], *, label: str) -> None:
@@ -6381,8 +6332,7 @@ def reindexImageOcrCacheFunction() -> None:
     )
 
 
-def _ocr_browser_selection(browser) -> None:
-    card_ids = _browser_selected_incremento_card_ids(browser)
+def _ocr_browser_selection(card_ids: list[int]) -> None:
     if not card_ids:
         showInfo(_t("root_browser_select_rows"))
         return
@@ -6392,8 +6342,7 @@ def _ocr_browser_selection(browser) -> None:
     )
 
 
-def _show_browser_hidden_fields(browser) -> None:
-    card_ids = _browser_selected_incremento_card_ids(browser)
+def _show_browser_hidden_fields(card_ids: list[int]) -> None:
     if not card_ids:
         showInfo(_t("root_browser_select_rows"))
         return
@@ -6437,6 +6386,7 @@ def _show_browser_hidden_fields(browser) -> None:
         chunks.append(f"{header}\n\n{body}")
 
     dlg = QDialog(mw)
+    dlg.setProperty("incrementoButtonHints", True)
     dlg.setWindowTitle(_t("root_hidden_fields_title"))
     dlg.resize(860, 620)
     layout = QVBoxLayout(dlg)
@@ -6452,6 +6402,20 @@ def _show_browser_hidden_fields(browser) -> None:
     buttons.accepted.connect(dlg.accept)
     layout.addWidget(buttons)
     dlg.exec()
+
+
+def _sync_incremento_editor_button_hints(editor, *, enabled: bool | None = None) -> None:
+    try:
+        if enabled is None:
+            enabled = _load_addon_config(mw.addonManager, __name__)["button_hover_help"]
+        editor.web.eval(editor_button_hints_js(enabled))
+    except (AttributeError, RuntimeError):
+        pass
+
+
+def _refresh_open_editor_button_hints(enabled: bool) -> None:
+    for editor in list(_ocr_sync_editors):
+        _sync_incremento_editor_button_hints(editor, enabled=enabled)
 
 
 def _hide_incremento_hidden_fields_in_editor(editor) -> None:
@@ -7316,6 +7280,7 @@ def openSettingsFunction() -> None:
         current_reviewer_priority_badge_card_types=configured_reviewer_priority_badge_card_types(cfg),
         current_reviewer_button_visibility=configured_reviewer_button_visibility(cfg),
         current_reviewer_button_group_visible=configured_reviewer_button_group_visible(cfg),
+        current_button_hover_help=cfg["button_hover_help"],
         current_reviewer_parent_context_enabled=configured_reviewer_parent_context_enabled(cfg),
         current_study_workspace_enabled=cfg['study_workspace_enabled'],
         current_workspace_restore_last_session=cfg['workspace_restore_last_session'],
@@ -7386,8 +7351,9 @@ def openSettingsFunction() -> None:
 
     # Reader controls and study layouts are saved directly, independently of Settings.
     latest_reader_config = _load_addon_config(mw.addonManager, __name__)
-    for reader_preference in ('pdf_controls_collapsed_by_profile', 'epub_controls_collapsed_by_profile',
-                              'bookshelf_sort_by_profile', 'bookshelf_reading_queue_by_profile',
+    for reader_preference in ('pdf_toolbar_by_profile', 'pdf_controls_collapsed_by_profile', 'epub_controls_collapsed_by_profile',
+                              'bookshelf_sort_by_profile', 'bookshelf_list_order_by_profile',
+                              'bookshelf_reading_queue_by_profile',
                               'study_layout_by_profile', 'workspace_layouts', 'workspace_last_sessions',
                               'reader_default_highlight_color_by_profile', 'pdf_link_preview_size_by_profile'):
         cfg[reader_preference] = copy.deepcopy(latest_reader_config.get(reader_preference, {}))
@@ -7421,6 +7387,7 @@ def openSettingsFunction() -> None:
     visibility.update(dlg.reviewer_button_visibility)
     cfg["reviewer_button_visibility"] = visibility
     cfg["reviewer_button_group_visible"] = dlg.reviewer_button_group_visible
+    cfg["button_hover_help"] = dlg.button_hover_help
     cfg["reviewer_parent_context_enabled"] = dlg.reviewer_parent_context_enabled
     cfg['study_workspace_enabled'] = dlg.study_workspace_enabled
     cfg['workspace_restore_last_session'] = dlg.workspace_restore_last_session
@@ -7500,8 +7467,9 @@ def openSettingsFunction() -> None:
     except Exception:
         pass
     _sync_reviewer_priority_badge()
+    _apply_shortcuts_from_config()
     if mw.state == "review" and getattr(mw, "reviewer", None) is not None:
-        _sync_reviewer_button_visibility(mw.reviewer)
+        _sync_reviewer_extract_button(mw.reviewer)
         _reviewer_parent_context_mod.reviewer_shown()
     try:
         if _web_dock_mod._runtime.dock is not None:
@@ -7558,7 +7526,10 @@ def openSettingsFunction() -> None:
             )
     except Exception:
         pass
-    _apply_shortcuts_from_config()
+    _pdf_dock_mod.apply_pdf_button_hints(cfg)
+    _pdf_reference_workspace_mod.refresh_button_hints(settings_profile, cfg)
+    _epub_dock_mod.apply_epub_button_hints(cfg)
+    _refresh_open_editor_button_hints(cfg["button_hover_help"])
     _add_card_dock_mod.refresh_add_card_dock_controls()
     if dlg.priority_lower_is_more_important != previous_priority_direction:
         from aqt.utils import askUser
@@ -7595,26 +7566,27 @@ def _open_database_editor() -> None:
     from .frontend.sqlite_editor_dialog import SQLiteEditorDialog
 
     profile = _active_profile()
-    mw.progress.start(label=_t("root_database_checkpoint_progress"), immediate=True)
-    try:
-        checkpoint_info = create_database_checkpoint(
-            _ADDON_DIR,
-            profile,
-            label="sqlite_editor",
-        )
-    except Exception as exc:
-        showInfo(_t("root_database_editor_failed", error=exc))
-        return
-    finally:
-        mw.progress.finish()
+    collection = mw.col
+    generation = _profile_generation
 
-    dialog = SQLiteEditorDialog(
-        _ADDON_DIR,
-        profile,
-        checkpoint_info=checkpoint_info,
-        parent=mw,
+    def ready(future):
+        if _profile_generation != generation or profile != _active_profile() or mw.col is not collection:
+            return
+        try:
+            checkpoint = future.result()
+        except Exception as exc:
+            showInfo(_t("root_database_editor_failed", error=exc))
+            return
+        dialog = SQLiteEditorDialog(_ADDON_DIR, profile, checkpoint_info=checkpoint, parent=mw)
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
+
+    mw.taskman.with_progress(
+        lambda: create_database_checkpoint(_ADDON_DIR, profile, label="sqlite_editor"),
+        ready, parent=mw, label=_t("root_database_checkpoint_progress"), uses_collection=False,
     )
-    dialog.exec()
 
 
 def openAboutFunction() -> None:
@@ -7699,6 +7671,7 @@ def _build_incremento_menu() -> None:
             return
 
     _menu = QMenu(_t("root_menu_incremento"), menubar)
+    _menu.setProperty("incrementoButtonHints", True)
     _menu.menuAction().setProperty("incremento_translation_key", "root_menu_incremento")
     _menu.menuAction().setObjectName("incremento_menu")
     menubar.addMenu(_menu)
@@ -7830,6 +7803,8 @@ def _build_incremento_menu() -> None:
     _menu.addAction(_downloadCurrentVideoAction)
 
     _configureCurrentVideoCaptionsAction = QAction(_t("root_menu_configure_captions"), mw)
+    # Qt can merge “Configure…” into Anki’s Preferences on macOS.
+    _configureCurrentVideoCaptionsAction.setMenuRole(QAction.MenuRole.NoRole)
     _configureCurrentVideoCaptionsAction.setProperty("incremento_translation_key", "root_menu_configure_captions")
     qconnect(
         _configureCurrentVideoCaptionsAction.triggered,
@@ -8011,6 +7986,8 @@ def _build_incremento_menu() -> None:
     _menu.addAction(_restoreAction)
 
     _autoBackupAction = QAction(_t("root_menu_configure_auto_backups"), mw)
+    # Qt can merge “Configure…” into Anki’s Preferences on macOS.
+    _autoBackupAction.setMenuRole(QAction.MenuRole.NoRole)
     _autoBackupAction.setProperty("incremento_translation_key", "root_menu_configure_auto_backups")
     qconnect(_autoBackupAction.triggered, configureAutomaticBackupsFunction)
     _menu.addAction(_autoBackupAction)
@@ -8038,6 +8015,7 @@ gui_hooks.undo_state_did_change.append(
 )
 gui_hooks.browser_will_show.append(_prune_incremento_hidden_browser_active_columns)
 gui_hooks.editor_did_load_note.append(_hide_incremento_hidden_fields_in_editor)
+gui_hooks.editor_did_load_note.append(_sync_incremento_editor_button_hints)
 gui_hooks.editor_will_process_mime.append(
     _reader_links_mod.force_reader_anchor_rich_paste
 )

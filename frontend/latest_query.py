@@ -44,6 +44,10 @@ class LatestQuery:
     def close(self) -> None:
         self._closed = True
         self.invalidate()
+        self._active = None
+        # Late worker completions may still hold this controller after its dialog closes.
+        self._dispatch = self._accept = None
+        self._success = self._failure = self._progress = None
 
     def submit(self, payload) -> None:
         if self._closed:

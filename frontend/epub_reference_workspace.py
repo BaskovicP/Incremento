@@ -725,6 +725,7 @@ def show_connections(location, *, owner=None, is_current=lambda: True):
             return
         snapshot, rows = result
         dialog = QDialog(mw)
+        dialog.setProperty("incrementoButtonHints", True)
         alive = [True]
         dialog.finished.connect(lambda *_: alive.__setitem__(0, False))
         def valid():

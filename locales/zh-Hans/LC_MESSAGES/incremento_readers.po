@@ -2800,6 +2800,18 @@ msgstr "已暂停"
 msgid "reader_media_reason_buried"
 msgstr "已埋藏"
 
+msgid "reader_media_reason_reminder_blocked_deck"
+msgstr "清空筛选牌组可能会更改一张等待再次提醒的卡片的到期日期。"
+
+msgid "reader_media_excluded_reminder_blocked_deck"
+msgstr "{count} 张卡片因筛选牌组中有待重试的提醒而被排除"
+
+msgid "reader_media_reason_reminder_home_due_zero"
+msgstr "Anki 预览无法将这张卡片的到期值恢复为原来的 0。"
+
+msgid "reader_media_excluded_reminder_home_due_zero"
+msgstr "{count} 张卡片的原始到期值为 0"
+
 msgid "reader_media_reason_filtered"
 msgstr "在其他筛选牌组中"
 
@@ -5265,3 +5277,32 @@ msgstr "标签页 9"
 
 msgid "reader_bookshelf_priority_failed"
 msgstr "无法更新文档优先级。所有优先级均未更改。请重新打开书架后重试。"
+
+msgid "reader_hover_find"
+msgstr "在当前文档中查找文字"
+
+msgid "reader_hover_zoom_out"
+msgstr "缩小"
+
+msgid "reader_hover_zoom_in"
+msgstr "放大"
+
+msgid "reader_hover_mark_selection"
+msgstr "使用当前样式和颜色批注所选文字"
+
+msgid "reader_hover_video_more"
+msgstr "显示视频导航、字幕和复习选项"
+
+msgid "reader_hover_video_forward_ten"
+msgstr "向前跳转 10 秒"
+
+msgid "reader_hover_snapshot_selection"
+msgstr "将当前选区截取为图像"
+
+#. Annotation note editor toolbar.
+msgid "reader_note_color"
+msgstr "文字颜色"
+
+#. Annotation note editor toolbar.
+msgid "reader_note_math"
+msgstr "插入行内公式 (MathJax)"

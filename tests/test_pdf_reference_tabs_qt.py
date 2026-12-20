@@ -129,6 +129,9 @@ def test_open_beside_from_second_pdf_tab_keeps_source_and_opens_another_tab(plac
         references.reset_for_profile_switch()
         assert not references._windows and primary.isVisible()
         main.close()
+        # Dispose of the parent and its docks before PyQt tears down wrappers.
+        main.deleteLater()
+        QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete)
     ''')
     result = subprocess.run([sys.executable, '-c', script], cwd=Path(__file__).resolve().parents[1],
         env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen'}, capture_output=True, text=True, timeout=25)

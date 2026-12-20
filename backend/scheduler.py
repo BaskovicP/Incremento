@@ -93,6 +93,7 @@ def get_card_from_scheduler(
         priority_lower_is_more_important: bool = True,
         allow_content_tag_fallback: bool = False,
         pool_cache: dict | None = None,
+        refill_pools: dict | None = None,
         col=None,
         topic_classifier=None,
         profile: str | None = None,
@@ -157,13 +158,13 @@ def get_card_from_scheduler(
     actual_type = card_type
     actual_tag = None
 
-    def cached_pool(key, loader):
+    def cached_pool(criterion, loader):
         if pool_cache is None:
-            return loader()
-        cache_key = ("scheduler_pool",) + tuple(key)
+            return loader(), criterion
+        cache_key = ("scheduler_pool", criterion)
         if cache_key not in pool_cache:
             pool_cache[cache_key] = tuple(loader())
-        return pool_cache[cache_key]
+        return pool_cache[cache_key], criterion
 
     def priority_available(raw):
         if pool_cache is None:
@@ -230,10 +231,14 @@ def get_card_from_scheduler(
         # avoids rebuilding an ever-shrinking list for every session pick.
         return [ordered[cursor]]
 
-    def available(raw):
-        if mode == "priority":
-            return priority_available(raw)
-        return random_available(raw)
+    def available(pool):
+        raw, criterion = pool
+        candidates = priority_available(raw) if mode == "priority" else random_available(raw)
+        if refill_pools is not None and candidates:
+            # A cached pool offers just its next candidate. Keep its actual
+            # predicate through tag/type fallbacks for live refill validation.
+            refill_pools[candidates[0]] = criterion
+        return candidates
 
     # Documents cannot leak through the non-document Topic branch at Docs=0.
     # Item-classified documents remain Items, regardless of the Docs setting.
@@ -250,6 +255,8 @@ def get_card_from_scheduler(
         A missing real tag permits full-pool fallback only when opted in.
         Returns (cards, resolved_tag).
         """
+        filter_name = f"{cache_prefix}_filter"
+        pool_filter = fn_kwargs[filter_name]
         loader_kwargs = dict(fn_kwargs)
         if topic_only:
             cache_prefix += "_topics"
@@ -275,13 +282,13 @@ def get_card_from_scheduler(
                     other_kwargs.update(topic_only=True, topic_classifier=topic_classifier)
                 return available(
                     cached_pool(
-                        (cache_prefix, "other", tuple(sorted(other_filters.items()))),
+                        card_utils.CandidatePool(cache_prefix, other_filters[filter_name]),
                         lambda: all_fn(**other_kwargs),
                     )
                 ), NO_TAGS_KEY
             tagged = available(
                 cached_pool(
-                    (cache_prefix, "tag", tag, tuple(sorted(fn_kwargs.items()))),
+                    card_utils.CandidatePool(cache_prefix, pool_filter, tag),
                     lambda: tag_fn(tag, **loader_kwargs),
                 )
             )
@@ -292,13 +299,13 @@ def get_card_from_scheduler(
             # Tag has no cards of this content type — fall back to full pool
             return available(
                 cached_pool(
-                    (cache_prefix, "all", tuple(sorted(fn_kwargs.items()))),
+                    card_utils.CandidatePool(cache_prefix, pool_filter),
                     lambda: all_fn(**loader_kwargs),
                 )
             ), None
         return available(
             cached_pool(
-                (cache_prefix, "all", tuple(sorted(fn_kwargs.items()))),
+                card_utils.CandidatePool(cache_prefix, pool_filter),
                 lambda: all_fn(**loader_kwargs),
             )
         ), None
@@ -317,7 +324,7 @@ def get_card_from_scheduler(
         if topic_classifier is not None:
             kwargs["topic_classifier"] = topic_classifier
         return cached_pool(
-            ("topics", "all", pool_filter, ready_filter),
+            card_utils.CandidatePool("topics", pool_filter, ready_filter=ready_filter),
             lambda: card_utils.get_all_topic_cards(**kwargs),
         )
 
@@ -335,7 +342,7 @@ def get_card_from_scheduler(
         if topic_classifier is not None:
             kwargs["topic_classifier"] = topic_classifier
         return cached_pool(
-            ("items", "all", pool_filter, ready_filter),
+            card_utils.CandidatePool("items", pool_filter, ready_filter=ready_filter),
             lambda: card_utils.get_all_item_cards(**kwargs),
         )
 
@@ -349,7 +356,7 @@ def get_card_from_scheduler(
         if topic_classifier is not None:
             kwargs["topic_classifier"] = topic_classifier
         return cached_pool(
-            ("topics", "tag", tag, effective_topics_filter, ready_filter),
+            card_utils.CandidatePool("topics", effective_topics_filter, tag, ready_filter),
             lambda: card_utils.get_topic_cards_by_tag(tag, **kwargs),
         )
 
@@ -363,7 +370,7 @@ def get_card_from_scheduler(
         if topic_classifier is not None:
             kwargs["topic_classifier"] = topic_classifier
         return cached_pool(
-            ("items", "tag", tag, effective_items_filter, ready_filter),
+            card_utils.CandidatePool("items", effective_items_filter, tag, ready_filter),
             lambda: card_utils.get_item_cards_by_tag(tag, **kwargs),
         )
 

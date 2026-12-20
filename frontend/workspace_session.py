@@ -259,9 +259,11 @@ class WorkspaceSession:
             live = getattr(reader, '_live_pdf_location', lambda cid: None)(cid)
             if (live is not None and live.get('profile') == self.profile()
                     and live.get('filename') == result['snapshot']['filename']):
-                position = {'page': live['page'], 'scroll': live['scroll_ratio']}
+                position = {'page': live['page'], 'scroll': live['scroll_ratio'],
+                            'via_link': getattr(reader, '_pdf_via_link', False),
+                            'preserve_history': getattr(reader, '_pdf_preserve_history', False)}
         page = max(1, min(position['page'], result['maximum']))
-        return {'page': page, 'scroll': position['scroll'] if page == position['page'] else 0}
+        return {**position, 'page': page, 'scroll': position['scroll'] if page == position['page'] else 0}
 
     def _epub_position(self, cid, result, window=None):
         location = result['location']
@@ -307,7 +309,8 @@ class WorkspaceSession:
             position = self._pdf_position(cid, result)
             module.show_pdf_in_dock(cid, result['snapshot']['filename'],
                 position['page'], entry.get('zoom', 1),
-                scroll_ratio_override=position['scroll'], preserve_history=True, offer_due_review_prompt=False)
+                via_link=position.get('via_link', False), preserve_history=position.get('preserve_history', False),
+                scroll_ratio_override=position['scroll'], offer_due_review_prompt=False)
             dock = module._pdf_dock
         elif kind == 'pdf_reference':
             dock = next((window for window in module._windows

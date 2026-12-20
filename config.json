@@ -7,6 +7,7 @@
     "onboarding_completed_version": 0,
     "bookshelf_caption_fields": ["read_progress", "cards_created", "page_count"],
     "bookshelf_sort_by_profile": {},
+    "bookshelf_list_order_by_profile": {},
     "bookshelf_reading_queue_by_profile": {},
     "mcp_enabled": false,
     "mcp_allow_writes": false,
@@ -34,6 +35,7 @@
     "pdf_force_default_appearance": false,
     "pdf_focus_mode": false,
   "epub_focus_mode": false,
+    "pdf_toolbar_by_profile": {},
     "pdf_controls_collapsed_by_profile": {},
     "reader_default_highlight_color_by_profile": {},
     "epub_controls_collapsed_by_profile": {},
@@ -59,6 +61,7 @@
         "extract": true
     },
     "reviewer_button_group_visible": true,
+    "button_hover_help": true,
     "reviewer_parent_context_enabled": true,
     "show_incremento_fields": false,
     "auto_timer_enabled": false,

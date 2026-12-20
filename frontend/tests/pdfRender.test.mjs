@@ -91,7 +91,6 @@ function loader() {
   const tasks = [];
   const rendered = [], errors = [];
   const labels = [];
-  const pages = [];
   const messages = [];
   const contents = [];
   const scope = {
@@ -102,7 +101,9 @@ function loader() {
     filenameRef: { current: 'sample.pdf' },
     cardIdRef: { current: 55 },
     loadSequenceRef: { current: 0 }, loadingTaskRef: { current: null },
+    documentDisplayRef: { current: null },
     pageWindowRef: {current: null}, loadMetadataRef: {current: null}, createPdfPageWindow,
+    activeCvsRef: {current: 'a'}, canvasARef: {current: null}, canvasBRef: {current: null},
     PDF_IMAGE_CANVAS_BYTES,
     setTimeout, clearTimeout,
     renderSequenceRef: { current: 0 }, busyRef: { current: false },
@@ -111,7 +112,6 @@ function loader() {
     setError: error => { if (error) errors.push(error); },
     setPageLabels: value => labels.push(value),
     setContents: value => contents.push(value), setContentsReady: () => {}, loadPdfContents,
-    setPage: value => pages.push(value),
     normalizePdfPageLabels,
     pdfPageLabelsMessage: (...args) => pageLabelModule.pdfPageLabelsMessage(...args),
     createPdfByteRangeTransport,
@@ -128,7 +128,7 @@ function loader() {
     } },
   };
   vm.runInNewContext(`${source.slice(start, end)}\nglobalThis.start = doStart;`, scope);
-  return { scope, tasks, rendered, errors, labels, pages, messages, contents };
+  return { scope, tasks, rendered, errors, labels, messages, contents };
 }
 
 test('local PDFs use on-demand byte ranges without a whole-file network fallback or automatic prefetch', () => {
@@ -170,13 +170,13 @@ test('loaded printed labels become available to Python extraction citations', as
   });
 });
 
-test('a restored PDF page is shown before its labels arrive rather than pairing with the previous page', async () => {
-  const { scope, tasks, pages } = loader();
+test('the renderer receives the restored physical PDF page before its labels arrive', async () => {
+  const { scope, tasks, rendered } = loader();
   scope.pageRef.current = 579;
   scope.start();
   tasks[0].resolve({ numPages: 1453, getPageLabels: async () => null });
   await tasks[0].promise;
-  assert.equal(pages.at(-1), 579);
+  assert.equal(rendered.at(-1), 579);
 });
 
 test('PDF page labels load without delaying rendering or changing the physical page', async () => {
@@ -275,6 +275,7 @@ function renderHarness({pixelRatio = 2, width = 600, height = 920, toolbarHeight
   const scope = {
     useState, useRef: initial => useState({current: initial})[0],
     useCallback: callback => callback, useEffect: callback => effects.push(callback),
+    flushSync: callback => callback(),
     resolvePdfAnnotationLink: async annotation => annotation,
     normalizePdfPageLabels, pdfPageLabelsMessage: pageLabelModule.pdfPageLabelsMessage,
     annotatePdfTextStyles, loadPdfContents, PDF_IMAGE_CANVAS_BYTES, PDF_SNAPSHOT_MAX_PIXELS,

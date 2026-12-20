@@ -123,6 +123,7 @@ def test_real_renderer_keeps_styles_images_and_large_html_without_browser_networ
         diagrams = ''.join(f'<img src="{reference}">' for reference in gif_replays)
         html = ('<html><head><link rel="stylesheet" href="/site.css"></head><body>'
                 '<h1>Styled article heading</h1><p>Preserved article text</p>'
+                r'<p>\[ \left(\frac14\right)^{15} \]</p>'
                 '<p class="screen-only">SCREEN MEDIA TEXT</p>'
                 '<a href="/docs/guide"><img src="/missing-menu.jpg" alt=""></a>'
                 f'<p class="hidden">HIDDEN NAVIGATION</p><img src="{asset_path}">{diagrams}'
@@ -189,6 +190,17 @@ def test_real_renderer_keeps_styles_images_and_large_html_without_browser_networ
             text = "".join(page.get_text() for page in doc)
             assert "Styled article heading" in text
             assert "Preserved article text" in text
+            assert chr(92) + "frac" not in text
+            digits = [(char["c"], char["origin"]) for page in doc
+                      for block in page.get_text("rawdict")["blocks"] if "lines" in block
+                      for line in block["lines"] for span in line["spans"]
+                      for char in span["chars"] if char["c"] in {"1", "4", "5"}]
+            numerator, superscript_one = sorted(position for char, position in digits if char == "1")
+            denominator, = (position for char, position in digits if char == "4")
+            superscript_five, = (position for char, position in digits if char == "5")
+            assert abs(numerator[0] - denominator[0]) < 2, digits
+            assert numerator[1] < denominator[1], digits
+            assert superscript_five[0] > superscript_one[0] > denominator[0], digits
             assert "HIDDEN NAVIGATION" not in text
             assert "SCRIPT EXECUTED" not in text
             assert "docs / guide" in text

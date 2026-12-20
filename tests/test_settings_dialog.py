@@ -7,6 +7,15 @@ from unittest.mock import Mock
 import pytest
 
 
+def test_button_hover_help_is_editable_and_restores_the_saved_preference():
+    dialog = IncrementoSettingsDialog({})
+    assert dialog.button_hover_help is True
+    dialog = IncrementoSettingsDialog({}, current_button_hover_help=False)
+    assert dialog.button_hover_help is False
+    dialog._button_hover_help_cb.setChecked(True)
+    assert dialog.button_hover_help is True
+
+
 def test_tab_restore_setting_and_navigation_shortcuts_share_normal_settings_validation():
     dialog = IncrementoSettingsDialog({})
     assert dialog.workspace_restore_last_session is True
@@ -553,6 +562,7 @@ def test_settings_cutoff_changes_only_on_ok_and_preserves_presets(accepted, save
         "study_workspace_enabled": False,
         "bookshelf_caption_fields": ['tags'],
         "bookshelf_reading_queue_by_profile": {'A': [1, 2]},
+        "bookshelf_list_order_by_profile": {'A': [5, 6], 'B': [3, 1]},
         "reader_default_highlight_color_by_profile": {'A': 'yellow', 'B': 'purple'},
     })
     original = copy.deepcopy(saved)
@@ -565,11 +575,13 @@ def test_settings_cutoff_changes_only_on_ok_and_preserves_presets(accepted, save
 
     def open_dialog(shortcuts, **kwargs):
         # A background side pane can change its own controls while Settings is open.
+        saved['pdf_toolbar_by_profile'] = {'A': {'active': True, 'items': ['search']}}
         saved['pdf_controls_collapsed_by_profile'] = {'A': {'main': False, 'side': True}}
         saved['epub_controls_collapsed_by_profile'] = {'A': {'main': False}}
         saved['bookshelf_caption_fields'] = ['reason']
         saved['bookshelf_sort_by_profile'] = {'A': {'mode': 'priority', 'reverse': True, 'random_seed': 0}}
         saved['bookshelf_reading_queue_by_profile'] = {'A': [2, 1]}
+        saved['bookshelf_list_order_by_profile']['A'] = [6, 5]
         saved['reader_default_highlight_color_by_profile']['A'] = '#abcdef'
         saved['pdf_link_preview_size_by_profile'] = {'A': {'width': 760, 'height': 500}}
         saved['study_layout_by_profile'] = {'A': {'book': {'focus': True, 'horizontal': .65}}}
@@ -582,6 +594,7 @@ def test_settings_cutoff_changes_only_on_ok_and_preserves_presets(accepted, save
         assert kwargs["current_day_end_time"] == "05:30"
         assert kwargs["current_pdf_focus_mode"] is True
         assert kwargs["current_epub_focus_mode"] is True
+        assert kwargs["current_button_hover_help"] is True
         assert kwargs['current_study_workspace_enabled'] is False
         assert kwargs['current_reader_default_highlight_color'] == 'yellow'
         assert kwargs['current_bookshelf_caption_fields'] == ['tags']
@@ -598,6 +611,7 @@ def test_settings_cutoff_changes_only_on_ok_and_preserves_presets(accepted, save
             combo.setCurrentIndex(combo.findData('green'))
         dialog._pdf_focus_mode_cb.setChecked(False)
         dialog._epub_focus_mode_cb.setChecked(False)
+        dialog._button_hover_help_cb.setChecked(False)
         dialog._day_end_edit.setTime(_Time(0, 0))
         dialog._companion_browser_combo.setCurrentIndex(1)
         dialog._web_search_engine_combo.setCurrentIndex(1)
@@ -621,10 +635,12 @@ def test_settings_cutoff_changes_only_on_ok_and_preserves_presets(accepted, save
     exec(compile(ast.Module(body=[helper, function], type_ignores=[]), str(path), "exec"), namespace)
     namespace["openSettingsFunction"]()
 
-    assert saved == {**original, 'pdf_controls_collapsed_by_profile': {'A': {'main': False, 'side': True}},
+    assert saved == {**original, 'pdf_toolbar_by_profile': {'A': {'active': True, 'items': ['search']}},
+                     'pdf_controls_collapsed_by_profile': {'A': {'main': False, 'side': True}},
                      'bookshelf_caption_fields': ['reason'],
                      'bookshelf_sort_by_profile': {'A': {'mode': 'priority', 'reverse': True, 'random_seed': 0}},
                      'bookshelf_reading_queue_by_profile': {'A': [2, 1]},
+                     'bookshelf_list_order_by_profile': {'A': [6, 5], 'B': [3, 1]},
                      'pdf_link_preview_size_by_profile': {'A': {'width': 760, 'height': 500}},
                      'reader_default_highlight_color_by_profile': {'A': '#abcdef', 'B': 'purple'},
                      'epub_controls_collapsed_by_profile': {'A': {'main': False}},
@@ -639,10 +655,15 @@ def test_settings_cutoff_changes_only_on_ok_and_preserves_presets(accepted, save
         assert stored["search_remember_logins"] is True
         assert stored["pdf_focus_mode"] is False
         assert stored["epub_focus_mode"] is False
+        assert stored["button_hover_help"] is False
+        namespace['_pdf_dock_mod'].apply_pdf_button_hints.assert_called_once_with(stored)
+        namespace['_epub_dock_mod'].apply_epub_button_hints.assert_called_once_with(stored)
+        namespace['_refresh_open_editor_button_hints'].assert_called_once_with(False)
         assert stored['bookshelf_caption_fields'] == (
             ['read_progress', 'cards_created', 'page_count'] if edit_bookshelf_display else ['reason'])
         assert stored['bookshelf_sort_by_profile'] == saved['bookshelf_sort_by_profile']
         assert stored['bookshelf_reading_queue_by_profile'] == {'A': [2, 1]}
+        assert stored['bookshelf_list_order_by_profile'] == {'A': [6, 5], 'B': [3, 1]}
         assert stored['study_workspace_enabled'] is True
         namespace['_study_workspace_mod'].apply_settings.assert_called_once_with(stored)
         assert stored['reader_default_highlight_color_by_profile'] == {
@@ -1233,7 +1254,7 @@ class TestIncrementoSettingsDialogReviewerButtons:
         assert 'visibility.update(dlg.reviewer_button_visibility)' in body
         assert 'cfg["reviewer_button_visibility"] = visibility' in body
         assert 'cfg["reviewer_button_group_visible"] = dlg.reviewer_button_group_visible' in body
-        assert "_sync_reviewer_button_visibility(mw.reviewer)" in body
+        assert "_sync_reviewer_extract_button(mw.reviewer)" in body
         assert "current_reviewer_parent_context_enabled=configured_reviewer_parent_context_enabled(cfg)" in body
         assert 'cfg["reviewer_parent_context_enabled"] = dlg.reviewer_parent_context_enabled' in body
         assert body.index("_save_settings_with_language_pack(cfg, dlg.pending_language_pack, settings_profile)") < body.index("_reviewer_parent_context_mod.reviewer_shown()")

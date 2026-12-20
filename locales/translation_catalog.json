@@ -2621,6 +2621,16 @@
     },
     {
       "component": "addon",
+      "key": "backend_activity_failed_detail",
+      "form": "",
+      "source": "The operation failed.\n\n{error}",
+      "tokens": [
+        "{error}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
       "key": "backend_activity_general",
       "form": "",
       "source": "General",
@@ -3637,6 +3647,14 @@
     },
     {
       "component": "addon",
+      "key": "backend_session_filtered_decks_changed",
+      "form": "",
+      "source": "Another filtered deck now contains a selected card. Open Review All again to confirm which decks will be emptied.",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
       "key": "backend_session_invalid_ids",
       "form": "",
       "source": "Cannot build a filtered deck without valid card IDs.",
@@ -3676,6 +3694,74 @@
       "source": "'{deck}' is a normal deck. Delete or rename it first.",
       "tokens": [
         "{deck}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "backend_session_reminder_pending_zero",
+      "form": "",
+      "source": "Emptying this filtered deck would change a pending Preview card’s original due date.",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "backend_session_reminder_skipped",
+      "form": "few",
+      "source": "Reminder skipped {count} cards because Anki Preview cannot restore their original due value of zero.",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "backend_session_reminder_skipped",
+      "form": "many",
+      "source": "Reminder skipped {count} cards because Anki Preview cannot restore their original due value of zero.",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "backend_session_reminder_skipped",
+      "form": "one",
+      "source": "Reminder skipped {count} card because Anki Preview cannot restore its original due value of zero.",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "backend_session_reminder_skipped",
+      "form": "other",
+      "source": "Reminder skipped {count} cards because Anki Preview cannot restore their original due value of zero.",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "backend_session_reminder_skipped",
+      "form": "two",
+      "source": "Reminder skipped {count} cards because Anki Preview cannot restore their original due value of zero.",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "backend_session_reminder_skipped",
+      "form": "zero",
+      "source": "Reminder skipped {count} cards because Anki Preview cannot restore their original due value of zero.",
+      "tokens": [
+        "{count}"
       ],
       "markup": []
     },
@@ -3839,6 +3925,17 @@
       "form": "",
       "source": "Could not extract readable content from the webpage.",
       "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "button_hover_with_shortcut",
+      "form": "",
+      "source": "{description} ({shortcut})",
+      "tokens": [
+        "{description}",
+        "{shortcut}"
+      ],
       "markup": []
     },
     {
@@ -4513,6 +4610,72 @@
       "form": "",
       "source": "Batch Q/A Extract",
       "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "hover_command_palette",
+      "form": "",
+      "source": "Find and run Incremento commands by name",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "hover_document_bookshelf",
+      "form": "",
+      "source": "Browse and open saved PDF and EPUB documents",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "hover_quick_tags",
+      "form": "",
+      "source": "Apply a saved set of tags to the selected notes",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "hover_remove_tag_group",
+      "form": "",
+      "source": "Remove this tag group",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "hover_search_all",
+      "form": "",
+      "source": "Search your cards and indexed documents",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "hover_settings",
+      "form": "",
+      "source": "Change Incremento preferences and keyboard shortcuts",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "hover_start_learning",
+      "form": "",
+      "source": "Choose a session preset, preview the cards, and start incremental learning",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "hover_timer_preset",
+      "form": "",
+      "source": "Set the focus timer to {minutes} min",
+      "tokens": [
+        "{minutes}"
+      ],
       "markup": []
     },
     {
@@ -15335,6 +15498,62 @@
     },
     {
       "component": "addon",
+      "key": "reader_hover_find",
+      "form": "",
+      "source": "Find text in the current document",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_hover_mark_selection",
+      "form": "",
+      "source": "Annotate selected text using the current style and color",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_hover_snapshot_selection",
+      "form": "",
+      "source": "Capture the current selection as an image",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_hover_video_forward_ten",
+      "form": "",
+      "source": "Jump forward 10 seconds",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_hover_video_more",
+      "form": "",
+      "source": "Show video navigation, captions, and review options",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_hover_zoom_in",
+      "form": "",
+      "source": "Zoom in",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_hover_zoom_out",
+      "form": "",
+      "source": "Zoom out",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
       "key": "reader_import",
       "form": "",
       "source": "Import",
@@ -16822,6 +17041,26 @@
     },
     {
       "component": "addon",
+      "key": "reader_media_excluded_reminder_blocked_deck",
+      "form": "",
+      "source": "{count} blocked by a pending Reminder in a filtered deck",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_media_excluded_reminder_home_due_zero",
+      "form": "",
+      "source": "{count} with an original due value of zero",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
       "key": "reader_media_excluded_summary",
       "form": "",
       "source": "Excluded: {items}.",
@@ -17419,6 +17658,22 @@
       "key": "reader_media_reason_other_kind",
       "form": "",
       "source": "Outside selected Topic/Item type",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_media_reason_reminder_blocked_deck",
+      "form": "",
+      "source": "Emptying the filtered deck could change a pending Reminder card’s due date.",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_media_reason_reminder_home_due_zero",
+      "form": "",
+      "source": "Anki Preview cannot restore this card’s original due value of zero.",
       "tokens": [],
       "markup": []
     },
@@ -18060,6 +18315,14 @@
     },
     {
       "component": "addon",
+      "key": "reader_note_color",
+      "form": "",
+      "source": "Text color",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
       "key": "reader_note_editor_changed",
       "form": "",
       "source": "This annotation was changed elsewhere or deleted. Your draft is still here. Copy it before closing; reopen the annotation if it still exists to review the latest version.",
@@ -18343,6 +18606,14 @@
       "key": "reader_note_link_prompt",
       "form": "",
       "source": "URL (http:// or https://). Leave empty to remove the selected link.",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_note_math",
+      "form": "",
+      "source": "Insert inline math (MathJax)",
       "tokens": [],
       "markup": []
     },
@@ -24414,6 +24685,62 @@
       "tokens": [
         "{percent}"
       ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reviewer_hover_fail",
+      "form": "",
+      "source": "Record Again and let Anki reschedule this card",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reviewer_hover_less",
+      "form": "",
+      "source": "Ask Incremento to show this topic less often",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reviewer_hover_more",
+      "form": "",
+      "source": "Ask Incremento to show this topic more often",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reviewer_hover_pass",
+      "form": "",
+      "source": "Record Good and let Anki schedule the next review",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reviewer_hover_postpone",
+      "form": "",
+      "source": "Temporarily hide this topic without grading it.",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reviewer_hover_same",
+      "form": "",
+      "source": "Keep this topic’s current review frequency",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reviewer_hover_skip",
+      "form": "",
+      "source": "Temporarily hide this item so it can return later.",
+      "tokens": [],
       "markup": []
     },
     {
@@ -31691,6 +32018,14 @@
       "key": "settings_browser_right_click_can_apply_repeating_schedule_rules_such",
       "form": "",
       "source": "Browser right-click can apply repeating schedule rules such as every 2 days or monthly. Manage the default rule behavior and quick presets here.",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "settings_button_hover_help",
+      "form": "",
+      "source": "Show button descriptions and shortcuts on hover",
       "tokens": [],
       "markup": []
     },
@@ -40417,6 +40752,49 @@
     },
     {
       "component": "extension",
+      "key": "hover_help_offline_document",
+      "form": "",
+      "source": "Create an Incremento card with a local copy of this page for offline reading",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "extension",
+      "key": "hover_help_setting",
+      "form": "",
+      "source": "Show button descriptions and shortcuts on hover",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "extension",
+      "key": "hover_help_shortcut",
+      "form": "",
+      "source": "$DESCRIPTION$ ($SHORTCUT$)",
+      "tokens": [
+        "$DESCRIPTION$",
+        "$SHORTCUT$"
+      ],
+      "markup": []
+    },
+    {
+      "component": "extension",
+      "key": "hover_help_snapshot_capture",
+      "form": "",
+      "source": "Select an area of the current page to save as an image",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "extension",
+      "key": "hover_help_text_capture",
+      "form": "",
+      "source": "Open text capture to select and save text from the current page",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "extension",
       "key": "import_bookmark_failed",
       "form": "",
       "source": "Failed to import bookmark.",
@@ -42549,6 +42927,14 @@
     },
     {
       "component": "reader",
+      "key": "reader_available_tools",
+      "form": "",
+      "source": "Available tools",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "reader",
       "key": "reader_back",
       "form": "",
       "source": "Back",
@@ -42642,6 +43028,14 @@
       "key": "reader_close",
       "form": "",
       "source": "Close",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "reader",
+      "key": "reader_color",
+      "form": "",
+      "source": "Color",
       "tokens": [],
       "markup": []
     },
@@ -42792,7 +43186,7 @@
       "component": "reader",
       "key": "reader_create_missing_cards",
       "form": "",
-      "source": "Create Missing Cards ({count})",
+      "source": "Preview cards for whole PDF ({count})…",
       "tokens": [
         "{count}"
       ],
@@ -42916,6 +43310,14 @@
     },
     {
       "component": "reader",
+      "key": "reader_default_toolbar",
+      "form": "",
+      "source": "Default toolbar",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "reader",
       "key": "reader_delete",
       "form": "",
       "source": "Delete",
@@ -42996,6 +43398,14 @@
     },
     {
       "component": "reader",
+      "key": "reader_earlier",
+      "form": "",
+      "source": "Move earlier",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "reader",
       "key": "reader_edit_highlight_note",
       "form": "",
       "source": "Edit highlight note",
@@ -43015,6 +43425,22 @@
       "key": "reader_edit_note_tooltip",
       "form": "",
       "source": "Edit note for this highlight",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "reader",
+      "key": "reader_edit_toolbar",
+      "form": "",
+      "source": "Edit toolbar",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "reader",
+      "key": "reader_empty_highlight_page",
+      "form": "",
+      "source": "No highlights on this page.",
       "tokens": [],
       "markup": []
     },
@@ -43148,6 +43574,14 @@
     },
     {
       "component": "reader",
+      "key": "reader_join_row",
+      "form": "",
+      "source": "Join rows",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "reader",
       "key": "reader_jump",
       "form": "",
       "source": "Jump",
@@ -43185,6 +43619,22 @@
       "key": "reader_jump_to_linked_page",
       "form": "",
       "source": "Jump to linked page",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "reader",
+      "key": "reader_larger",
+      "form": "",
+      "source": "Larger",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "reader",
+      "key": "reader_later",
+      "form": "",
+      "source": "Move later",
       "tokens": [],
       "markup": []
     },
@@ -43322,6 +43772,14 @@
       "key": "reader_link_this_page",
       "form": "",
       "source": "Link this page…",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "reader",
+      "key": "reader_links_back",
+      "form": "",
+      "source": "Links and Jump Back",
       "tokens": [],
       "markup": []
     },
@@ -43475,12 +43933,30 @@
     },
     {
       "component": "reader",
+      "key": "reader_move_section",
+      "form": "",
+      "source": "Move section {number} (drag or use ↑ and ↓)",
+      "tokens": [
+        "{number}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "reader",
       "key": "reader_moving_past_limit",
       "form": "",
       "source": "You are moving past today's {count}-page limit for this PDF.",
       "tokens": [
         "{count}"
       ],
+      "markup": []
+    },
+    {
+      "component": "reader",
+      "key": "reader_my_toolbar",
+      "form": "",
+      "source": "My toolbar",
+      "tokens": [],
       "markup": []
     },
     {
@@ -43496,6 +43972,14 @@
       "key": "reader_navigation",
       "form": "",
       "source": "Navigation",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "reader",
+      "key": "reader_new_row",
+      "form": "",
+      "source": "Drop here for a new row",
       "tokens": [],
       "markup": []
     },
@@ -43559,7 +44043,7 @@
       "component": "reader",
       "key": "reader_no_highlights",
       "form": "",
-      "source": "No highlights yet.",
+      "source": "Select text in the PDF and choose a highlight color to save your first passage.",
       "tokens": [],
       "markup": []
     },
@@ -43583,7 +44067,7 @@
       "component": "reader",
       "key": "reader_notes_only",
       "form": "",
-      "source": "Notes only",
+      "source": "With notes",
       "tokens": [],
       "markup": []
     },
@@ -43656,6 +44140,14 @@
       "key": "reader_page",
       "form": "",
       "source": "Page",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "reader",
+      "key": "reader_page_cards",
+      "form": "",
+      "source": "Page cards",
       "tokens": [],
       "markup": []
     },
@@ -43812,6 +44304,14 @@
     },
     {
       "component": "reader",
+      "key": "reader_palette",
+      "form": "",
+      "source": "Highlight colors",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "reader",
       "key": "reader_passage_unavailable",
       "form": "",
       "source": "Opened the saved location; the exact passage could not be matched.",
@@ -43938,6 +44438,14 @@
       "key": "reader_pdf_sync_title",
       "form": "",
       "source": "PDF annotation sync…",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "reader",
+      "key": "reader_pdf_tools",
+      "form": "",
+      "source": "PDF tools",
       "tokens": [],
       "markup": []
     },
@@ -44252,9 +44760,25 @@
     },
     {
       "component": "reader",
+      "key": "reader_remove_tool",
+      "form": "",
+      "source": "Remove",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "reader",
       "key": "reader_render_error",
       "form": "",
       "source": "Could not render this PDF page.",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "reader",
+      "key": "reader_reset_filters",
+      "form": "",
+      "source": "Show all highlights",
       "tokens": [],
       "markup": []
     },
@@ -44279,6 +44803,14 @@
       "key": "reader_resize_highlight_start",
       "form": "",
       "source": "Drag to change the start of this highlight",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "reader",
+      "key": "reader_resize_tool",
+      "form": "",
+      "source": "Resize tool",
       "tokens": [],
       "markup": []
     },
@@ -44417,9 +44949,41 @@
     },
     {
       "component": "reader",
+      "key": "reader_show_less",
+      "form": "",
+      "source": "Show less",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "reader",
+      "key": "reader_show_more",
+      "form": "",
+      "source": "Show more",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "reader",
+      "key": "reader_smaller",
+      "form": "",
+      "source": "Smaller",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "reader",
       "key": "reader_snapshot",
       "form": "",
       "source": "Snapshot",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "reader",
+      "key": "reader_split_row",
+      "form": "",
+      "source": "Split row",
       "tokens": [],
       "markup": []
     },
@@ -44526,6 +45090,14 @@
         "{total}",
         "{used}"
       ],
+      "markup": []
+    },
+    {
+      "component": "reader",
+      "key": "reader_toolbar_help",
+      "form": "",
+      "source": "Drag ⠿ to move a whole section, or drag an individual tool. Drag the right edge to resize.",
+      "tokens": [],
       "markup": []
     },
     {

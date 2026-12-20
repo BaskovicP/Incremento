@@ -65,11 +65,11 @@ def test_side_footnote_size_uses_its_captured_profile_and_rejects_stale_or_missi
 
 @pytest.mark.parametrize('main_open', [False, True])
 def test_side_sync_refreshes_replaced_byte_sources_in_the_main_or_all_matching_panes(reader, main_open):
-    callbacks, main, panes = [], [], []
+    callbacks, main, panes, pushed = [], [], [], []
     s = reader.service
     s._annotation_queue = SimpleNamespace(request=lambda *args, callback, **kw: callbacks.append(callback))
     s.current_pdf_card_id = lambda: 7 if main_open else None
-    s._push_pdf_highlights = lambda *_: None
+    s._push_pdf_highlights = pushed.append
     s._reload_current_pdf_annotations = main.append
     s._refresh_reference_pdf_state = lambda *args, **kw: panes.append((args, kw))
     reader.bridge.owner._reader_path = '/unused/reader.pdf'
@@ -79,6 +79,28 @@ def test_side_sync_refreshes_replaced_byte_sources_in_the_main_or_all_matching_p
     callbacks.pop()(result, None)
     assert main == ([result] if main_open else [])
     assert panes == ([] if main_open else [((7, 'highlights'), {'annotation_result': result})])
+    assert pushed == [] and reader.scripts == []
+
+
+@pytest.mark.parametrize('work', ['appearance', 'source', 'overlay'])
+def test_side_sync_refreshes_source_and_highlights_together_for_each_affected_pane(reader, work):
+    callbacks, main, side, pushed = [], [], [], []
+    s = reader.service
+    s._annotation_queue = SimpleNamespace(request=lambda *args, callback, **kw: callbacks.append(callback))
+    s.current_pdf_card_id = lambda: 7
+    s._push_pdf_highlights = pushed.append
+    s._reload_current_pdf_annotations = main.append
+    reader.bridge.owner._reader_path = '/unused/reader.pdf'
+    reader.bridge.owner.reload_reader = lambda result, **options: side.append((result, options))
+    reader.bridge.sync_annotations(dirty=True)
+    result = {'reader_path': '/unused/new.pdf' if work == 'source' else '/unused/reader.pdf',
+              'reader_changed': False, 'appearance_changed': work == 'appearance'}
+    callbacks.pop()(result, None)
+
+    assert main == ([result] if work == 'appearance' else [])
+    assert pushed == ([] if work == 'appearance' else [7])
+    assert side == ([] if work == 'overlay' else [(result, {'refresh': True})])
+    assert reader.scripts == (['window.incrementoReceivePdfHighlights?.([]);'] if work == 'overlay' else [])
 
 
 def test_side_highlight_add_edit_delete_uses_the_original_documents_storage(reader):

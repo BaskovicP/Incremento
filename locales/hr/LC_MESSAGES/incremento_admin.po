@@ -832,3 +832,6 @@ msgstr "Faza pripreme"
 
 msgid "admin_startup_elapsed"
 msgstr "Proteklo: {seconds} s"
+
+msgid "hover_timer_preset"
+msgstr "Postavi mjerač vremena za fokus na {minutes} min"

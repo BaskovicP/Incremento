@@ -2831,6 +2831,18 @@ msgstr "Suspended"
 msgid "reader_media_reason_buried"
 msgstr "Buried"
 
+msgid "reader_media_reason_reminder_blocked_deck"
+msgstr "Emptying the filtered deck could change a pending Reminder card’s due date."
+
+msgid "reader_media_excluded_reminder_blocked_deck"
+msgstr "{count} blocked by a pending Reminder in a filtered deck"
+
+msgid "reader_media_reason_reminder_home_due_zero"
+msgstr "Anki Preview cannot restore this card’s original due value of zero."
+
+msgid "reader_media_excluded_reminder_home_due_zero"
+msgstr "{count} with an original due value of zero"
+
 msgid "reader_media_reason_filtered"
 msgstr "In another filtered deck"
 
@@ -5314,3 +5326,32 @@ msgstr "Tab 9"
 
 msgid "reader_bookshelf_priority_failed"
 msgstr "Could not update document priorities. No priorities were changed. Reopen the bookshelf and try again."
+
+msgid "reader_hover_find"
+msgstr "Find text in the current document"
+
+msgid "reader_hover_zoom_out"
+msgstr "Zoom out"
+
+msgid "reader_hover_zoom_in"
+msgstr "Zoom in"
+
+msgid "reader_hover_mark_selection"
+msgstr "Annotate selected text using the current style and color"
+
+msgid "reader_hover_video_more"
+msgstr "Show video navigation, captions, and review options"
+
+msgid "reader_hover_video_forward_ten"
+msgstr "Jump forward 10 seconds"
+
+msgid "reader_hover_snapshot_selection"
+msgstr "Capture the current selection as an image"
+
+#. Annotation note editor toolbar.
+msgid "reader_note_color"
+msgstr "Text color"
+
+#. Annotation note editor toolbar.
+msgid "reader_note_math"
+msgstr "Insert inline math (MathJax)"

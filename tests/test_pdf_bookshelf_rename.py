@@ -46,7 +46,7 @@ first, second = add('First book'), add('Deep_Knowledge_Ways')
 profile = ['Captured']
 background, operations, notices, prompts = [], [], [], []
 shelf._active_profile = lambda: profile[0]
-shelf.get_all_priorities = lambda *_args: {}
+shelf.get_priorities = lambda *_args: {}
 shelf.configured_priority_lower_is_more_important = lambda: True
 shelf._load_pdf_metadata_titles = lambda *_args, **_kwargs: {}
 shelf.mw = types.SimpleNamespace(col=col, taskman=types.SimpleNamespace(

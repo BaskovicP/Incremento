@@ -1,3 +1,6 @@
+import {retainPdfPage, releasePdfPage} from './pdfPageResources.mjs';
+import {pdfCanvasPlan, PDF_SNAPSHOT_MAX_PIXELS} from './pdfRenderBudget.mjs';
+
 /** Crop from backing pixels, which can be less dense than the current display. */
 export function cropPdfSnapshot(canvas, rect, createCanvas) {
   const size = canvas.getBoundingClientRect();
@@ -67,3 +70,33 @@ export const INACTIVE_PDF_SNAPSHOT_MODE = {
   getSnapshot: () => false,
   subscribe: () => () => {},
 };
+
+// Stored regions use the rotated PDF viewport at scale 1, independent of reader zoom.
+export async function renderSavedSnapshot(doc, number, rect, canvas, longestSide, signal) {
+  if (!Number.isInteger(number) || number < 1 || number > doc.numPages
+      || !rect || ![rect.x, rect.y, rect.w, rect.h].every(Number.isFinite)
+      || rect.w <= 0 || rect.h <= 0) throw new RangeError('Invalid snapshot');
+  const page = await doc.getPage(number);
+  retainPdfPage(page, canvas);
+  let task;
+  const cancel = () => task?.cancel();
+  try {
+    if (signal.aborted) return;
+    const viewport = page.getViewport({scale: 1});
+    const x = Math.max(0, rect.x), y = Math.max(0, rect.y);
+    const width = Math.min(viewport.width, rect.x + rect.w) - x;
+    const height = Math.min(viewport.height, rect.y + rect.h) - y;
+    const plan = pdfCanvasPlan({width, height}, longestSide / Math.max(width, height),
+      Math.min(longestSide ** 2, PDF_SNAPSHOT_MAX_PIXELS));
+    canvas.width = plan.canvasWidth;
+    canvas.height = plan.canvasHeight;
+    const s = plan.pixels;
+    task = page.render({canvasContext: canvas.getContext('2d'), viewport,
+      transform: [s, 0, 0, s, -x * s, -y * s], annotationMode: 0});
+    signal.addEventListener('abort', cancel);
+    await task.promise;
+  } finally {
+    signal.removeEventListener('abort', cancel);
+    releasePdfPage(page, canvas);
+  }
+}

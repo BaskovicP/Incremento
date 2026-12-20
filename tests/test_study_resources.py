@@ -81,6 +81,39 @@ def test_reviewer_context_keeps_linked_standard_cards_and_isolates_profiles(tmp_
     assert study_resources.is_incremento_card(root, 'B', col, card, config={}) is (association == 'video_citation')
 
 
+def test_reviewer_and_resource_dialog_read_each_unlinked_source_once(tmp_path, monkeypatch):
+    import study_resources
+    from unittest.mock import Mock
+
+    col = Collection({1: Note('Basic', Front='Ordinary card')})
+    card = col.get_card(1)
+    col.get_card = Mock(wraps=col.get_card)
+    col.get_note = Mock(wraps=col.get_note)
+    links = Mock(wraps=study_resources.list_document_links)
+    monkeypatch.setattr(study_resources, 'list_document_links', links)
+
+    assert not study_resources.is_incremento_card(str(tmp_path), 'A', col, card, config={})
+    col.get_card.assert_not_called()
+    col.get_note.assert_not_called()
+    links.assert_called_once()
+    links.reset_mock()
+    assert load_card_resources(str(tmp_path), 'A', col, 1)['documents'] == []
+    col.get_card.assert_called_once_with(1)
+    col.get_note.assert_called_once_with(10)
+    links.assert_called_once()
+
+
+def test_reviewer_text_budget_stops_reading_fields_at_the_cutoff():
+    from study_resources import _note_text
+
+    def fields():
+        yield '&amp;' + ('x' * 240_000)
+        yield 'y' * 200_000
+        pytest.fail('Reading fields after the 400,000-character limit')
+
+    assert _note_text(SimpleNamespace(fields=fields())) == '&' + 'x' * 199_995 + '\n' + 'y' * 199_999
+
+
 def test_card_resource_context_uses_the_note_title_without_rendered_reader_instructions(tmp_path):
     note = Note('Incremento PDF', Title='Statistics textbook', Front='PDF open in sidebar · select text to fill fields')
     result = load_card_resources(str(tmp_path), 'A', Collection({1: note}), 1)

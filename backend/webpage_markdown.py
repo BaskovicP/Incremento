@@ -255,6 +255,11 @@ def _render_inline(node, base_url: str) -> str:
 
     if node.tag == "br":
         return "\n"
+    if node.tag == "math":
+        tex = node.attrs.get("data-incremento-tex", "")
+        if tex:
+            opening, closing = (r"\[", r"\]") if node.attrs.get("display") == "block" else (r"\(", r"\)")
+            return external_plain_text_to_markdown(opening + tex.strip() + closing)
     if node.tag == "code":
         return _inline_code(_node_text(node))
     if node.tag in {"strong", "b"}:

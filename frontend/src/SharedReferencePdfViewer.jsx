@@ -8,11 +8,16 @@ export default function SharedReferencePdfViewer() {
   const [config, setConfig] = useState(null);
   const [generation, setGeneration] = useState(0);
   useEffect(() => {
-    const start = data => {
-      const {pending, highlights} = sharedPdfReaderStartup(data);
+    let current;
+    const setSource = data => {
       window._pdfWorkerSrc = data.worker;
       window._pdfFileUrl = data.url;
       window._incPdfByteRange = data.byte_range || null;
+    };
+    const start = data => {
+      const {pending, highlights} = sharedPdfReaderStartup(data);
+      current = data;
+      setSource(data);
       window._incPdfHighlights = highlights;
       window._pdfNativeHighlightsVisible = data.native_highlights_visible === true;
       window._incPdfPending = pending;
@@ -21,11 +26,32 @@ export default function SharedReferencePdfViewer() {
     };
     window.incrementoReferenceStart = start;
     window.incrementoReferenceReload = start;
+    window.incrementoReferenceRefresh = data => {
+      if (!current) {
+        start(data);
+        return;
+      }
+      if (data.card_id !== current.card_id || data.filename !== current.filename) return;
+      const highlights = data.highlights || [];
+      const nativeHighlightsVisible = data.native_highlights_visible === true;
+      setSource(data);
+      if (window._incPdfPending?.cardId === data.card_id) {
+        // Keep the explicit navigation while the new inner viewer mounts.
+        window._incPdfHighlights = highlights;
+        window._pdfNativeHighlightsVisible = nativeHighlightsVisible;
+      } else if (!window.incrementoPdfRefresh?.({cardId: data.card_id, highlights, nativeHighlightsVisible})) {
+        start(data);
+      }
+    };
     if (window._incReferencePending) {
       start(window._incReferencePending);
       window._incReferencePending = null;
     }
-    return () => {delete window.incrementoReferenceStart; delete window.incrementoReferenceReload;};
+    return () => {
+      delete window.incrementoReferenceStart;
+      delete window.incrementoReferenceReload;
+      delete window.incrementoReferenceRefresh;
+    };
   }, []);
   if (!config) return null;
   const tr = createReaderLanguage(config.locale, config.custom_language).tr;

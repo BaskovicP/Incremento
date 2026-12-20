@@ -283,7 +283,8 @@ class WorkspaceLayouts:
                 snapshot = {'version': 1, 'state': base64.b64encode(bytes(self.main.saveState())).decode('ascii'),
                             'geometry': base64.b64encode(bytes(self.main.saveGeometry())).decode('ascii'),
                             'open_as_tabs': self.tabbed,
-                            'panes': [entry | self.tab_options(dock) | {'name': dock.objectName(), 'resume_position': True}
+                            'panes': [entry | self.tab_options(dock) | {'name': dock.objectName(),
+                                      'resume_position': entry['kind'] in ('pdf_reference', 'epub_reference')}
                                       for dock, entry in zip(panes, entries)]}
             finally:
                 for dock, name in names.items():
@@ -314,6 +315,12 @@ class WorkspaceLayouts:
         snapshot = config.get('workspace_last_sessions', {}).get(self._profile())
         if snapshot is None:
             return False
+        # Older checkpoints can capture a transient page or predate later reading.
+        # The main readers own the saved position. Side panes own their own place.
+        snapshot = dict(snapshot, panes=[
+            entry | {'resume_position': False} if entry['kind'] in ('pdf', 'epub') else entry
+            for entry in snapshot['panes']
+        ])
         self.enable_dragging()
         def restored(ok, missing):
             if missing or not ok:

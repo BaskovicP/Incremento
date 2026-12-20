@@ -64,3 +64,9 @@ test('own-line images keep left, center, or right alignment as safe paragraph me
   }
   assert.equal(annotationNoteTree('', `<p align="left;position:fixed">${image}</p>`), null);
 });
+
+test('only canonical foreground color can style a note', () => {
+  const tree = annotationNoteTree('x', '<span style="color:#fe13aa">x</span>');
+  assert.deepEqual(tree, [{tag: 'span', color: '#fe13aa', children: ['x']}]);
+  assert.equal(annotationNoteTree('x', '<span style="color:#fe13aa;position:fixed">x</span>'), null);
+});

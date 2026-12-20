@@ -432,7 +432,7 @@ class TestAddPdfCard:
             enforcement_mode="warning",
         )
 
-    def test_uses_visible_duplicate_suffix_when_title_collides(self):
+    def test_uses_visible_duplicate_suffix_when_title_collides(self, tmp_path):
         col = MagicMock()
         first_note = MagicMock()
         first_note.id = 999
@@ -449,7 +449,7 @@ class TestAddPdfCard:
              patch("pdf_manager.render_pdf_cover_media", return_value="stored-cover.png"), \
              patch("pdf_manager.extract_pdf_pages_text", return_value=["page one"]), \
              patch("pdf_manager.replace_pdf_text_index", return_value=None):
-            result = pdf_manager.add_pdf_card("/tmp/incremento-test", col, "/tmp/source.pdf", "Guide")
+            result = pdf_manager.add_pdf_card(str(tmp_path), col, "/tmp/source.pdf", "Guide")
 
         assert result == 12345
         setitem_calls = second_note.__setitem__.call_args_list
@@ -462,7 +462,7 @@ class TestAddPdfCard:
             for c in setitem_calls
         )
 
-    def test_persists_pdf_daily_limit_settings_after_create(self):
+    def test_persists_pdf_daily_limit_settings_after_create(self, tmp_path):
         col = MagicMock()
         note = MagicMock()
         note.id = 999
@@ -479,7 +479,7 @@ class TestAddPdfCard:
              patch("pdf_manager.replace_pdf_text_index", return_value=None), \
              patch("pdf_manager.save_pdf_daily_limit_settings") as save_limit:
             pdf_manager.add_pdf_card(
-                "/tmp/incremento-test",
+                str(tmp_path),
                 col,
                 "/tmp/source.pdf",
                 "Guide",
@@ -488,7 +488,7 @@ class TestAddPdfCard:
             )
 
         save_limit.assert_called_once_with(
-            "/tmp/incremento-test",
+            str(tmp_path),
             pdf_manager._paths.get_active_profile(),
             12345,
             enabled=True,

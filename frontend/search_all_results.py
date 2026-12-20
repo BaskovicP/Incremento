@@ -35,7 +35,7 @@ class AnnotationPreview:
     note: str
     source_text: str
     color: str
-    note_html: str = ''
+    markup_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -143,7 +143,11 @@ class SearchResultsBuilder:
 
     def _search_excerpt_hits(self, kind, query, *, source_rows=False, limit=_MAX_CATEGORY_RESULTS):
         self._metadata.check_cancelled()
-        rows = search_excerpt_rows(self._addon_dir, self._profile, kind, query, limit=self._search_limit(limit, pdf=kind.startswith("pdf_")))
+        rows = search_excerpt_rows(
+            self._addon_dir, self._profile, kind, query,
+            limit=self._search_limit(limit, pdf=kind.startswith("pdf_")),
+            defer_annotation_markup=True,
+        )
         return self._filter_current_profile_rows(
             rows, note_id_index=3 if source_rows else None, limit=limit, pdf=kind.startswith("pdf_"),
         )

@@ -278,3 +278,11 @@ def test_automatic_backup_dialog_preserves_user_selected_retention_count():
         capture_output=True, text=True, timeout=30,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_configure_commands_opt_out_of_macos_preferences_before_menu_insertion():
+    source = (ROOT / "__init__.py").read_text()
+    for action in ("_autoBackupAction", "_configureCurrentVideoCaptionsAction"):
+        start = source.index(f"{action} = QAction(")
+        inserted = source.index(f"_menu.addAction({action})", start)
+        assert f"{action}.setMenuRole(QAction.MenuRole.NoRole)" in source[start:inserted]

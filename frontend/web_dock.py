@@ -1005,6 +1005,7 @@ class _WebDockController:
             )
 
         picker = QDialog(mw)
+        picker.setProperty("incrementoButtonHints", True)
         picker.setWindowTitle(t("reader_web_insert_snapshot"))
         picker.setFixedWidth(340)
         layout = QVBoxLayout(picker)
@@ -3161,6 +3162,7 @@ def _get_add_card_field_names() -> list[str]:
 def _prompt_extract_target_field() -> int:
     field_names = _get_add_card_field_names()
     picker = QDialog(mw)
+    picker.setProperty("incrementoButtonHints", True)
     picker.setWindowTitle(t("reader_web_extract_into_field"))
     picker.setFixedWidth(340)
     layout = QVBoxLayout(picker)

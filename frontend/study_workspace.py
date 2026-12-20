@@ -27,6 +27,8 @@ try:
     from .study_focus import StudyFocus
     from .study_resource_widgets import ResourcePicker, StageButton, ElidedLabel, resource_styles, tooltip_html
     from .study_resource_titles import display_resource_title, display_title
+    from .button_hints import native_shortcut_text, shortcut_hint
+    from .settings_dialog import resolved_runtime_shortcuts
 except ImportError:
     from backend.config_service import load_addon_config, save_addon_config, configured_study_workspace_enabled
     from backend.anki_compat import pause_reviewer_auto_advance
@@ -42,6 +44,8 @@ except ImportError:
     from frontend.study_focus import StudyFocus
     from frontend.study_resource_widgets import ResourcePicker, StageButton, ElidedLabel, resource_styles, tooltip_html
     from frontend.study_resource_titles import display_resource_title, display_title
+    from frontend.button_hints import native_shortcut_text, shortcut_hint
+    from frontend.settings_dialog import resolved_runtime_shortcuts
 
 _ADDON_DIR = str(Path(__file__).resolve().parent.parent)
 _ADDON_PKG = __name__.split('.')[0]
@@ -225,7 +229,9 @@ class StudyWorkspace(QDialog):
         tree_actions = QHBoxLayout(self.tree_actions)
         tree_actions.setContentsMargins(0, 0, 0, 0)
         self.parent_button = QPushButton(t('study_parent'), self.tree_actions)
+        self.parent_button.setProperty('incrementoHoverActionId', 'go_to_parent_knowledge_tree')
         self.tree_button = QPushButton(t('study_show_in_tree'), self.tree_actions)
+        self.tree_button.setProperty('incrementoHoverActionId', 'reveal_current_knowledge_tree')
         for button, command in ((self.parent_button, 'parent'), (self.tree_button, 'tree')):
             button.setAutoDefault(False)
             button.clicked.connect(lambda _=False, command=command: self._open_hierarchy(command))
@@ -1432,7 +1438,13 @@ def check_reviewer_resources(*, force=False):
 
 
 def refresh_reviewer_navigation():
-    if not workspace_enabled() or not _review_token or _review_context != _context():
+    if not _review_token or _review_context != _context():
+        return
+    try:
+        config = load_addon_config(getattr(mw, 'addonManager', None), _ADDON_PKG)
+    except Exception:
+        config = {}
+    if not workspace_enabled(config):
         return
     command = 'incremento_study:' + _review_token
     result = _review_resources if _resource_context == _context()[:3] else None
@@ -1486,8 +1498,16 @@ def refresh_reviewer_navigation():
         summary=t('study_linked_summary', documents=states['book'].get('count', 0), recordings=states['video'].get('count', 0)),
         link_action=dict(label=t('study_link_resources'), command=command + ':link'),
         manage_action=dict(label=t('study_manage_links'), command=command + ':manage'),
+        hover_help=config.get('button_hover_help', True),
         hierarchy=_hierarchy_model(result.get('hierarchy', []) if result is not None else None,
                                    command=command, failed=_resource_failed))
+    if workspace['hover_help']:
+        shortcuts = resolved_runtime_shortcuts(config.get('shortcuts') or {})
+        action_ids = {'parent': 'go_to_parent_knowledge_tree', 'tree': 'reveal_current_knowledge_tree'}
+        for action in workspace['hierarchy']['actions']:
+            if not action['disabled']:
+                key = native_shortcut_text(shortcuts[action_ids[action['key']]])
+                action['hint'] = shortcut_hint(action['status'], key)
     mw.reviewer.web.eval(reviewer_navigation_script(routes, t('study_resources'), workspace=workspace))
 
 

@@ -18,6 +18,7 @@ Public API:
 """
 
 import copy
+from concurrent.futures import CancelledError
 
 
 try:
@@ -100,6 +101,8 @@ class _ActiveIncrementoSessionState:
 class _FilteredDeckBuildResult:
     deck_id: int | None
     changes: object
+    admitted_ids: list[int] = field(default_factory=list)
+    reminder_skipped_ids: list[int] = field(default_factory=list)
 
 
 @dataclass
@@ -131,12 +134,20 @@ class _RefillOperationResult:
 
 
 @dataclass
+class ExplicitReviewSelection:
+    card_ids: list[int]
+    notice: str = ""
+
+
+@dataclass
 class _ExplicitReviewOperationResult:
     changes: object
     requested_ids: list[int]
     selected_ids: list[int]
     unavailable_ids: list[int]
     deck_id: int | None
+    reminder_skipped_ids: list[int] = field(default_factory=list)
+    selection_notice: str = ""
 
 
 def _empty_op_changes():
@@ -265,10 +276,12 @@ def _defer_collection_ui_action(callback) -> None:
     QTimer.singleShot(_COLLECTION_UI_SETTLE_MS, callback)
 
 
-def _defer_profile_ui_action(profile: str, callback) -> None:
+def _defer_profile_ui_action(profile: str, callback, *, collection=None) -> None:
     """Defer UI work, dropping a stale callback after a profile switch."""
     def _run_if_current() -> None:
         if str(profile or "") != str(_active_profile() or ""):
+            return
+        if collection is not None and getattr(mw, "col", None) is not collection:
             return
         callback()
 
@@ -290,9 +303,12 @@ def is_incremento_session_deck_name(deck_name: str | None) -> bool:
 
 
 def reset_session_counts() -> None:
+    from .review_time_tracker import reset_runtime_session_time
+
     global _session_counts, _session_times
     _session_counts = _empty()
     _session_times = _empty_time()
+    reset_runtime_session_time()
 
 
 def get_session_counts() -> dict:
@@ -432,6 +448,13 @@ def _record_session_count(card_type: str, tag: str | None, mode: str) -> None:
         _session_counts["tags"][tag] = _session_counts["tags"].get(tag, 0) + 1
 
 
+def _ensure_filtered_decks_can_be_emptied(col, deck_ids) -> None:
+    from .media_review import filtered_decks_with_zero_due_retries
+
+    if filtered_decks_with_zero_due_retries(col, deck_ids):
+        raise ValueError(t("backend_session_reminder_pending_zero"))
+
+
 def _prepare_filtered_review_deck(
     selected_ids: list[int],
     *,
@@ -442,6 +465,8 @@ def _prepare_filtered_review_deck(
     col=None,
     return_result: bool = False,
     release_from_other_filtered_decks: bool = False,
+    confirmed_filtered_deck_ids: frozenset[int] | None = None,
+    retain_learning_dates: bool = False,
 ) -> int | _FilteredDeckBuildResult:
     collection = col if col is not None else mw.col
     changes = _empty_op_changes() if return_result else None
@@ -459,11 +484,6 @@ def _prepare_filtered_review_deck(
     if not normalized_ids:
         raise ValueError(t('backend_session_invalid_ids'))
 
-    # Anki supports a comma-separated cid list.  Keeping this as one search
-    # node avoids constructing/parsing thousands of OR expressions for large
-    # sessions (for example a user-configured 9,999-card catch-up session).
-    search = "cid:" + ",".join(str(cid) for cid in normalized_ids)
-
     existing = collection.decks.by_name(deck_name)
     if existing:
         if not existing.get("dyn"):
@@ -472,34 +492,70 @@ def _prepare_filtered_review_deck(
     else:
         did = None
 
-    if release_from_other_filtered_decks:
-        # Anki exposes only whole-deck emptying for cards already in a filtered
-        # deck. Use that supported operation once per conflicting deck; it
-        # returns every card in that deck to its original deck before the
-        # selected cards are moved into the requested review deck.
-        conflicting_deck_ids: set[int] = set()
-        target_deck_id = int(did or 0)
-        for card_id in normalized_ids:
-            try:
-                card = collection.get_card(int(card_id))
-                original_deck_id = int(getattr(card, "odid", 0) or 0)
-                current_deck_id = int(getattr(card, "did", 0) or 0)
-            except Exception:
-                continue
-            if (
-                original_deck_id <= 0
-                or current_deck_id <= 0
-                or current_deck_id == target_deck_id
-            ):
-                continue
-            try:
-                current_deck = collection.decks.get(current_deck_id)
-            except Exception:
-                current_deck = None
-            if current_deck and current_deck.get("dyn"):
-                conflicting_deck_ids.add(current_deck_id)
+    # A preview can outlive a deleted, buried or moved card. Resolve admission
+    # in bounded batches before emptying or creating any filtered deck.
+    from .media_review import reminder_home_due_is_zero
 
-        for conflicting_deck_id in sorted(conflicting_deck_ids):
+    candidate_rows = {}
+    for start in range(0, len(normalized_ids), 900):
+        batch = normalized_ids[start:start + 900]
+        marks = ",".join("?" for _ in batch)
+        for cid, current_deck, original_deck, due, original_due, queue in collection.db.all(
+            f"SELECT id,did,odid,due,odue,queue FROM cards WHERE id IN ({marks})", *batch
+        ):
+            if queue >= 0:
+                candidate_rows[cid] = (current_deck, original_deck, due, original_due)
+
+    eligible = []
+    reminder_skipped = []
+    conflicting_deck_ids = set()
+    for cid in normalized_ids:
+        if cid not in candidate_rows:
+            continue
+        current_deck, original_deck, due, original_due = candidate_rows[cid]
+        in_other_filtered = original_deck and current_deck != did
+        if in_other_filtered and not release_from_other_filtered_decks:
+            continue
+        if not reschedule and reminder_home_due_is_zero(due, original_deck, original_due):
+            reminder_skipped.append(cid)
+            continue
+        eligible.append(cid)
+        if in_other_filtered:
+            conflicting_deck_ids.add(current_deck)
+    if not eligible:
+        if return_result:
+            return _FilteredDeckBuildResult(None, changes, [], reminder_skipped)
+        if reminder_skipped:
+            raise ValueError(tn("backend_session_reminder_skipped", len(reminder_skipped)))
+        raise ValueError(t("backend_session_no_cards"))
+    normalized_ids = eligible
+
+    if confirmed_filtered_deck_ids is not None and conflicting_deck_ids - confirmed_filtered_deck_ids:
+        raise ValueError(t("backend_session_filtered_decks_changed"))
+
+    # Rebuilding empties the existing target under its current mode. A
+    # Preview retry in that deck or a foreign deck can be an unrelated card.
+    affected_decks = set(conflicting_deck_ids)
+    if did is not None:
+        affected_decks.add(did)
+    _ensure_filtered_decks_can_be_emptied(collection, affected_decks)
+
+    learning_due = {}
+    if retain_learning_dates and did is not None:
+        # Queue entries omit repeats beyond Anki's learn-ahead window. Look up
+        # only this deck's learning queues before the rebuild resets their due.
+        learning_due = dict(collection.db.all(
+            "SELECT id, due FROM cards WHERE did = ? AND queue IN (1, 3) AND due >= 0",
+            did,
+        ))
+        normalized_ids.extend(cid for cid in learning_due if cid not in seen)
+
+    # One search node keeps large sessions below SQLite's expression limit.
+    search = "cid:" + ",".join(str(cid) for cid in normalized_ids)
+
+    for conflicting_deck_id in sorted(conflicting_deck_ids):
+        current_deck = collection.decks.get(conflicting_deck_id)
+        if current_deck and current_deck.get("dyn"):
             empty_result = collection.sched.empty_filtered_deck(
                 conflicting_deck_id
             )
@@ -526,16 +582,27 @@ def _prepare_filtered_review_deck(
     if changes is not None:
         _merge_op_changes(changes, op)
 
-    if preserve_order:
-        position = 0
+    members = set(collection.db.list("SELECT id FROM cards WHERE did = ?", int(op.id)))
+    admitted_ids = [cid for cid in normalized_ids if cid in members]
+    if preserve_order or learning_due:
+        # Anki uses negative filtered-deck positions. Positive positions on
+        # review cards are calendar days and can make the queue disappear.
+        position = -len(normalized_ids)
         cards_to_update = []
-        for cid in normalized_ids:
+        for cid in (admitted_ids if preserve_order else learning_due.keys() & members):
             card = collection.get_card(cid)
-            if int(getattr(card, "did", 0) or 0) != int(op.id):
+            if cid in learning_due:
+                new_due = learning_due[cid]
+            elif card.odue:
+                new_due = position
+                position += 1
+            else:
+                # Zero is Anki's "no saved due" sentinel. On exit Anki keeps
+                # this card's current due, so its original position must survive.
                 continue
-            card.due = position
-            cards_to_update.append(card)
-            position += 1
+            if card.due != new_due:
+                card.due = new_due
+                cards_to_update.append(card)
         if cards_to_update:
             update_cards = getattr(collection, "update_cards", None)
             if callable(update_cards):
@@ -554,10 +621,10 @@ def _prepare_filtered_review_deck(
                     if changes is not None:
                         _merge_op_changes(changes, update_result)
 
-    if select_deck:
+    if select_deck and admitted_ids:
         collection.decks.select(op.id)
     if return_result:
-        return _FilteredDeckBuildResult(deck_id=int(op.id), changes=changes)
+        return _FilteredDeckBuildResult(int(op.id), changes, admitted_ids, reminder_skipped)
     return int(op.id)
 
 
@@ -575,6 +642,7 @@ def _empty_filtered_deck_by_name(
     existing = collection.decks.by_name(name)
     if not existing or not existing.get("dyn"):
         return _FilteredDeckBuildResult(None, changes) if return_result else False
+    _ensure_filtered_decks_can_be_emptied(collection, [existing["id"]])
     empty_result = collection.sched.empty_filtered_deck(existing["id"])
     if changes is not None:
         _merge_op_changes(changes, empty_result)
@@ -831,6 +899,7 @@ def _rebuild_filtered_deck_with_exact_ids(
         deck_name=deck_name,
         preserve_order=preserve_order,
         select_deck=False,
+        retain_learning_dates=True,
         **kwargs,
     )
     return result if return_result else True
@@ -892,30 +961,34 @@ def _maybe_auto_refill_active_session(
 
     missing = state.window_size - len(unreviewed_live_queue_ids)
     picker_snapshot = _snapshot_picker_state(state.picker)
-    new_ids = state.picker.pick_until(len(state.picker.selected_ids) + missing)
-    if not new_ids:
-        return _result(live_queue_ids, [], outcome="exhausted")
-    if state.session_closed:
-        _restore_picker_state(state.picker, picker_snapshot)
-        return _result(live_queue_ids, [], outcome="closed")
-    combined_ids = list(live_queue_ids) + list(new_ids)
     try:
-        rebuild_kwargs = _optional_col_kwargs(col)
-        if return_result:
-            rebuild_kwargs["return_result"] = True
+        new_ids = state.picker.pick_for_refill(
+            len(state.picker.selected_ids) + missing, deck_id=deck_id, col=col if col is not None else mw.col,
+        )
+        if not new_ids:
+            return _result(live_queue_ids, [], outcome="exhausted")
+        if state.session_closed:
+            _restore_picker_state(state.picker, picker_snapshot)
+            return _result(live_queue_ids, [], outcome="closed")
         rebuild_result = _rebuild_filtered_deck_with_exact_ids(
             state.session_deck_name,
-            combined_ids,
+            live_queue_ids + new_ids,
             preserve_order=state.preserve_order,
-            **rebuild_kwargs,
+            return_result=True,
+            **_optional_col_kwargs(col),
         )
     except Exception:
         _restore_picker_state(state.picker, picker_snapshot)
         raise
+    admitted = set(rebuild_result.admitted_ids)
+    unavailable = set(new_ids) - admitted
+    if unavailable:
+        state.picker.discard_unavailable(unavailable)
+    new_ids = [cid for cid in new_ids if cid in admitted]
     state.selected_ids = list(state.picker.selected_ids)
     state.picked_meta = copy.deepcopy(state.picker.picked_meta)
     changes = getattr(rebuild_result, "changes", None) if return_result else None
-    return _result(live_queue_ids, new_ids, changes, outcome="added")
+    return _result(live_queue_ids, new_ids, changes, outcome="added" if new_ids else "exhausted")
 
 
 def _schedule_deferred_auto_refill(
@@ -1130,6 +1203,7 @@ def _register_explicit_review_finished_callback(
 ) -> None:
 
     finished = False
+    profile, collection = _active_profile(), getattr(mw, "col", None)
 
     def _finish_once() -> None:
         nonlocal finished
@@ -1144,6 +1218,8 @@ def _register_explicit_review_finished_callback(
                 hook_list.remove(fn)
             except ValueError:
                 pass
+        if _active_profile() != profile or getattr(mw, "col", None) is not collection:
+            return
         _emit_diagnostic_event(
             "explicit_review_ended",
             source=diagnostic_source,
@@ -1214,11 +1290,12 @@ def start_explicit_review(
             source=diagnostic_source,
             content_kind=diagnostic_content_kind,
         )
-        _prepare_filtered_review_deck(
+        deck_result = _prepare_filtered_review_deck(
             normalized_ids,
             deck_name=deck_name,
             preserve_order=preserve_order,
             select_deck=True,
+            return_result=True,
         )
     except Exception as e:
         _emit_diagnostic_event(
@@ -1231,14 +1308,22 @@ def start_explicit_review(
         showInfo(str(e))
         return False
 
+    admitted_count = len(deck_result.admitted_ids)
+    unavailable_count = len(normalized_ids) - admitted_count
     _emit_diagnostic_event(
         "explicit_review_build_finished",
         source=diagnostic_source,
         content_kind=diagnostic_content_kind,
         requested_count=len(normalized_ids),
-        selected_count=len(normalized_ids),
-        unavailable_count=0,
+        selected_count=admitted_count,
+        unavailable_count=unavailable_count,
     )
+    if not admitted_count:
+        if empty_message:
+            showInfo(empty_message)
+        return False
+    if unavailable_count:
+        showInfo(tn("backend_session_unavailable_partial", unavailable_count))
     try:
         mw.moveToState("review")
     except Exception as exc:
@@ -1260,7 +1345,7 @@ def start_explicit_review(
         "explicit_review_started",
         source=diagnostic_source,
         content_kind=diagnostic_content_kind,
-        selected_count=len(normalized_ids),
+        selected_count=admitted_count,
     )
     return True
 
@@ -1283,6 +1368,7 @@ def start_explicit_review_from_selector(
     diagnostic_media_state: str | None = None,
     diagnostic_limit: int | None = None,
     release_from_other_filtered_decks: bool = False,
+    confirmed_filtered_deck_ids: frozenset[int] | None = None,
 ) -> bool:
     """Resolve and build an explicit review in a background collection operation."""
     if empty_message is None:
@@ -1301,6 +1387,12 @@ def start_explicit_review_from_selector(
         return False
 
     profile = _active_profile()
+    collection = getattr(mw, "col", None)
+    if collection is None:
+        return False
+
+    def is_current() -> bool:
+        return _active_profile() == profile and getattr(mw, "col", None) is collection
 
     request_fields = {
         "source": diagnostic_source,
@@ -1322,13 +1414,20 @@ def start_explicit_review_from_selector(
     failure_stage = {"value": "selection"}
 
     def _build(col) -> _ExplicitReviewOperationResult:
+        if col is not collection or not is_current():
+            raise CancelledError()
         failure_stage["value"] = "selection"
         _emit_diagnostic_event(
             "explicit_review_build_started",
             source=diagnostic_source,
             content_kind=diagnostic_content_kind,
         )
-        normalized_ids = _normalize_explicit_review_ids(select_ids(col))
+        selection = select_ids(col)
+        if not is_current():
+            raise CancelledError()
+        if not isinstance(selection, ExplicitReviewSelection):
+            selection = ExplicitReviewSelection(card_ids=selection)
+        normalized_ids = _normalize_explicit_review_ids(selection.card_ids)
         if not normalized_ids:
             _emit_diagnostic_event(
                 "explicit_review_build_finished",
@@ -1344,6 +1443,7 @@ def start_explicit_review_from_selector(
                 selected_ids=[],
                 unavailable_ids=[],
                 deck_id=None,
+                selection_notice=selection.notice,
             )
         failure_stage["value"] = "deck_build"
         prepare_kwargs = {
@@ -1356,15 +1456,9 @@ def start_explicit_review_from_selector(
         }
         if release_from_other_filtered_decks:
             prepare_kwargs["release_from_other_filtered_decks"] = True
+            prepare_kwargs["confirmed_filtered_deck_ids"] = confirmed_filtered_deck_ids
         deck_result = _prepare_filtered_review_deck(normalized_ids, **prepare_kwargs)
-        included_ids: list[int] = []
-        for card_id in normalized_ids:
-            try:
-                card = col.get_card(int(card_id))
-                if int(getattr(card, "did", 0) or 0) == int(deck_result.deck_id):
-                    included_ids.append(int(card_id))
-            except Exception:
-                continue
+        included_ids = deck_result.admitted_ids
         included_id_set = set(included_ids)
         unavailable_ids = [
             card_id for card_id in normalized_ids if card_id not in included_id_set
@@ -1385,25 +1479,29 @@ def start_explicit_review_from_selector(
             selected_ids=included_ids,
             unavailable_ids=unavailable_ids,
             deck_id=deck_result.deck_id,
+            reminder_skipped_ids=deck_result.reminder_skipped_ids,
+            selection_notice=selection.notice,
         )
 
     def _finish_success(result: _ExplicitReviewOperationResult) -> None:
+        messages = [result.selection_notice] if result.selection_notice else []
+        if result.reminder_skipped_ids:
+            messages.append(tn("backend_session_reminder_skipped", len(result.reminder_skipped_ids)))
+        unavailable_count = len(result.unavailable_ids) - len(result.reminder_skipped_ids)
         if not result.selected_ids or result.deck_id is None:
-            message = str(empty_message or "").strip()
-            if result.unavailable_ids:
-                count = len(result.unavailable_ids)
-                unavailable = (
-                    tn("backend_session_unavailable_linked", count)
-                )
-                message = f"{message}\n\n{unavailable}" if message else unavailable
-            if message:
-                showInfo(message)
+            if empty_message:
+                messages.insert(0, empty_message)
+            if unavailable_count:
+                messages.append(tn("backend_session_unavailable_linked", unavailable_count))
+            if messages:
+                showInfo("\n\n".join(messages))
             return
-        if result.unavailable_ids:
-            count = len(result.unavailable_ids)
-            showInfo(
-                tn("backend_session_unavailable_partial", count)
-            )
+        if unavailable_count:
+            messages.append(tn("backend_session_unavailable_partial", unavailable_count))
+        if messages:
+            showInfo("\n\n".join(messages))
+        if not is_current():
+            return
         try:
             mw.moveToState("review")
         except Exception as exc:
@@ -1415,6 +1513,8 @@ def start_explicit_review_from_selector(
                 error_type=type(exc).__name__,
             )
             showInfo(f"{error_message}:\n{exc}")
+            return
+        if not is_current():
             return
         _register_explicit_review_finished_callback(
             on_finished,
@@ -1429,9 +1529,11 @@ def start_explicit_review_from_selector(
         )
 
     def _success(result: _ExplicitReviewOperationResult) -> None:
-        _defer_profile_ui_action(profile, lambda: _finish_success(result))
+        _defer_profile_ui_action(profile, lambda: _finish_success(result), collection=collection)
 
     def _failure(exc: Exception) -> None:
+        if not is_current() or isinstance(exc, CancelledError):
+            return
         _emit_diagnostic_event(
             "explicit_review_failed",
             source=diagnostic_source,
@@ -1441,7 +1543,7 @@ def start_explicit_review_from_selector(
         )
         _defer_profile_ui_action(
             profile,
-            lambda: showInfo(f"{error_message}:\n{exc}")
+            lambda: showInfo(f"{error_message}:\n{exc}"), collection=collection,
         )
 
     try:
@@ -1712,6 +1814,7 @@ def learnFunction(
     *,
     branch_scope: dict | None = None,
     dialog_factory=None,
+    dispose_dialog=None,
 ) -> None:
     """Configure and start a session using a frontend-supplied dialog factory."""
     try:
@@ -1729,12 +1832,24 @@ def learnFunction(
         on_clear_session=reset_session_counts,
         branch_scope=branch_scope,
     )
-    if not dlg.exec():
-        return
+    try:
+        if not dlg.exec():
+            return
+        dlg.save_config()
+        addon_config = load_addon_config(mw.addonManager, _ADDON_PKG)
+        cfg = dlg.to_config()
+        preview_override = (
+            dlg.get_preview_override() if hasattr(dlg, "get_preview_override") else None
+        )
+        dialog_profile_name = (
+            dlg.selected_dialog_profile_name()
+            if hasattr(dlg, "selected_dialog_profile_name")
+            else None
+        )
+    finally:
+        if dispose_dialog is not None:
+            dispose_dialog(dlg)
 
-    dlg.save_config()
-    addon_config = load_addon_config(mw.addonManager, _ADDON_PKG)
-    cfg = dlg.to_config()
     _emit_diagnostic_event(
         "incremento_session_requested",
         branch_scoped=bool(branch_scope),
@@ -1743,14 +1858,6 @@ def learnFunction(
         include_new=bool(getattr(cfg, "include_new", True)),
         include_learning=bool(getattr(cfg, "include_learning", True)),
         include_due=bool(getattr(cfg, "include_due", True)),
-    )
-    preview_override = (
-        dlg.get_preview_override() if hasattr(dlg, "get_preview_override") else None
-    )
-    dialog_profile_name = (
-        dlg.selected_dialog_profile_name()
-        if hasattr(dlg, "selected_dialog_profile_name")
-        else None
     )
 
     session_deck_name = incremento_session_deck_name(dialog_profile_name)
@@ -1827,6 +1934,10 @@ def learnFunction(
             col=col,
             return_result=True,
         )
+        unavailable = set(selected_ids) - set(deck_result.admitted_ids)
+        if unavailable:
+            selection.picker.discard_unavailable(unavailable)
+        selected_ids = deck_result.admitted_ids
         _emit_diagnostic_event(
             "incremento_session_phase",
             phase="deck_build_finished",
@@ -1837,7 +1948,7 @@ def learnFunction(
             picker=selection.picker,
             stats=selection.stats,
             selected_ids=selected_ids,
-            picked_meta=copy.deepcopy(selection.picked_meta),
+            picked_meta=copy.deepcopy(selection.picker.picked_meta),
             session_time_snapshot=copy.deepcopy(selection.session_time_snapshot),
             deck_id=deck_result.deck_id,
         )

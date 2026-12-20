@@ -67,7 +67,8 @@ def index_pdf_documents(
     total = len(work)
     indexed = skipped = failed = 0
     is_cancelled = cancelled or (lambda: False)
-    extract = extractor or extract_pdf_pages_text
+    if is_cancelled():
+        return IndexResult(total, indexed, skipped, failed, True)
     conn = get_connection(addon_dir, profile)
 
     for position, document in enumerate(work, start=1):
@@ -104,21 +105,29 @@ def index_pdf_documents(
                 # A legacy text row without a source signature cannot prove
                 # that it still describes the current file. Re-extract it once
                 # in the background; new imports record state immediately.
-                try:
-                    pages = extract(path, allow_qt=False, cancelled=is_cancelled)
-                except TypeError:
-                    pages = extract(path)
-                overrides=load_pdf_ocr_overrides(addon_dir,profile,card_id,path)
-                pages=list(pages)
-                for page,text in overrides.items():
-                    if page<=len(pages):
-                        pages[page-1]=text
-                status = (
-                    "ready"
-                    if any(str(page or "").strip() for page in pages)
-                    else "empty"
-                )
+                if extractor is None:
+                    pages = extract_pdf_pages_text(
+                        path, allow_qt=False, cancelled=is_cancelled, require_success=True,
+                    )
+                else:
+                    try:
+                        pages = extractor(path, allow_qt=False, cancelled=is_cancelled)
+                    except TypeError:
+                        pages = extractor(path)
+                # Extractors may omit trailing blank pages or return no rows at
+                # all for a scan. OCR overrides belong to verified source pages.
+                if is_cancelled():
+                    raise CancelledError()
+                text_by_page = dict(enumerate(pages, start=1))
+                text_by_page.update(load_pdf_ocr_overrides(addon_dir, profile, card_id, path))
+                rows = [
+                    (card_id, page, str(text).strip())
+                    for page, text in text_by_page.items() if str(text or "").strip()
+                ]
+                status = "ready" if rows else "empty"
                 with publishing_pdf_index(addon_dir, profile, document) as current:
+                    if is_cancelled():
+                        raise CancelledError()
                     if not current:
                         skipped += 1
                     else:
@@ -126,8 +135,7 @@ def index_pdf_documents(
                             conn.execute("DELETE FROM pdf_text_index WHERE card_id=?", (card_id,))
                             conn.executemany(
                                 "INSERT INTO pdf_text_index(card_id,page,text) VALUES (?,?,?)",
-                                [(card_id, i + 1, str(text).strip()) for i, text in enumerate(pages)
-                                 if str(text or "").strip()],
+                                rows,
                             )
                             conn.execute(
                                 "INSERT INTO document_index_state "

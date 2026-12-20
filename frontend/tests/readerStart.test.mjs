@@ -29,6 +29,8 @@ function registerBridge(pending = null, focus = null) {
     setLocale: () => {},
     setAppearanceMode: (value) => { state.appearance = value; },
     setPdfFocusState: value => {state.focus = value;},
+    setToolbarEdit: () => {},
+    setToolbar: value => {state.toolbar = value;},
     setControlsCollapsed: value => {state.controlsCollapsed = value;},
     setSearchQuery: value => {state.query = typeof value === 'function' ? value(state.query || '') : value;},
     setSearchHits: hits => {state.hits = hits;},
@@ -41,9 +43,15 @@ function registerBridge(pending = null, focus = null) {
     setPageLinksDocument: update => {state.pageLinksDocument = update(state.pageLinksDocument);},
     setCoverage: value => {state.coverage = value;},
     setPassageUnavailable: value => {state.passageUnavailable = value;},
+    setShowHighlightsPanel: value => {state.panelOpen = value;},
+    setHighlightsScope: value => {state.scope = value;},
+    setHighlightsNotesOnly: value => {state.notesOnly = value;},
+    setHighlightPanelOffset: value => {state.offset = value;},
+    setExpandedExcerpts: value => {state.expanded = value;},
     setHighlightColorPopover: value => {state.colorPopover = value;},
     applyDefaultHighlightColor: value => {state.defaultHighlightColor = value;},
     startViewer: (...args) => state.starts.push(args),
+    stageDocumentHighlights: () => () => {},
     clampScrollRatio: (value) => value,
     snapshotMode: {setActive: value => {state.snapshotActive = value;}},
     compareHighlights: () => 0,
@@ -65,6 +73,7 @@ function registerBridge(pending = null, focus = null) {
     'pageRef', 'cardIdRef', 'suppressSearchSyncRef', 'pendingHighlightSelectionRef',
     'resizeHighlightRef', 'contentsGenerationRef', 'pendingContentsFractionRef',
     'pendingDestinationPointRef', 'snapStartRef', 'pdfDocRef',
+    'lastReadingPositionRef', 'restoredScrollYRef',
   ]) scope[name] = { current: null };
   scope.searchQueryRef = {current: ''};
   scope.highlightRangeCacheRef = { current: new Map() };
@@ -123,11 +132,13 @@ test('Find ignores stale results and navigates to the chosen occurrence without 
 test('pending and direct startup restore controls visibility without toggling PDF focus', () => {
   const focus = {cardId: 42, enabled: true, available: true};
   const {scope, state} = registerBridge({cardId: 42, filename: 'first.pdf', page: 1,
-    controlsCollapsed: false}, focus);
+    controlsCollapsed: false, toolbar: {active: true, items: ['search']}}, focus);
+  assert.deepEqual(state.toolbar, {active: true, items: ['search']});
   assert.equal(state.controlsCollapsed, false);
   assert.equal(state.focus, focus);
   scope.window.incrementoPdfStart(42, 'first.pdf', 1, 1, 0, 0, null, '', [], -1, '', '',
-    false, null, true, true, [], 'en', null, 'original', true, 1.5, null, true);
+    false, null, true, true, [], 'en', null, 'original', true, 1.5, null, true, 'yellow', null, null, null);
+  assert.equal(state.toolbar, null);
   assert.equal(state.controlsCollapsed, true);
   assert.equal(state.focus, focus);
   scope.window.incrementoPdfStart(43, 'second.pdf', 1, 1, 0, 0, null, '', [], -1, '', '',
@@ -269,4 +280,22 @@ test('starting another PDF dismisses the previous annotation color palette', () 
   state.colorPopover = {id: 'saved', page: 1, cardId: 42};
   scope.window.incrementoPdfStart(43, 'next.pdf', 1, 1);
   assert.equal(state.colorPopover, null);
+});
+
+test('same-document refresh preserves highlight filters and switching PDFs clears them', () => {
+  const {scope, state} = registerBridge();
+  scope.cardIdRef.current = 42;
+  Object.assign(state, {panelOpen: true, scope: 'page', notesOnly: true, offset: 50, expanded: new Set(['old'])});
+  scope.window.incrementoPdfStart(42, 'same.pdf', 1, 1);
+  assert.equal(state.panelOpen, true);
+  assert.equal(state.scope, 'page');
+  assert.equal(state.notesOnly, true);
+  assert.equal(state.offset, 50);
+  assert.ok(state.expanded.has('old'));
+  scope.window.incrementoPdfStart(43, 'new.pdf', 1, 1);
+  assert.equal(state.panelOpen, false);
+  assert.equal(state.scope, 'all');
+  assert.equal(state.notesOnly, false);
+  assert.equal(state.offset, 0);
+  assert.equal(state.expanded.size, 0);
 });

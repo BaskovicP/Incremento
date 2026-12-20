@@ -180,8 +180,8 @@ Click **Download bookmarks** in the popup to open the bookmark importer. Despite
 
 1. Select individual bookmarks or whole folders in the tree. Selecting a folder includes links in all nested folders.
 2. Choose one destination deck for the import.
-3. For each selected bookmark, review or edit its title, type, tags, and priority.
-4. Click **Import selected**.
+3. For each selected bookmark, review or edit its title, type, tags, and priority. The row stays in place while you type. Leaving the title field sorts the list again using the Companion language.
+4. Click **Import selected**. This includes your latest title edit even if the title field still has focus. Outer spaces are trimmed and a blank title becomes **Untitled bookmark**.
 
 The importer detects direct PDF URLs and supported YouTube/Vimeo links automatically. You can override any row to create a PDF, YouTube/Video, Webpage, or Writing card. Imports run one at a time and show progress plus a separate result for every bookmark, so one failed row does not hide the successful rows.
 
@@ -361,3 +361,7 @@ Folders load their child rows when expanded. Folder and import lists show 100 ro
 Both media heartbeat protocols share one sample of the current largest video. A live video collection tracks inserted/replaced players without repeated selector scans. Hidden tabs stop periodic sampling after a final flush; actual playback and visibility/page-hide events continue reporting progress. Reload the extension and refresh a test tab after updating to activate this version.
 
 The generated runtime separates bridge/browser/i18n core from React UI and custom-language CSV validation. Custom packs are still validated before use; the parser/export catalog loads only when required. Source changes require rebuilding with `npm --prefix frontend run build:extension` from the repository root.
+
+## Button help
+
+Hover over a Companion control for its description. Capture and import actions display their assigned browser shortcut when one exists. The popup’s **Settings → Show button descriptions and shortcuts on hover** controls hints across the popup, bookmark importer, and capture tools. Hints follow the Companion’s selected language.

@@ -128,7 +128,8 @@ def read(addon_dir, profile, key):
                     os.utime(name, dir_fd=directory, follow_symlinks=False)
                 else:
                     os.utime(_path(directory, name), follow_symlinks=False)
-            except OSError:
+            except (OSError, NotImplementedError):
+                # Cache recency is optional when no-follow timestamps are unavailable.
                 pass
             return width, height, pixels
     except (OSError, ValueError, TypeError, struct.error):

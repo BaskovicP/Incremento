@@ -32,6 +32,7 @@ def add_pdf_image_copy_action(menu, *, pdf_path, point, is_current, run_in_backg
                    for v in (x, y))):
         return
     action = menu.addAction(t("reader_pdf_copy_embedded_image"))
+    action.setObjectName("incremento_copy_pdf_image")
     action.setEnabled(False)
     action.setToolTip(t("reader_pdf_image_checking"))
     menu.setToolTipsVisible(True)

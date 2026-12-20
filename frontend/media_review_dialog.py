@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import random
 from collections.abc import Iterable, Mapping
+from concurrent.futures import CancelledError
 
 from aqt import mw
 from aqt.qt import (
@@ -25,8 +26,10 @@ from aqt.qt import (
 from aqt.utils import showInfo
 try:
     from ..backend.i18n import t, tn
+    from ..backend.paths import get_active_profile
 except ImportError:
     from backend.i18n import t, tn
+    from backend.paths import get_active_profile
 
 
 def _confirm_filtered_deck_release(parent, impact: str) -> bool:
@@ -56,7 +59,6 @@ try:
         MEDIA_REVIEW_TREE_NESTED,
         MEDIA_REVIEW_TREE_OPTIONS,
         inspect_linked_media_review_rows,
-        linked_media_review_card_ids,
         normalize_media_kind,
         normalize_media_review_card_kind,
         normalize_media_review_limit,
@@ -67,6 +69,7 @@ try:
         select_linked_media_review_rows,
     )
     from ..backend.session import (
+        ExplicitReviewSelection,
         record_media_review_inspection_failed,
         record_media_review_inspection_finished,
         record_media_review_inspection_started,
@@ -89,7 +92,6 @@ except ImportError:
         MEDIA_REVIEW_TREE_NESTED,
         MEDIA_REVIEW_TREE_OPTIONS,
         inspect_linked_media_review_rows,
-        linked_media_review_card_ids,
         normalize_media_kind,
         normalize_media_review_card_kind,
         normalize_media_review_limit,
@@ -100,6 +102,7 @@ except ImportError:
         select_linked_media_review_rows,
     )
     from session import (  # type: ignore
+        ExplicitReviewSelection,
         record_media_review_inspection_failed,
         record_media_review_inspection_finished,
         record_media_review_inspection_started,
@@ -179,6 +182,8 @@ _EXCLUSION_REASON_LABELS = {
     "suspended": "reader_media_reason_suspended",
     "buried": "reader_media_reason_buried",
     "filtered": "reader_media_reason_filtered",
+    "reminder_home_due_zero": "reader_media_reason_reminder_home_due_zero",
+    "reminder_blocked_deck": "reader_media_reason_reminder_blocked_deck",
     "missing": "reader_media_reason_missing",
     "nested": "reader_media_reason_nested",
     "beyond_current": "reader_media_reason_beyond_current",
@@ -246,6 +251,8 @@ def format_media_review_preview(summary: dict) -> str:
         ("suspended", "reader_media_excluded_suspended"),
         ("buried", "reader_media_excluded_buried"),
         ("filtered", "reader_media_excluded_filtered"),
+        ("reminder_home_due_zero", "reader_media_excluded_reminder_home_due_zero"),
+        ("reminder_blocked_deck", "reader_media_excluded_reminder_blocked_deck"),
         ("missing", "reader_media_excluded_missing"),
         ("nested", "reader_media_excluded_nested"),
         ("beyond_current", "reader_media_excluded_beyond_current"),
@@ -472,13 +479,11 @@ class MediaAttachedReviewDialog(QDialog):
         )
 
     def selection_summary(self) -> dict:
-        selection_options = self.selected_options()
-        selection_options.pop("reschedule")
         return select_linked_media_review_rows(
             self._preview_rows,
             current_position=self._current_position,
             random_seed=self._random_seed,
-            **selection_options,
+            **self.selected_options(),
         )
 
     def _refresh_preview(self, *_args) -> None:
@@ -580,6 +585,13 @@ def start_attached_media_review(
     if normalized_source_card_id <= 0:
         showInfo(t("reader_media_card_unknown"))
         return False
+    collection = getattr(mw, "col", None)
+
+    def is_current() -> bool:
+        return collection is not None and getattr(mw, "col", None) is collection and get_active_profile() == profile
+
+    if not is_current():
+        return False
 
     normalized_label = str(media_label or "media").strip() or "media"
     display_label = str(media_label or "").strip() or t("reader_media_generic")
@@ -610,6 +622,8 @@ def start_attached_media_review(
         topic_classifier = None
 
     def _inspect(col) -> list[dict]:
+        if col is not collection or not is_current():
+            raise CancelledError()
         return inspect_linked_media_review_rows(
             addon_dir,
             profile,
@@ -626,6 +640,8 @@ def start_attached_media_review(
         )
 
     def _preview_ready(preview_rows: list[dict]) -> None:
+        if not is_current():
+            return
         record_media_review_inspection_finished(
             normalized_media_kind,
             len(preview_rows or []),
@@ -639,40 +655,46 @@ def start_attached_media_review(
             initial_options=initial_options,
             random_seed=random_seed,
         )
-        if not dialog.exec():
+        if not dialog.exec() or not is_current():
             return
 
         selected_options = _normalized_options(dialog.selected_options())
         remembered_options = dict(selected_options)
         remembered_options["include_filtered"] = False
         _last_options_by_media_kind[options_key] = remembered_options
-        reschedule = selected_options.pop("reschedule")
 
-        def _select_ids(col) -> list[int]:
-            return linked_media_review_card_ids(
-                addon_dir,
-                profile,
-                normalized_source_card_id,
-                col=col,
-                media_kind=normalized_media_kind,
-                current_position=current_position,
-                random_seed=random_seed,
-                linked_source_rows=source_rows,
-                linked_note_ids=note_ids,
-                linked_card_ids=card_ids,
-                linked_card_positions=card_positions,
-                include_tree_descendants=True,
-                target_deck_name=deck_name,
-                topic_classifier=topic_classifier,
-                **selected_options,
+        accepted = dialog.selection_summary()
+        previewed_ids = set(accepted["card_ids"])
+        confirmed_decks = frozenset(deck["deck_id"] for deck in accepted["filtered_decks"])
+
+        def _select_ids(col) -> ExplicitReviewSelection:
+            live = select_linked_media_review_rows(
+                _inspect(col), current_position=current_position,
+                random_seed=random_seed, **selected_options,
             )
+            # Explain cards lost after the accepted preview. Exclusions already
+            # listed by the dialog need no second notice at launch.
+            messages = []
+            reasons = [
+                row["exclusion_reason"] for row in live["excluded_rows"]
+                if row["card_id"] in previewed_ids
+            ]
+            zero_due = reasons.count("reminder_home_due_zero")
+            blocked = reasons.count("reminder_blocked_deck")
+            if zero_due:
+                messages.append(tn("backend_session_reminder_skipped", zero_due))
+            if blocked:
+                messages.append(t("reader_media_excluded_reminder_blocked_deck", count=blocked))
+            return ExplicitReviewSelection(card_ids=live["card_ids"], notice="\n".join(messages))
 
         def _start_selected_review() -> None:
+            if not is_current():
+                return
             start_explicit_review_from_selector(
                 _select_ids,
                 deck_name=deck_name,
                 preserve_order=True,
-                reschedule=reschedule,
+                reschedule=selected_options["reschedule"],
                 empty_message=t("reader_media_no_matching_cards", media=display_label),
                 error_message=t("reader_media_review_start_failed", media=display_label),
                 on_finished=on_finished,
@@ -684,6 +706,7 @@ def start_attached_media_review(
                 diagnostic_media_range=selected_options["media_range"],
                 diagnostic_media_state=selected_options["state"],
                 diagnostic_limit=selected_options["limit"],
+                confirmed_filtered_deck_ids=confirmed_decks,
                 release_from_other_filtered_decks=bool(
                     selected_options["include_filtered"]
                 ),
@@ -703,6 +726,8 @@ def start_attached_media_review(
             _start_selected_review()
 
     def _preview_failed(exc: Exception) -> None:
+        if not is_current() or isinstance(exc, CancelledError):
+            return
         record_media_review_inspection_failed(normalized_media_kind, exc)
         showInfo(t("reader_media_inspection_failed", media=display_label, error=exc))
 

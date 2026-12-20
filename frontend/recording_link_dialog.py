@@ -296,4 +296,5 @@ def add_context_actions(menu, source, *, owner=None, is_current=lambda: True):
             ('study_link_recording', lambda: open_link_dialog(source, owner=owner, is_current=is_current)),
             ('study_resources', lambda: show_resources(source))):
         action = menu.addAction(t(key))
+        action.setProperty('incrementoButtonHints', True)
         action.triggered.connect(lambda _=False, fn=callback: fn() if is_current() else None)

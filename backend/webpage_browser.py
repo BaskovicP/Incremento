@@ -29,11 +29,13 @@ try:
     from .webpage_resources import MAX_CONCURRENT_IMAGE_DOWNLOADS, _read_webpage_resource
     from .webpage_export import prepare_export_html, MAX_HTML_BYTES
     from .webpage_handoff import WebpageVerificationRequired, requires_verification
+    from .webpage_math import has_unrendered_webpage_math
 except ImportError:
     from network_safety import open_public_http, validate_public_http_url
     from webpage_resources import MAX_CONCURRENT_IMAGE_DOWNLOADS, _read_webpage_resource
     from webpage_export import prepare_export_html, MAX_HTML_BYTES
     from webpage_handoff import WebpageVerificationRequired, requires_verification
+    from webpage_math import has_unrendered_webpage_math
 
 MAX_REQUESTS = 256
 MAX_RESOURCE_BYTES = 8 * 1024 * 1024
@@ -258,9 +260,13 @@ async def _capture_async(request: dict, executable: str) -> bytes:
             except Exception:
                 pass
             await prepare_page()
-            if resources.verification_required or requires_verification(await page.content()):
+            if resources.verification_required:
                 raise WebpageVerificationRequired()
-            if request.get("output_kind") == "html":
+            content = await page.content()
+            if requires_verification(content):
+                raise WebpageVerificationRequired()
+            output_kind = request.get("output_kind")
+            if output_kind == "html" or (output_kind == "pdf_or_html" and has_unrendered_webpage_math(content)):
                 captured = await page.evaluate("""() => {
                     const clone = document.documentElement.cloneNode(true);
                     const images = clone.querySelectorAll('img');
@@ -306,10 +312,16 @@ async def _capture_async(request: dict, executable: str) -> bytes:
 
 
 def render_browser_pdf(url: str, html: str, *, style: str, include_links: bool,
-                       links_heading: str, timeout_sec: float, cancel_event=None, extend_image_wait: bool = False) -> bytes:
-    return _run_browser_capture(url, html, style=style, include_links=include_links,
-                                links_heading=links_heading, timeout_sec=timeout_sec, cancel_event=cancel_event,
-                                extend_image_wait=extend_image_wait)
+                       links_heading: str, timeout_sec: float, cancel_event=None, extend_image_wait: bool = False,
+                       math_snapshot_fallback: bool = False) -> bytes | tuple[str, str]:
+    """Print in Chromium, or hand a DOM with raw TeX to Anki's offline renderer."""
+    result = _run_browser_capture(url, html, style=style, include_links=include_links,
+                                  links_heading=links_heading, timeout_sec=timeout_sec, cancel_event=cancel_event,
+                                  output_kind="pdf_or_html" if math_snapshot_fallback else "pdf",
+                                  extend_image_wait=extend_image_wait)
+    if math_snapshot_fallback and not result.startswith(b"%PDF-"):
+        return _decode_html_capture(result)
+    return result
 
 
 def capture_browser_html(url: str, html: str, *, timeout_sec: float, cancel_event=None,
@@ -317,8 +329,14 @@ def capture_browser_html(url: str, html: str, *, timeout_sec: float, cancel_even
     """Capture hydrated DOM for offline sanitizing and user-directed cleanup."""
     result = _run_browser_capture(url, html, style="website", include_links=False, links_heading="",
                                   timeout_sec=timeout_sec, cancel_event=cancel_event, output_kind="html",
-                                  extend_image_wait=extend_image_wait).decode("utf-8")
-    final_url, separator, captured = result.partition("\n")
+                                  extend_image_wait=extend_image_wait)
+    return _decode_html_capture(result)
+
+
+def _decode_html_capture(result: bytes) -> tuple[str, str]:
+    if len(result) > MAX_HTML_BYTES:
+        raise ValueError("Webpage HTML exceeds the size limit.")
+    final_url, separator, captured = result.decode("utf-8").partition("\n")
     if not separator or not captured.strip():
         raise ValueError("The browser returned an empty webpage.")
     return validate_public_http_url(final_url), captured

@@ -97,22 +97,25 @@ class SharedPdfReader:
             if error:
                 s.tooltip(s.sync_error_text(error))
             else:
-                self.refresh('highlights')
-                if s.current_pdf_card_id() == self.state.card_id:
-                    s._push_pdf_highlights(self.state.card_id)
-                # Reopen this view with the annotation-free PDF rendering copy,
-                # retaining its transient position (not the main pane's page).
+                card_id = self.state.card_id
+                main_open = s.current_pdf_card_id() == card_id
                 if result.get('reader_changed'):
-                    if s.current_pdf_card_id() == self.state.card_id:
+                    # Each pane swaps its own painted page and shared highlights together.
+                    if main_open:
                         s._reload_current_pdf_annotations(result)
                     else:
-                        s._refresh_reference_pdf_state(self.state.card_id, 'highlights', annotation_result=result)
-                elif result.get('reader_path') and (result.get('appearance_changed')
-                        or getattr(self.owner, '_reader_path', None) != result['reader_path']):
-                    self.owner.reload_reader(result)
-                if (not result.get('reader_changed') and result.get('appearance_changed')
-                        and s.current_pdf_card_id() == self.state.card_id):
-                    s._reload_current_pdf_annotations(result)
+                        s._refresh_reference_pdf_state(card_id, 'highlights', annotation_result=result)
+                else:
+                    reader_path, appearance_changed = result.get('reader_path'), result.get('appearance_changed')
+                    if reader_path and (appearance_changed or getattr(self.owner, '_reader_path', None) != reader_path):
+                        self.owner.reload_reader(result, refresh=True)
+                    else:
+                        self.refresh('highlights')
+                    if main_open:
+                        if appearance_changed:
+                            s._reload_current_pdf_annotations(result)
+                        else:
+                            s._push_pdf_highlights(card_id)
             if callback:
                 callback(result, error)
         s._annotation_queue.request(s._ADDON_DIR, self.state.profile, self.state.card_id,

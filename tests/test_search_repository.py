@@ -24,6 +24,26 @@ def test_search_excerpt_rows_is_ranked_and_bounded(tmp_path):
     assert rows == [(2, 2, "searchable")]
 
 
+@pytest.mark.parametrize("query", ["common četvrt", "četvrt", "strass"])
+def test_excerpt_candidates_respect_unicode_and_later_query_terms(tmp_path, query):
+    addon = str(tmp_path)
+    conn = db.get_connection(addon, "Profile")
+    conn.executemany(
+        "INSERT INTO epub_highlights(id,card_id,section_index,text) VALUES (?,?,?,?)",
+        ((str(index), 7, index, "Common introduction") for index in range(505)),
+    )
+    passage = "Common on Četvrtak, Straße"
+    conn.execute(
+        "INSERT INTO epub_highlights(id,card_id,section_index,text) VALUES (?,?,?,?)",
+        ("match", 7, 505, passage),
+    )
+    conn.commit()
+
+    assert search_repository.search_excerpt_rows(
+        addon, "Profile", "epub_highlights", query, limit=1,
+    ) == [(7, 505, passage)]
+
+
 def test_document_preview_read_model(tmp_path):
     addon_dir = str(tmp_path)
     db.replace_pdf_text_index(addon_dir, "Profile", 7, ["one", "two"])

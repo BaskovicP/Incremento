@@ -225,6 +225,7 @@ def add_context_actions(menu, source, *, owner=None, is_current=lambda: True):
     else:
         action.triggered.connect(lambda _=False: choose_writing(source, is_current=is_current) if is_current() else None)
     backlinks = menu.addAction(t('writing_excerpt_backlinks'))
+    backlinks.setObjectName('incremento_writing_excerpt_backlinks')
     backlinks.triggered.connect(lambda _=False: show_backlinks(source, owner=owner, is_current=is_current) if is_current() else None)
 
 
@@ -456,6 +457,7 @@ def preview_source(row, *, owner=None, is_current=lambda: True):
             if profile != get_active_profile() or collection is not mw.col or not is_current():
                 return
             dialog = QDialog(owner or mw)
+            dialog.setProperty("incrementoButtonHints", True)
             dialog.setWindowTitle(t('writing_excerpt_preview'))
             dialog.resize(620, 580)
             layout = QVBoxLayout(dialog)
@@ -474,6 +476,7 @@ def show_backlinks(source, *, owner=None, is_current=lambda: True):
     writing = _writing()
     profile, collection, root = get_active_profile(), mw.col, writing._ADDON_DIR
     dialog = QDialog(owner or mw)
+    dialog.setProperty("incrementoButtonHints", True)
     dialog.setWindowTitle(t('writing_excerpt_backlinks'))
     dialog.resize(480, 400)
     layout = QVBoxLayout(dialog)

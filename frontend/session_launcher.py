@@ -21,6 +21,7 @@ except ImportError:
 
 def _show_scheduled_debug(selected_ids, picked_meta, branch_scope) -> None:
     dialog = QDialog(mw)
+    dialog.setProperty("incrementoButtonHints", True)
     branch_title = str((branch_scope or {}).get("root_title") or "").strip()
     title = _t("admin_session_debug_title", count=len(selected_ids))
     if branch_title:
@@ -61,4 +62,5 @@ def learnFunction(*, branch_scope: dict | None = None) -> None:
     _session.learnFunction(
         branch_scope=branch_scope,
         dialog_factory=SchedulerConfigDialog,
+        dispose_dialog=mw.deferred_delete_and_garbage_collect,
     )

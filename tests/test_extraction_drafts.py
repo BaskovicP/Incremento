@@ -1,6 +1,7 @@
 import json
 
 import extraction_drafts
+import pytest
 
 
 def test_draft_round_trips_per_profile_and_keeps_only_bounded_supported_fields(tmp_path):
@@ -53,6 +54,35 @@ def test_clear_removes_only_the_requested_profiles_known_draft(tmp_path):
     assert extraction_drafts.load_extraction_draft(str(tmp_path), "Profile A") is None
     assert extraction_drafts.load_extraction_draft(str(tmp_path), "Profile B") is not None
     assert extraction_drafts.clear_extraction_draft(str(tmp_path), "Profile A") is False
+
+
+@pytest.mark.parametrize("invalid", [
+    {"fields": 7}, {"fields": "Question"}, {"fields": ["Question", {}]},
+    {"tags": "Topic"}, {"tags": [{}]}, {"extract_context": 4}, {"extract_options": [1]},
+    {"version": 0}, {"version": 1.5},
+])
+def test_malformed_saved_draft_is_left_intact_without_offering_invented_content(tmp_path, invalid):
+    path = extraction_drafts.extraction_draft_path(str(tmp_path), "Synthetic")
+    path.parent.mkdir(parents=True)
+    original = json.dumps({"fields": ["Question"], **invalid})
+    path.write_text(original, encoding="utf-8")
+
+    assert extraction_drafts.load_extraction_draft(str(tmp_path), "Synthetic") is None
+    assert path.read_text(encoding="utf-8") == original
+
+
+def test_decoder_nesting_limit_does_not_interrupt_draft_recovery(tmp_path, monkeypatch):
+    path = extraction_drafts.extraction_draft_path(str(tmp_path), "Synthetic")
+    path.parent.mkdir(parents=True)
+    original = '{"fields":["first"], "extra":[[[]]]}'
+    path.write_text(original, encoding="utf-8")
+
+    def reject_nesting(_text):
+        raise RecursionError("decoder nesting limit")
+
+    monkeypatch.setattr(extraction_drafts.json, "loads", reject_nesting)
+    assert extraction_drafts.load_extraction_draft(str(tmp_path), "Synthetic") is None
+    assert path.read_text(encoding="utf-8") == original
 
 
 def test_normalizer_rejects_empty_content_and_caps_user_controlled_payloads():
