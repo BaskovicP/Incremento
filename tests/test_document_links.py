@@ -6,6 +6,53 @@ import db
 from document_links import add_document_link, list_document_links, remove_document_link, replace_document_target
 
 
+@pytest.mark.parametrize("lookup", ["documents", "recordings"])
+@pytest.mark.parametrize("review_card", [4000, 4001], ids=["imported-card", "ordinary-card"])
+def test_unlinked_review_card_lookup_has_fixed_work_with_many_imports(tmp_path, lookup, review_card):
+    from recording_links import list_recording_links
+
+    root = str(tmp_path)
+    conn = db.get_connection(root, "A")
+    with conn:
+        conn.executemany(
+            "INSERT INTO content_items(content_id,kind,card_id,created_at,updated_at) VALUES (?,'pdf',?,0,0)",
+            ((f"book-{card}", card) for card in range(1, 4001)),
+        )
+    # Abort after 1000 SQLite VM instructions. The lookup must not scan other cards.
+    conn.set_progress_handler(lambda: 1, 1000)
+    try:
+        if lookup == "documents":
+            assert list_document_links(root, "A", review_card) == []
+        else:
+            assert list_recording_links(root, "A", source={"kind": "card", "card_id": review_card}) == []
+    finally:
+        conn.set_progress_handler(None, 0)
+
+
+@pytest.mark.parametrize("analyzed", [False, True], ids=["default-planner", "analyzed-planner"])
+def test_upgrade_keeps_saved_links_for_a_card_with_multiple_content_kinds(tmp_path, analyzed):
+    from db_schema import initialize_schema
+    from paths import get_db_path
+
+    profile = "A"
+    root = str(tmp_path)
+    path = get_db_path(root, profile)
+    path.parent.mkdir(parents=True)
+    previous = tuple(m for m in db._SCHEMA_MIGRATIONS if m[0] <= 26)
+    with sqlite3.connect(path) as conn:
+        initialize_schema(conn, bootstrap=db._create_tables, migrations=previous)
+        conn.executemany("INSERT INTO content_items VALUES (?,?,7,NULL,'',0,0)",
+                         [("writing-first", "writing"), ("pdf-second", "pdf")])
+        if analyzed:
+            conn.execute("ANALYZE")
+        # This is the exact version-26 choice used when the association was saved.
+        identity, = conn.execute("SELECT content_id FROM content_items WHERE card_id=? LIMIT 1", (7,)).fetchone()
+        conn.execute("INSERT INTO document_links(source_card_id,source_content_id,source_kind,target_card_id,target_page) "
+                     "VALUES (7,?,'card',19,1)", (identity,))
+
+    assert [row["target_card_id"] for row in list_document_links(root, profile, 7)] == [19]
+
+
 def test_passage_ranges_follow_the_opposite_endpoint_and_retargeting_clears_old_text(tmp_path):
     from document_links import list_pdf_page_links, replace_pdf_page_link
     source = {'quote': 'Source phrase', 'rects': [[.1, .2, .3, .04]]}

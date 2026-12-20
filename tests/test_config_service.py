@@ -2,6 +2,52 @@ import config_service
 import pytest
 
 
+@pytest.mark.parametrize('stored,expected', [(None, True), (False, False), ('off', False)])
+def test_button_hover_help_defaults_on_and_respects_the_saved_preference(stored, expected):
+    raw = {} if stored is None else {'button_hover_help': stored}
+    assert config_service.normalize_config(raw)['button_hover_help'] is expected
+
+
+@pytest.mark.parametrize('value,expected', [
+    (None, {}), ([], {}),
+    ({'A': {'mode': 'priority', 'reverse': True, 'random_seed': 42}},
+     {'A': {'mode': 'priority', 'reverse': True, 'random_seed': 42}}),
+    ({'A': {'mode': [], 'reverse': 'false', 'random_seed': True}, '': {}, 'B': None},
+     {'A': {'mode': 'title', 'reverse': False, 'random_seed': 0}}),
+])
+def test_bookshelf_sort_preferences_normalize_without_mutating_input(value, expected):
+    from copy import deepcopy
+    raw = {'bookshelf_sort_by_profile': value, 'future': {'keep': True}}
+    original = deepcopy(raw)
+    normalized = config_service.normalize_config(raw)
+    assert normalized['bookshelf_sort_by_profile'] == expected
+    assert normalized['future'] == {'keep': True}
+    assert raw == original
+    assert config_service.normalize_config(normalized) == normalized
+
+
+def test_bookshelf_reading_queues_keep_valid_card_ids_in_profile_order():
+    queues = {'A': [8, 3, 8, True, -4, None, 2**63, 2], 'B': [2, 8], '': [7], 'Invalid': '3'}
+    raw = {'bookshelf_reading_queue_by_profile': queues}
+    normalized = config_service.normalize_config(raw)
+    assert normalized['bookshelf_reading_queue_by_profile'] == {'A': [8, 3, 2], 'B': [2, 8]}
+    assert queues['A'] == [8, 3, 8, True, -4, None, 2**63, 2]
+    assert config_service.normalize_config(normalized) == normalized
+
+
+def test_bookshelf_list_order_defaults_to_alphabetical_for_legacy_config():
+    assert config_service.normalize_config({})['bookshelf_list_order_by_profile'] == {}
+
+
+def test_bookshelf_list_order_keeps_distinct_sqlite_ids_in_each_profile():
+    order = {'A': [8, 3, 8, True, 0, -4, None, 2**63, 2**63 - 1], 'B': [3, 8],
+             '': [7], 'Invalid': '3'}
+    normalized = config_service.normalize_config({'bookshelf_list_order_by_profile': order})
+    assert normalized['bookshelf_list_order_by_profile'] == {'A': [8, 3, 2**63 - 1], 'B': [3, 8]}
+    assert order['A'] == [8, 3, 8, True, 0, -4, None, 2**63, 2**63 - 1]
+    assert config_service.normalize_config(normalized) == normalized
+
+
 @pytest.mark.parametrize('value,expected', [
     (None, ['read_progress', 'cards_created', 'page_count']),
     ('tags', ['read_progress', 'cards_created', 'page_count']),
@@ -610,22 +656,22 @@ def test_normalize_config_repairs_reviewer_priority_badge_card_types():
     }
 
 
-def test_reviewer_button_visibility_defaults_visible_and_preserves_one_disabled_choice():
+def test_reviewer_button_visibility_defaults_visible_and_preserves_disabled_choices():
     assert config_service.configured_reviewer_button_visibility({}) == {
-        "done": True, "postpone": True, "extract": True,
+        "done": True, "postpone": True, "skip": True, "extract": True,
     }
     normalized = config_service.normalize_config({
         "reviewer_button_visibility": {
-            "done": "false", "postpone": True, "extract": 0, "future": "keep",
+            "done": "false", "postpone": True, "skip": "false", "extract": 0, "future": "keep",
         },
         "other_setting": "untouched",
     })
     assert normalized["reviewer_button_visibility"] == {
-        "done": False, "postpone": True, "extract": False, "future": "keep",
+        "done": False, "postpone": True, "skip": False, "extract": False, "future": "keep",
     }
     assert normalized["other_setting"] == "untouched"
     assert config_service.configured_reviewer_button_visibility(normalized) == {
-        "done": False, "postpone": True, "extract": False,
+        "done": False, "postpone": True, "skip": False, "extract": False,
     }
 
 
@@ -638,8 +684,16 @@ def test_reviewer_button_group_toggle_normalizes_without_changing_individual_cho
     assert normalized["reviewer_button_group_visible"] is False
     assert config_service.configured_reviewer_button_group_visible(normalized) is False
     assert config_service.configured_reviewer_button_visibility(normalized) == {
-        "done": False, "postpone": True, "extract": True,
+        "done": False, "postpone": True, "skip": True, "extract": True,
     }
+
+
+@pytest.mark.parametrize("raw, expected", [(False, False), ("false", False), ("true", True), (None, True)])
+def test_parent_context_icon_defaults_visible_and_normalizes_saved_choice(raw, expected):
+    assert config_service.configured_reviewer_parent_context_enabled({}) is True
+    normalized = config_service.normalize_config({"reviewer_parent_context_enabled": raw})
+    assert normalized["reviewer_parent_context_enabled"] is expected
+    assert config_service.configured_reviewer_parent_context_enabled(normalized) is expected
 
 
 def test_automatic_backup_config_is_profile_scoped_and_invalid_values_fail_closed():
@@ -678,3 +732,19 @@ def test_migrate_persisted_config_writes_only_when_changed():
     assert changed_again is False
     assert same == normalized
     assert len(manager.writes) == 1
+
+
+def test_pdf_toolbar_preserves_row_starts_and_individual_sizes_without_changing_old_layouts():
+    legacy = {'active': True, 'items': ['search', 'zoom', 'extract']}
+    layout = {**legacy, 'breaks': ['extract'], 'sizes': {'zoom': 125, 'search': 80}}
+    raw = {'pdf_toolbar_by_profile': {'A': layout, 'B': legacy}}
+    assert config_service.normalize_config(raw)['pdf_toolbar_by_profile'] == raw['pdf_toolbar_by_profile']
+
+
+@pytest.mark.parametrize('bad', [
+    {'breaks': ['search']}, {'breaks': ['other']}, {'breaks': ['zoom', 'zoom']},
+    {'breaks': [{}]}, {'sizes': {'zoom': True}}, {'sizes': {'zoom': 79}},
+    {'sizes': {'zoom': 151}}, {'sizes': {'other': 100}}, {'sizes': []},
+])
+def test_pdf_toolbar_rejects_malformed_row_starts_and_scales(bad):
+    assert config_service.normalize_pdf_toolbar({'active': True, 'items': ['search', 'zoom'], **bad}) is None

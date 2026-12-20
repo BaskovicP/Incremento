@@ -135,7 +135,7 @@ msgid "settings_done"
 msgstr "完成"
 
 msgid "settings_done_appears_on_topic_cards_postpone_appears_only_when"
-msgstr "“完成”用于主题卡片；只有启用主题推迟功能时才显示“推迟”。"
+msgstr "“完成”用于主题卡片。启用主题推迟后会显示“推迟”。启用“跳过知识项”中的定时跳过后，“跳过”会显示在“显示答案”旁。"
 
 msgid "settings_done_tag"
 msgstr "完成标签"
@@ -238,6 +238,9 @@ msgstr "保存选择后，请重新启动 Anki 以应用语言。重新启动前
 
 msgid "settings_language_tab"
 msgstr "语言 / Language"
+
+msgid "settings_search_placeholder"
+msgstr "搜索设置…"
 
 msgid "settings_leave_blank_for_all_profiles_or_enter_one_profile"
 msgstr "留空以用于所有用户配置，或每行输入一个用户配置名称"
@@ -421,6 +424,12 @@ msgstr "每张卡片完成后，在继续前显示优先级对话框"
 
 msgid "settings_show_review_button_group"
 msgstr "显示复习按钮组"
+
+msgid "settings_show_parent_context_icon"
+msgstr "显示父卡片上下文图标"
+
+msgid "settings_show_parent_context_icon_hint"
+msgstr "在学习选项卡旁或卡片上方显示父卡片图标。点击后会在只读侧栏中打开父卡片。"
 
 msgid "settings_show_reviewer_priority_badge_on"
 msgstr "在以下卡片上显示优先级徽标："
@@ -893,3 +902,24 @@ msgstr "工作区标签页 8"
 
 msgid "shortcut_workspace_tab_9"
 msgstr "工作区标签页 9"
+
+msgid "settings_button_hover_help"
+msgstr "悬停时显示按钮说明和快捷键"
+
+msgid "button_hover_with_shortcut"
+msgstr "{description}（{shortcut}）"
+
+msgid "hover_start_learning"
+msgstr "选择学习方案、预览卡片并开始渐进学习"
+
+msgid "hover_command_palette"
+msgstr "按名称查找并运行 Incremento 命令"
+
+msgid "hover_document_bookshelf"
+msgstr "浏览并打开已保存的 PDF 和 EPUB 文档"
+
+msgid "hover_search_all"
+msgstr "搜索卡片和已编入索引的文档"
+
+msgid "hover_settings"
+msgstr "更改 Incremento 偏好设置和键盘快捷键"

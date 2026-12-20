@@ -24,6 +24,7 @@ def show_pdf_annotation_dialog(parent, managed_path, source_path, request):
         except RuntimeError:
             pass
     dialog = QDialog(parent)
+    dialog.setProperty("incrementoButtonHints", True)
     parent._annotation_dialog = dialog
     dialog.setWindowTitle(t('reader_pdf_sync_title'))
     dialog.setMinimumWidth(420)

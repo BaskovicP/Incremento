@@ -19,13 +19,14 @@ The ZIP now includes:
   - `writing/`
   - `web_profile/`
   - `search_profile/` (website logins saved by the search popup, when enabled)
+  - `search_bookmarks.json` (saved lookup pages, when present)
   - `video_profile/`
 - `config.json` - Incremento add-on config
 - `data/*.json` - human-readable exports of priorities, PDF progress, highlights, and stats
 - `manifest.json` - summary metadata
 - `restore.txt` - quick restore steps
 
-Transient runtime lock files are skipped.
+The profile snapshot includes saved statistics and completed database checkpoints. It skips runtime lock files and temporary statistics or checkpoint files created while a write is in progress.
 
 Before export, Incremento opens a dedicated read-only connection to the active profile database and creates its database copy through SQLite's backup API. It checks both the source and the completed database copy with SQLite's integrity check, so stale search-index state in a reused background connection cannot block a healthy backup. A failed check stops the export and leaves the previous backup intact. The completed ZIP is reopened for validation before it atomically replaces the selected destination. Automatic exports build their temporary ZIP outside the selected folder when the filesystem permits, so desktop sync services see only the validated final slot instead of uploading a temporary `.incremento-backup-*.zip` as an additional cloud file.
 
@@ -36,6 +37,10 @@ Manual **Export Now…** and automatic full backups both show an animated progre
 Manual exports build the Anki package, database snapshot, profile copy, and temporary ZIP in the selected destination folder. Automatic exports keep these work files together outside that folder only when the system temporary folder is on the same filesystem; an external-drive destination keeps this staging work on the external drive. MCP exports also build their package and ZIP beside their selected destination. An unavailable destination causes an error instead of falling back to the internal drive.
 
 Allow room for the temporary profile copy, Anki package and database snapshot **plus** the completed ZIP. An existing backup also remains on disk until its replacement has been validated. Normal completion and handled errors remove the work files; a crash or forced quit can leave them behind.
+
+The ZIP streams the validated database snapshot directly from disk. Its manifest records the sizes of the staged profile files, so subsequent edits to the originals do not invalidate the backup. If Incremento cannot read a profile subfolder during copying, it stops the export and preserves the previous backup.
+
+Native and MCP full backups capture the statistics file and the committed SQLite view together. In a native backup, the readable priority, progress, highlight and statistics exports and their manifest counts come from those captured files. Later changes to these records appear in a subsequent backup. Before replacing a previous ZIP, the native exporter also compares the archived profile file count and byte total with the staged copy.
 
 Older versions staged the full profile under the system temporary folder even when exporting to an external drive. On Linux this is usually `/tmp`, but a custom temporary-directory environment setting can select another location. After closing Anki, inspect that folder for `incremento_export_*` directories containing `all_decks.apkg`, `incremento.db`, and/or a `bundle/` profile copy. Remove only confirmed abandoned export directories to reclaim space. New versions use the same directory prefix in the staging location described above; an abandoned `.incremento-backup-*.zip` there can also be removed after closing Anki. Do not delete your original Anki profile or Incremento `user_files/` folder.
 

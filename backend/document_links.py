@@ -28,6 +28,14 @@ def _validate_position(scroll, point):
 
 
 def _identity(conn, card_id):
+    if type(card_id) is int and card_id > 0:
+        matches = conn.execute(
+            "SELECT content_id FROM content_items WHERE card_id=? AND card_id>0 LIMIT 2", (card_id,),
+        ).fetchall()
+        if len(matches) < 2:
+            return matches[0][0] if matches else None
+    # Cross-kind imports can share a card. Keep the old lookup and its planner
+    # choice so existing associations and reading history resolve the same key.
     row = conn.execute("SELECT content_id FROM content_items WHERE card_id=? LIMIT 1", (card_id,)).fetchone()
     return row[0] if row else None
 

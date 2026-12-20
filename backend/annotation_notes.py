@@ -104,6 +104,12 @@ class _NoteHTML(HTMLParser):
         suffix = ''
         if rendered == 'p' and dict(attrs).get('align') in ('left', 'center', 'right'):
             suffix = f' align="{dict(attrs)["align"]}"'
+        elif rendered == 'span':
+            color = re.fullmatch(r'color:\s*(#[0-9a-fA-F]{6});?', dict(attrs).get('style') or '')
+            if color:
+                suffix = f' style="color:{color[1].lower()}"'
+            else:
+                rendered = ''
         elif rendered == 'a':
             try:
                 href = normalize_external_http_url(dict(attrs).get('href'))

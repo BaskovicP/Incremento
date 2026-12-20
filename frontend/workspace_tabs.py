@@ -133,8 +133,13 @@ class WorkspaceTabs(QObject):
         return None
 
     def select(self, dock):
-        if not self._live(dock):
+        if not self._live(dock, include_focus=True):
             return False
+        focus = getattr(self.manager.main, '_incremento_document_focus', None)
+        if focus is not None and focus.dock is dock:
+            view = getattr(dock, '_view', focus.host)
+            view.setFocus(Qt.FocusReason.ShortcutFocusReason)
+            return True
         self.collapse_group(dock, False)
         dock.show()
         dock.raise_()
@@ -201,6 +206,7 @@ class WorkspaceTabs(QObject):
             return
         context = (self.manager._profile(), self.manager._generation)
         dialog = QDialog(self.manager.main)
+        dialog.setProperty("incrementoButtonHints", True)
         dialog.setWindowTitle(t('workspace_switch_tabs'))
         dialog.resize(520, 360)
         layout = QVBoxLayout(dialog)
@@ -228,7 +234,7 @@ class WorkspaceTabs(QObject):
         def filter_tabs(query=''):
             listing.clear()
             for dock in panes:
-                if not self._live(dock):
+                if not self._live(dock, include_focus=True):
                     continue
                 title, detail, icon = self.details(dock)
                 text = title + ' — ' + detail.replace('<br>', ' · ')
@@ -294,7 +300,7 @@ class WorkspaceTabs(QObject):
 
     def eventFilter(self, watched, event):
         if (isinstance(watched, QDockWidget) and event.type() == QEvent.Type.Close
-                and not self.suspended and self._live(watched)):
+                and not self.suspended and self._live(watched, include_focus=True)):
             profile, generation = self.manager._profile(), self._history_generation
             try:
                 entries = self.manager.capture_entries([watched])
@@ -306,6 +312,14 @@ class WorkspaceTabs(QObject):
                         and (sip.isdeleted(watched) or watched.isHidden())):
                     self._closed.append((profile, entry))
             QTimer.singleShot(0, retired)
+            capture_pdf_scroll = getattr(watched, '_capture_pdf_scroll', None)
+            if entry['kind'] == 'pdf' and callable(capture_pdf_scroll):
+                def captured(location):
+                    if (location and profile == self.manager._profile() == location['profile']
+                            and generation == self._history_generation
+                            and location['card_id'] == entry['card_id']):
+                        entry.update(page=location['page'], scroll=location['scroll_ratio'], zoom=location['zoom'])
+                capture_pdf_scroll(captured)
         return False
 
     def details(self, dock):
@@ -354,12 +368,14 @@ class WorkspaceTabs(QObject):
             self._icons[key] = QIcon(image)
         return title, ' · '.join(parts), self._icons[key]
 
-    def _live(self, dock):
+    def _live(self, dock, *, include_focus=False):
+        focus = getattr(self.manager.main, '_incremento_document_focus', None)
         return (not sip.isdeleted(self.manager.main)
                 and getattr(self.manager.main, '_incremento_workspace_layouts', None) is self.manager
-                and dock is not None and not sip.isdeleted(dock) and not dock.isHidden()
+                and dock is not None and not sip.isdeleted(dock)
+                and (not dock.isHidden() or (include_focus and focus is not None and focus.dock is dock))
                 and self.manager.is_workspace_pane(dock)
-                and self.manager.main.isAncestorOf(dock))
+                and dock.parentWidget() is self.manager.main)
 
     def _apply_title(self, dock):
         title = getattr(dock, '_workspace_tab_name', '') or dock._workspace_document_title
@@ -454,6 +470,7 @@ class WorkspaceTabs(QObject):
     def resize(self, dock):
         context = (self.manager._profile(), self.manager._generation)
         dialog = QDialog(self.manager.main)
+        dialog.setProperty("incrementoButtonHints", True)
         dialog.setWindowTitle(t('workspace_resize_tabs'))
         layout = QFormLayout(dialog)
         help_text = QLabel(t('workspace_tab_size_help'))
@@ -579,6 +596,7 @@ class WorkspaceTabs(QObject):
                 if owned and bar.tabsClosable():
                     bar.setTabsClosable(False)
                 if owned:
+                    bar.setProperty('incrementoButtonHints', False)
                     if bar.styleSheet() != bar._workspace_original_style:
                         bar.setStyleSheet(bar._workspace_original_style)
                     bar._workspace_colors.active = False
@@ -602,6 +620,8 @@ class WorkspaceTabs(QObject):
                 bar.tabBarClicked.connect(lambda index, b=bar: self._clicked(b, index))
                 bar._workspace_original_style = getattr(bar, '_workspace_original_style', bar.styleSheet())
                 bar._workspace_colors = _TabColors(self, bar)
+            if not bar.property('incrementoButtonHints'):
+                bar.setProperty('incrementoButtonHints', True)
             if not bar.tabsClosable():
                 bar.setTabsClosable(True)
             bar.setMovable(True)

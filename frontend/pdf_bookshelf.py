@@ -12,11 +12,12 @@ import sys
 import threading
 import unicodedata
 from collections import Counter, defaultdict, deque
-from collections.abc import Mapping
+from collections.abc import Container, Mapping
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from itertools import combinations
 from pathlib import Path
+from types import SimpleNamespace
 try:
     from .bounded_cache import ByteLRU, thumbnail_window
 except ImportError:
@@ -33,6 +34,7 @@ from aqt.qt import (
     QDialogButtonBox,
     QEvent,
     QHBoxLayout,
+    QHeaderView,
     QIcon,
     QImage,
     QImageReader,
@@ -58,12 +60,15 @@ from aqt.qt import (
     QStyledItemDelegate,
     QSplitter,
     QTimer,
+    QTreeWidget,
+    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
     Qt,
     qconnect,
 )
 from aqt.utils import askUser, tooltip
+from PyQt6 import sip
 from PyQt6.QtPdf import QPdfDocument
 try:
     from ..backend.i18n import t, tn
@@ -72,11 +77,13 @@ except ImportError:
 
 try:
     from ..backend.paths import get_active_profile as _active_profile
+    from ..backend.reading_queue import READING_QUEUES_KEY, rotate_reading_queue
     from ..backend import document_lists as _document_lists
     from ..backend import bookshelf_cover_cache as _cover_cache
     from ..backend.config_service import load_addon_config, save_addon_config, normalize_bookshelf_caption_fields
 except ImportError:
     from paths import get_active_profile as _active_profile
+    from reading_queue import READING_QUEUES_KEY, rotate_reading_queue
     import document_lists as _document_lists
     import bookshelf_cover_cache as _cover_cache
     from config_service import load_addon_config, save_addon_config, normalize_bookshelf_caption_fields
@@ -86,6 +93,8 @@ try:
         PDF_COVER_FIELD,
         PDF_NOTE_TYPE,
         pdf_storage_abspath,
+        plan_pdf_source_deletion,
+        unlink_planned_pdf_sources,
     )
     from ..backend.epub_manager import (
         EPUB_COVER_FIELD,
@@ -94,24 +103,30 @@ try:
         epub_storage_abspath,
     )
     from ..backend.media_review import (
+        inspect_document_attachments,
         linked_media_attachment_card_ids,
         load_media_review_tree_snapshot,
     )
     from ..backend.document_library import load_document_notes
     from ..backend.document_library_stats import load_document_statistics
     from ..backend.document_statistics import document_progress_from_collection
-    from ..backend.priority_manager import configured_priority_lower_is_more_important, get_all_priorities
+    from ..backend.priority_manager import configured_priority_lower_is_more_important, get_priorities, set_priorities
+    from ..backend.topic_scheduler import resolve_topic_card_classifier
 except ImportError:
-    from pdf_manager import PDF_COVER_FIELD, PDF_NOTE_TYPE, pdf_storage_abspath  # type: ignore
+    from pdf_manager import (  # type: ignore
+        PDF_COVER_FIELD, PDF_NOTE_TYPE, pdf_storage_abspath, plan_pdf_source_deletion, unlink_planned_pdf_sources,
+    )
     from epub_manager import EPUB_COVER_FIELD, EPUB_FILE_FIELD, EPUB_NOTE_TYPE, epub_storage_abspath  # type: ignore
     from media_review import (  # type: ignore
+        inspect_document_attachments,
         linked_media_attachment_card_ids,
         load_media_review_tree_snapshot,
     )
     from document_library import load_document_notes  # type: ignore
     from document_library_stats import load_document_statistics  # type: ignore
     from document_statistics import document_progress_from_collection  # type: ignore
-    from priority_manager import configured_priority_lower_is_more_important, get_all_priorities  # type: ignore
+    from priority_manager import configured_priority_lower_is_more_important, get_priorities, set_priorities  # type: ignore
+    from topic_scheduler import resolve_topic_card_classifier  # type: ignore
 
 try:
     from .file_shell import reveal_local_file
@@ -125,6 +140,8 @@ _SUMMARY_FIELDS = frozenset({"read_progress", "cards_created", "page_count"})
 _PREVIEW_HEIGHT = 220
 _TILE_WIDTH = 172
 _TILE_HEIGHT = 280
+_QUEUE_TILE_WIDTH = 144
+_QUEUE_COVER_SIZE = (76, 104)
 _REASON_ROW_HEIGHT = 170
 # UI-thread-only, shared across shelf dialogs; never persisted or unbounded.
 _THUMBNAIL_CACHE = ByteLRU(24 * 1024 * 1024)
@@ -132,6 +149,12 @@ _COVER_RENDER_VERSION = 1
 _KIND_ALL = "ALL"
 _KIND_PDF = "PDF"
 _KIND_EPUB = "EPUB"
+_LIBRARY_LIST_ORDER_KEY = "bookshelf_list_order_by_profile"
+_LIBRARY_FILTERS = (
+    ("all", "reader_library_all_books"),
+    ("unlisted", "reader_library_unlisted"),
+    ("no_reason", "reader_library_no_reason"),
+)
 _TAG_MODE_OR = "OR"
 _TAG_MODE_AND = "AND"
 _STATISTIC_SORTS = frozenset({"due", "reviews", "annotations"})
@@ -193,12 +216,19 @@ class _BookshelfEntry:
     list_ids: tuple[int, ...] = ()
     list_names: tuple[str, ...] = ()
 
+    @property
+    def library_key(self) -> tuple[str, str] | None:
+        try:
+            return _document_lists.document_key(self.kind, self.source_filename)
+        except ValueError:
+            return None
+
 
 def _with_library_details(entries, snapshot):
     names = dict(snapshot["lists"])
     result = []
     for entry in entries:
-        details = snapshot["books"].get((entry.kind.lower(), entry.source_filename), {})
+        details = snapshot["books"].get(entry.library_key, {})
         ids = tuple(details.get("list_ids", ()))
         result.append(replace(entry, saved_reason=details.get("reason", ""),
             saved_source=details.get("source", ""), list_ids=ids,
@@ -538,15 +568,6 @@ def _duplicate_fingerprint(entry: _BookshelfEntry) -> _DuplicateFingerprint:
     )
 
 
-def _bookshelf_duplicate_key(entry: _BookshelfEntry) -> tuple[str, str] | None:
-    """Return the strongest exact key retained for compatibility and tests."""
-    label = _bookshelf_origin_label(entry)
-    if not label:
-        label = _normalized_bookshelf_duplicate_label(entry.title)
-    kind = str(entry.kind or "").strip().upper()
-    return (kind, label) if kind and label else None
-
-
 def _duplicate_feature_weights(
     feature_sets: list[frozenset[str]],
 ) -> dict[str, float]:
@@ -560,23 +581,18 @@ def _duplicate_feature_weights(
     }
 
 
-def _weighted_duplicate_scores(
+def _weighted_duplicate_overlap(
     left: frozenset[str],
     right: frozenset[str],
     weights: dict[str, float],
 ) -> tuple[float, float]:
-    if not left or not right:
-        return 0.0, 0.0
+    """Return the shared weight and weighted Jaccard score."""
     intersection = left & right
-    union = left | right
+    if not intersection:
+        return 0.0, 0.0
     intersection_weight = sum(weights.get(feature, 1.0) for feature in intersection)
-    union_weight = sum(weights.get(feature, 1.0) for feature in union)
-    left_weight = sum(weights.get(feature, 1.0) for feature in left)
-    right_weight = sum(weights.get(feature, 1.0) for feature in right)
-    jaccard = intersection_weight / union_weight if union_weight else 0.0
-    smallest = min(left_weight, right_weight)
-    containment = intersection_weight / smallest if smallest else 0.0
-    return jaccard, containment
+    union_weight = sum(weights.get(feature, 1.0) for feature in left | right)
+    return intersection_weight, intersection_weight / union_weight
 
 
 def _duplicate_channel_matches(
@@ -605,22 +621,27 @@ def _duplicate_channel_matches(
     if min(len(left_label), len(right_label)) < 6:
         return False
 
-    token_jaccard, token_containment = _weighted_duplicate_scores(
-        left_tokens,
-        right_tokens,
-        token_weights,
-    )
-    trigram_jaccard, _trigram_containment = _weighted_duplicate_scores(
+    _, trigram_jaccard = _weighted_duplicate_overlap(
         left_trigrams,
         right_trigrams,
         trigram_weights,
     )
+    if trigram_jaccard < 0.45:
+        return False
+    token_overlap, token_jaccard = _weighted_duplicate_overlap(left_tokens, right_tokens, token_weights)
+    if token_jaccard >= 0.72:
+        return True
+    token_containment = 0.0
+    if token_overlap:
+        token_containment = token_overlap / min(
+            sum(token_weights.get(feature, 1.0) for feature in left_tokens),
+            sum(token_weights.get(feature, 1.0) for feature in right_tokens),
+        )
     length_ratio = min(len(left_label), len(right_label)) / max(
         len(left_label), len(right_label)
     )
     return bool(
-        (token_jaccard >= 0.72 and trigram_jaccard >= 0.45)
-        or (
+        (
             token_containment >= 0.88
             and trigram_jaccard >= 0.52
             and length_ratio >= 0.45
@@ -661,12 +682,36 @@ class _DuplicateMatches(Mapping):
     def __len__(self):
         return len(self.members)
 
+    def __contains__(self, card_id):
+        return card_id in self.members
+
     def __getitem__(self, card_id):
         index = self.members[card_id]
         peers = set(self.fuzzy.get(index, ()))
         peers.update(self.groups.get(index, ()))
         peers.discard(index)
         return tuple(self.entries[peer] for peer in sorted(peers))
+
+    def without_cards(self, card_ids: set[int]):
+        """Prune cached candidates without reopening PDFs or expanding shared groups."""
+        removed = {self.members[card_id] for card_id in self.members.keys() & card_ids}
+        if not removed:
+            return self
+        fuzzy = {}
+        for index, peers in self.fuzzy.items():
+            if index not in removed and (remaining := peers - removed):
+                fuzzy[index] = remaining
+        groups = {}
+        remaining_groups = {}
+        for index, group in self.groups.items():
+            if index in removed:
+                continue
+            key = id(group)
+            if key not in remaining_groups:
+                remaining_groups[key] = tuple(peer for peer in group if peer not in removed)
+            if len(remaining_groups[key]) > 1:
+                groups[index] = remaining_groups[key]
+        return _DuplicateMatches(self.entries, fuzzy, groups)
 
 
 def _bookshelf_duplicate_matches(
@@ -792,13 +837,12 @@ def _bookshelf_duplicate_matches(
     for left_index, right_index in candidate_pairs:
         if left_index in origin_groups and origin_groups[left_index] is origin_groups.get(right_index):
             continue
-        if right_index in matches.get(left_index, set()):
+        if left_index in matches and right_index in matches[left_index]:
             continue
         left = fingerprints[left_index]
         right = fingerprints[right_index]
-        if left.kind != right.kind:
-            continue
-        title_match = _duplicate_channel_matches(
+        # Candidate pairs share a feature bucket, so their formats already match.
+        if _duplicate_channel_matches(
             left.title,
             right.title,
             left.title_tokens,
@@ -809,8 +853,7 @@ def _bookshelf_duplicate_matches(
             right.title_numbers,
             title_token_weights,
             title_trigram_weights,
-        )
-        origin_match = _duplicate_channel_matches(
+        ) or _duplicate_channel_matches(
             left.origin,
             right.origin,
             left.origin_tokens,
@@ -822,8 +865,7 @@ def _bookshelf_duplicate_matches(
             origin_token_weights,
             origin_trigram_weights,
             exact_origin=True,
-        )
-        metadata_match = _duplicate_channel_matches(
+        ) or _duplicate_channel_matches(
             left.metadata_title,
             right.metadata_title,
             left.metadata_tokens,
@@ -834,51 +876,10 @@ def _bookshelf_duplicate_matches(
             right.metadata_numbers,
             metadata_token_weights,
             metadata_trigram_weights,
-        )
-        if title_match or origin_match or metadata_match:
+        ):
             link(left_index, right_index)
 
     return _DuplicateMatches(entries, matches, origin_groups)
-
-
-def _bookshelf_duplicate_groups(
-    entries: list[_BookshelfEntry],
-) -> tuple[tuple[_BookshelfEntry, ...], ...]:
-    """Return connected candidate groups in the shelf's stable order."""
-    matches = _bookshelf_duplicate_matches(entries)
-    entries_by_card = {entry.card_id: entry for entry in entries}
-    order = {entry.card_id: index for index, entry in enumerate(entries)}
-    visited: set[int] = set()
-    groups: list[tuple[_BookshelfEntry, ...]] = []
-    for entry in entries:
-        if entry.card_id in visited or entry.card_id not in matches:
-            continue
-        pending = [entry.card_id]
-        component: set[int] = set()
-        while pending:
-            card_id = pending.pop()
-            if card_id in component:
-                continue
-            component.add(card_id)
-            pending.extend(
-                candidate.card_id for candidate in matches.get(card_id, ())
-            )
-        visited.update(component)
-        group = tuple(
-            entries_by_card[card_id]
-            for card_id in sorted(component, key=order.__getitem__)
-            if card_id in entries_by_card
-        )
-        if len(group) > 1:
-            groups.append(group)
-    return tuple(groups)
-
-
-def _bookshelf_duplicate_entries(
-    entries: list[_BookshelfEntry],
-) -> list[_BookshelfEntry]:
-    matched_card_ids = set(_bookshelf_duplicate_matches(entries))
-    return [entry for entry in entries if entry.card_id in matched_card_ids]
 
 
 def _bookshelf_note_ids(entries: list[_BookshelfEntry]) -> tuple[int, ...]:
@@ -894,28 +895,6 @@ def _bookshelf_note_ids(entries: list[_BookshelfEntry]) -> tuple[int, ...]:
         note_ids.append(note_id)
         seen.add(note_id)
     return tuple(note_ids)
-
-
-def _bookshelf_attached_card_ids(
-    addon_dir: str,
-    profile: str,
-    entries: list[_BookshelfEntry],
-    *,
-    col,
-) -> tuple[int, ...]:
-    """Return distinct live cards linked through canonical attachment data."""
-    attached_by_document = _bookshelf_attachment_card_ids_by_document(
-        addon_dir,
-        profile,
-        entries,
-        col=col,
-    )
-    attached = {
-        card_id
-        for card_ids in attached_by_document.values()
-        for card_id in card_ids
-    }
-    return tuple(sorted(attached))
 
 
 def _bookshelf_attachment_card_ids_by_document(
@@ -1025,6 +1004,10 @@ def _bookshelf_summary_text(summary, fields=None, entry=None, *, reason_view=Fal
 class _BookshelfItemDelegate(QStyledItemDelegate):
     """Paint attachment status above Qt's cover/selection rendering."""
 
+    def __init__(self, parent, *, compact_covers: bool = False):
+        super().__init__(parent)
+        self._compact_covers = compact_covers
+
     def paint(self, painter, option, index) -> None:
         entry = index.data(Qt.ItemDataRole.UserRole)
         custom_icon_rect = self._paint_book(painter, option, index, entry) if isinstance(entry, _BookshelfEntry) else None
@@ -1104,8 +1087,11 @@ class _BookshelfItemDelegate(QStyledItemDelegate):
         initialized = QStyleOptionViewItem(option)
         self.initStyleOption(initialized, index)
         view = initialized.widget
-        reason_view = view is not None and view.viewMode() == QListView.ViewMode.ListMode
+        reason_view = not self._compact_covers and view is not None and view.viewMode() == QListView.ViewMode.ListMode
         rect = initialized.rect.adjusted(4, 4, -4, -4)
+        if self._compact_covers:
+            rect.setWidth(min(rect.width(), _QUEUE_TILE_WIDTH))
+            rect.moveCenter(initialized.rect.center())
         palette = initialized.palette
         base = palette.color(QPalette.ColorRole.Base)
         accent = palette.color(QPalette.ColorRole.Highlight)
@@ -1122,8 +1108,9 @@ class _BookshelfItemDelegate(QStyledItemDelegate):
             painter.setBrush(background)
             painter.setPen(QPen(accent if selected else palette.color(QPalette.ColorRole.Mid), 1.5 if selected else .5))
             painter.drawRoundedRect(rect.adjusted(1, 1, -1, -1), 7, 7)
+            cover_width, cover_height = _QUEUE_COVER_SIZE if self._compact_covers else (100, 138)
             icon_rect = (QRect(rect.left()+10, rect.top()+12, 44, 66) if reason_view else
-                         QRect(rect.center().x()-50, rect.top()+12, 100, 138))
+                         QRect(rect.center().x()-cover_width//2, rect.top()+12, cover_width, cover_height))
             pixmap = initialized.icon.pixmap(icon_rect.size())
             # QIcon returns physical pixels at the screen's device pixel ratio.
             # Layout and drawPixmap's target rectangle use logical coordinates.
@@ -1183,20 +1170,133 @@ class _BookshelfItemDelegate(QStyledItemDelegate):
 def _bookshelf_delete_confirmation(
     *,
     document_count: int,
-    attached_card_count: int,
     keep_one: bool,
+    source_files=(),
 ) -> str:
-    confirmation = (
-        tn("reader_bookshelf_delete_others_confirm", document_count)
-        if keep_one
-        else t("reader_bookshelf_delete_confirm")
-    )
-    if attached_card_count > 0:
-        confirmation += "\n\n" + tn(
-            "reader_bookshelf_delete_attached_warning",
-            attached_card_count,
+    if source_files:
+        from PyQt6.QtCore import QLocale
+
+        size = QLocale().formattedDataSize(sum(item.size for item in source_files), 1, QLocale.DataSizeFormat.DataSizeSIFormat)
+        return tn("reader_bookshelf_delete_pdf_sources_confirm", len(source_files), size=size)
+    if keep_one:
+        return tn("reader_bookshelf_delete_others_confirm", document_count)
+    if document_count > 1:
+        return tn("reader_bookshelf_delete_selected_confirm", document_count)
+    return t("reader_bookshelf_delete_confirm")
+
+
+class _BookshelfDeleteDialog(QDialog):
+    def __init__(self, parent, *, document_count: int, permanent: bool):
+        super().__init__(parent)
+        self.setObjectName("bookshelfDeleteReview")
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.setWindowTitle(t("reader_bookshelf_delete_review_title"))
+        self.resize(760, 460)
+        self._closed = False
+        qconnect(self.finished, self._mark_closed)
+
+        layout = QVBoxLayout(self)
+        self._summary = QLabel(t("reader_bookshelf_checking_attached_cards"))
+        self._summary.setWordWrap(True)
+        layout.addWidget(self._summary)
+        self._tree = QTreeWidget()
+        self._tree.setAccessibleName(t("reader_bookshelf_delete_review_title"))
+        self._tree.setHeaderLabels([t("reader_bookshelf_delete_review_document_card"),
+                                    t("reader_type"), t("reader_position"), t("reader_details")])
+        self._tree.setUniformRowHeights(True)
+        self._tree.header().setStretchLastSection(False)
+        self._tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self._tree.header().setResizeContentsPrecision(60)
+        for column in (1, 2, 3):
+            self._tree.header().setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+        layout.addWidget(self._tree, 1)
+        self._impact = QLabel()
+        self._impact.setWordWrap(True)
+        layout.addWidget(self._impact)
+
+        buttons = QDialogButtonBox(self)
+        self._delete = buttons.addButton(
+            t("reader_delete") if permanent else tn("reader_bookshelf_delete_review_action", document_count),
+            QDialogButtonBox.ButtonRole.DestructiveRole,
         )
-    return confirmation
+        self._delete.setObjectName("bookshelfConfirmDelete")
+        self._delete.setAutoDefault(False)
+        self._delete.setEnabled(False)
+        cancel = buttons.addButton(t("reader_cancel"), QDialogButtonBox.ButtonRole.RejectRole)
+        cancel.setDefault(True)
+        cancel.setFocus()
+        qconnect(self._delete.clicked, self.accept)
+        qconnect(buttons.rejected, self.reject)
+        layout.addWidget(buttons)
+
+    def _mark_closed(self, _result: int) -> None:
+        self._closed = True
+
+    def accept(self) -> None:
+        if self._delete.isEnabled():
+            super().accept()
+
+    def show_failure(self, message: str) -> None:
+        self._summary.setText(message)
+
+    def show_review(self, targets, rows_by_document, *, deleted_notes: set[int], impact: str, file_count: int) -> None:
+        try:
+            from .media_review_dialog import media_position_label
+            from .render_batches import build_in_batches
+        except ImportError:
+            from media_review_dialog import media_position_label
+            from render_batches import build_in_batches
+
+        occurrences = Counter(row["card_id"] for rows in rows_by_document.values() for row in rows)
+        includes_selected = any(row["note_id"] in deleted_notes for rows in rows_by_document.values() for row in rows)
+        if includes_selected:
+            summary = (tn("reader_bookshelf_delete_review_card_count", len(occurrences)) + "\n"
+                       + t("reader_bookshelf_delete_review_selected_warning"))
+        else:
+            summary = (tn("reader_bookshelf_delete_attached_warning", len(occurrences)) if occurrences
+                       else tn("reader_bookshelf_delete_review_card_count", 0))
+        self._summary.setText(summary)
+        self._impact.setText(impact)
+        if file_count:
+            self._delete.setText(tn("reader_bookshelf_delete_review_permanent_action", file_count))
+
+        first_book = None
+
+        def tree_items():
+            for entry in targets:
+                rows = rows_by_document[entry.card_id]
+                yield None, [entry.title, "", "", tn("reader_bookshelf_delete_review_card_count", len(rows))]
+                for row in rows:
+                    yield entry.kind.casefold(), row
+
+        def render(pair) -> None:
+            nonlocal parent_item, first_book
+            kind, row = pair
+            if kind is None:
+                parent_item = QTreeWidgetItem(self._tree, row)
+                font = self._tree.font()
+                font.setBold(True)
+                parent_item.setFont(0, font)
+                parent_item.setToolTip(0, row[0])
+                return
+            label = row["card_label"]
+            details = []
+            if occurrences[row["card_id"]] > 1:
+                details.append(t("reader_bookshelf_delete_review_shared"))
+            if row["note_id"] in deleted_notes:
+                details.append(t("reader_bookshelf_delete_review_selected_card"))
+            item = QTreeWidgetItem(parent_item, [
+                label, t("reader_topic") if row["is_topic"] else t("reader_item"),
+                media_position_label(kind, row["media_position"]), " · ".join(details),
+            ])
+            item.setToolTip(0, label)
+            if first_book is None:
+                first_book = parent_item
+                first_book.setExpanded(True)
+
+        parent_item = None
+        build_in_batches(tree_items(), render, valid=lambda: not self._closed and not sip.isdeleted(self),
+                         done=lambda: self._delete.setEnabled(True))
 
 
 def _without_bookshelf_notes(
@@ -1265,16 +1365,7 @@ def _load_bookshelf_entries(
 ) -> list[_BookshelfEntry]:
     """Return every live PDF/EPUB note, including suspended reading cards."""
     col = collection or mw.col
-    try:
-        captured_profile = (
-            str(profile)
-            if profile is not None
-            else str(_active_profile() or "")
-        )
-        all_priorities = get_all_priorities(addon_dir, captured_profile)
-    except Exception:
-        all_priorities = {}
-
+    captured_profile = str(profile) if profile is not None else str(_active_profile() or "")
     entries: list[_BookshelfEntry] = []
     note_specs = (
         (PDF_NOTE_TYPE, _KIND_PDF, PDF_COVER_FIELD, "PDF_Filename"),
@@ -1299,12 +1390,19 @@ def _load_bookshelf_entries(
                     kind=kind,
                     cover_filename=note.fields.get(cover_field, "").strip(),
                     source_filename=note.fields.get(source_field, "").strip(),
-                    priority=all_priorities.get(card_id),
                     tags=_note_tags(note.tags),
                     note_id=note.note_id,
                 )
             )
 
+    if not entries:
+        return []
+    try:
+        priorities = get_priorities(addon_dir, captured_profile, (entry.card_id for entry in entries))
+        entries = [replace(entry, priority=priorities[entry.card_id]) if entry.card_id in priorities else entry
+                   for entry in entries]
+    except Exception:
+        pass
     try:
         entries = _with_library_details(entries, _document_lists.load_document_library(addon_dir, captured_profile))
     except Exception:
@@ -1346,7 +1444,7 @@ def _filter_bookshelf_entries(
     tag_query: str = "",
     tag_mode: str = _TAG_MODE_OR,
     duplicates_only: bool = False,
-    duplicate_card_ids: set[int] | None = None,
+    duplicate_card_ids: Container[int] | None = None,
     missing_files_only: bool = False,
     missing_pdf_card_ids: set[int] | None = None,
     library_scope: str | int = "all",
@@ -1359,14 +1457,8 @@ def _filter_bookshelf_entries(
         if str(tag_mode or "").strip().upper() == _TAG_MODE_AND
         else _TAG_MODE_OR
     )
-    if not duplicates_only:
-        active_duplicate_card_ids: set[int] = set()
-    elif duplicate_card_ids is None:
-        active_duplicate_card_ids = {
-            entry.card_id for entry in _bookshelf_duplicate_entries(entries)
-        }
-    else:
-        active_duplicate_card_ids = set(duplicate_card_ids)
+    if duplicate_card_ids is None:
+        duplicate_card_ids = _bookshelf_duplicate_matches(entries) if duplicates_only else ()
 
     def matches_tags(entry: _BookshelfEntry) -> bool:
         if not requested_tags:
@@ -1390,7 +1482,7 @@ def _filter_bookshelf_entries(
              or library_scope == "no_reason" and not entry.saved_reason.strip()
              or isinstance(library_scope, int) and library_scope in entry.list_ids)
         and matches_tags(entry)
-        and (not duplicates_only or entry.card_id in active_duplicate_card_ids)
+        and (not duplicates_only or entry.card_id in duplicate_card_ids)
         and (not missing_files_only or (
             entry.kind == _KIND_PDF and entry.card_id in (missing_pdf_card_ids or ())
         ))
@@ -1530,6 +1622,24 @@ def _image_from_cached_pixels(pixels):
     return QImage(data, width, height, width * 4, QImage.Format.Format_RGBA8888).copy()
 
 
+class _LibrarySidebar(QListWidget):
+    def _over_pinned_filter(self, event) -> bool:
+        item = self.itemAt(event.position().toPoint())
+        return item is not None and isinstance(item.data(Qt.ItemDataRole.UserRole), str)
+
+    def dragMoveEvent(self, event) -> None:
+        if self._over_pinned_filter(event):
+            event.ignore()
+        else:
+            super().dragMoveEvent(event)
+
+    def dropEvent(self, event) -> None:
+        if self._over_pinned_filter(event):
+            event.ignore()
+        else:
+            super().dropEvent(event)
+
+
 class _DocumentBookshelfDialog(QDialog):
     """A searchable, progressively loaded grid of PDF and EPUB covers."""
 
@@ -1555,10 +1665,14 @@ class _DocumentBookshelfDialog(QDialog):
         self._caption_fields = normalize_bookshelf_caption_fields(config.get("bookshelf_caption_fields"))
         self._selection_only = bool(selection_only)
         self._reference_mode = "main"
+        self._queued_entry: _BookshelfEntry | None = None
         try:
             self._profile = str(_active_profile() or "")
         except Exception:
             self._profile = ""
+        sort_preferences = config.get("bookshelf_sort_by_profile", {}).get(self._profile, {})
+        self._queue_ids = config.get(READING_QUEUES_KEY, {}).get(self._profile, [])
+        self._random_seed = sort_preferences.get("random_seed", 0)
         self._entries = (
             list(entries)
             if entries is not None
@@ -1568,17 +1682,19 @@ class _DocumentBookshelfDialog(QDialog):
         self._book_drafts: dict[tuple[str, str], dict] = {}
         self._book_current_key = None
         self._library_scope: str | int = "all"
-        self._library_lists = []
+        self._library_lists: list[tuple[int, str]] = []
+        self._library_list_order = config.get(_LIBRARY_LIST_ORDER_KEY, {}).get(self._profile, [])
         self._list_update_pending = False
         self._selection_revision = 0
         self._selection_restore_ids: set[int] = set()
         self._thumbnail_generation = 0
-        self._thumbnail_queue: deque[tuple[QListWidgetItem, _BookshelfEntry]] = deque()
+        self._thumbnail_queue: deque[_BookshelfEntry] = deque()
         self._thumbnail_cache = _THUMBNAIL_CACHE
-        self._thumbnail_visible = set()
+        self._thumbnail_visible: dict[int, QListWidgetItem] = {}
+        self._queue_thumbnail_visible: dict[int, QListWidgetItem] = {}
         self._thumbnail_attempted = set()
         self._thumbnail_busy = False
-        self._duplicate_matches: dict[int, tuple[_BookshelfEntry, ...]] = {}
+        self._duplicate_matches: Mapping[int, tuple[_BookshelfEntry, ...]] = {}
         self._attachment_counts = {
             int(card_id): max(0, int(count or 0))
             for card_id, count in dict(attachment_counts or {}).items()
@@ -1589,6 +1705,8 @@ class _DocumentBookshelfDialog(QDialog):
         self._attachment_scan_generation = 0
         self._delete_check_in_progress = False
         self._pdf_metadata_cancelled = threading.Event()
+        # Parent teardown and a failed exec() can destroy the dialog without finished().
+        self.destroyed.connect(self._pdf_metadata_cancelled.set)
         self._missing_files_cancelled = threading.Event()
         self._missing_pdf_card_ids: set[int] | None = None
         self._missing_files_pending = False
@@ -1655,8 +1773,11 @@ class _DocumentBookshelfDialog(QDialog):
         qconnect(new_list.clicked, self._create_library_list)
         side_heading.addWidget(new_list)
         side_layout.addLayout(side_heading)
-        self._list_sidebar = QListWidget()
+        self._list_sidebar = _LibrarySidebar()
         self._list_sidebar.setAccessibleName(t("reader_library_lists"))
+        self._list_sidebar.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        self._list_sidebar.setDragDropOverwriteMode(False)
+        self._list_sidebar.model().rowsMoved.connect(self._library_lists_reordered, Qt.ConnectionType.QueuedConnection)
         self._list_sidebar.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         qconnect(self._list_sidebar.currentItemChanged, self._library_scope_changed)
         qconnect(self._list_sidebar.customContextMenuRequested, self._library_list_menu)
@@ -1726,10 +1847,12 @@ class _DocumentBookshelfDialog(QDialog):
             ("random", "reader_bookshelf_sort_random"),
         ):
             self._sort_combo.addItem(t(key), mode)
+        self._sort_combo.setCurrentIndex(self._sort_combo.findData(sort_preferences.get("mode", "title")))
         self._sort_combo.setAccessibleName(t("reader_bookshelf_sort_by"))
         self._sort_combo.setToolTip(t("reader_bookshelf_sort_hint"))
         sort_row.addWidget(self._sort_combo)
         self._reverse_sort_cb = QCheckBox(t("reader_bookshelf_reverse_order"))
+        self._reverse_sort_cb.setChecked(sort_preferences.get("reverse", False))
         sort_row.addWidget(self._reverse_sort_cb)
         self._shuffle_button = QPushButton(t("reader_bookshelf_shuffle_again"))
         self._shuffle_button.setEnabled(False)
@@ -1909,7 +2032,9 @@ class _DocumentBookshelfDialog(QDialog):
         details_layout.addLayout(save_row)
         details_layout.addStretch(1)
         self._splitter.addWidget(details_panel)
-        self._splitter.setSizes([170, 790, 310])
+        if not self._selection_only:
+            self._setup_reading_queue(heading)
+        self._splitter.setSizes([170, 790, 310, 270] if not self._selection_only else [170, 790, 310])
         details_panel.hide()
         qconnect(self._details_button.toggled, details_panel.setVisible)
 
@@ -1922,6 +2047,9 @@ class _DocumentBookshelfDialog(QDialog):
         self._thumbnail_timer.setInterval(80)
         qconnect(self._thumbnail_timer.timeout, self._prioritize_thumbnails)
         qconnect(self._list.verticalScrollBar().valueChanged, lambda _value: self._thumbnail_timer.start())
+        if not self._selection_only:
+            qconnect(self._queue_list.verticalScrollBar().valueChanged, lambda _value: self._thumbnail_timer.start())
+            qconnect(self._queue_button.toggled, lambda _visible: self._thumbnail_timer.start())
         qconnect(self._search.textChanged, lambda _text: self._filter_timer.start())
         qconnect(self._kind_combo.currentIndexChanged, self._refresh)
         qconnect(self._view_combo.currentIndexChanged, self._refresh)
@@ -1956,8 +2084,190 @@ class _DocumentBookshelfDialog(QDialog):
 
         self._update_duplicate_filter_state()
         self._reload_library_lists()
-        self._refresh()
+        self._sort_changed(remember=False)
         self._search.setFocus()
+
+    def _setup_reading_queue(self, heading) -> None:
+        self._queue_button = QPushButton()
+        self._queue_button.setCheckable(True)
+        self._queue_button.setAutoDefault(False)
+        heading.addWidget(self._queue_button)
+
+        self._queue_panel = QWidget()
+        self._queue_panel.setMinimumWidth(240)
+        layout = QVBoxLayout(self._queue_panel)
+        self._queue_hint = QLabel()
+        self._queue_hint.setWordWrap(True)
+        layout.addWidget(self._queue_hint)
+
+        self._queue_next_button = QPushButton(t("reader_bookshelf_queue_next"))
+        self._queue_next_button.setAutoDefault(False)
+        qconnect(self._queue_next_button.clicked, lambda: self._accept_queue_item(self._queue_list.item(0)))
+        layout.addWidget(self._queue_next_button)
+
+        self._queue_add_button = QPushButton(t("reader_bookshelf_queue_add"))
+        self._queue_add_button.setAutoDefault(False)
+        qconnect(self._queue_add_button.clicked, self._add_to_reading_queue)
+        layout.addWidget(self._queue_add_button)
+
+        self._queue_list = QListWidget()
+        self._queue_list.setAccessibleName(t("reader_bookshelf_queue_title"))
+        self._queue_list.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        self._queue_list.setDragDropOverwriteMode(False)
+        self._queue_list.setUniformItemSizes(True)
+        self._queue_list.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self._queue_list.setSpacing(4)
+        self._queue_list.setItemDelegate(_BookshelfItemDelegate(self._queue_list, compact_covers=True))
+        self._queue_list.model().rowsMoved.connect(self._queue_reordered, Qt.ConnectionType.QueuedConnection)
+        qconnect(self._queue_list.currentRowChanged, self._update_queue_actions)
+        qconnect(self._queue_list.itemDoubleClicked, self._accept_queue_item)
+
+        manage = QHBoxLayout()
+        self._queue_up_button = QPushButton()
+        self._queue_down_button = QPushButton()
+        for button, icon, key, offset in (
+            (self._queue_up_button, QStyle.StandardPixmap.SP_ArrowUp, "reader_bookshelf_queue_up", -1),
+            (self._queue_down_button, QStyle.StandardPixmap.SP_ArrowDown, "reader_bookshelf_queue_down", 1),
+        ):
+            # Keep localized labels available even where only icons fit.
+            button.setIcon(button.style().standardIcon(icon))
+            label = t(key)
+            button.setToolTip(label)
+            button.setAccessibleName(label)
+            button.setAutoDefault(False)
+            qconnect(button.clicked, lambda _checked=False, step=offset: self._move_queue_item(step))
+            manage.addWidget(button)
+        self._queue_remove_button = QPushButton(t("common_remove"))
+        self._queue_remove_button.setAutoDefault(False)
+        qconnect(self._queue_remove_button.clicked, self._remove_queue_item)
+        manage.addWidget(self._queue_remove_button, 1)
+        layout.addLayout(manage)
+        layout.addWidget(self._queue_list, 1)
+
+        self._splitter.addWidget(self._queue_panel)
+        self._splitter.setCollapsible(self._splitter.indexOf(self._queue_panel), False)
+        qconnect(self._queue_button.toggled, self._queue_panel.setVisible)
+        self._queue_button.setChecked(bool(self._queue_ids))
+        self._queue_panel.setVisible(self._queue_button.isChecked())
+
+    def _refresh_reading_queue(self) -> None:
+        if self._selection_only:
+            return
+        selected = self._queue_list.currentItem()
+        selected_id = selected.data(Qt.ItemDataRole.UserRole).card_id if selected is not None else None
+        queued = set(self._queue_ids)
+        self._queue_entries = {entry.card_id: entry for entry in self._entries if entry.card_id in queued} if queued else {}
+        self._queue_thumbnail_visible.clear()
+        self._queue_list.clear()
+        row_size = QSize(_QUEUE_TILE_WIDTH, _QUEUE_COVER_SIZE[1] + 38 + 2 * self._queue_list.fontMetrics().height())
+        placeholder = self.style().standardIcon(QStyle.StandardPixmap.SP_FileIcon)
+        for card_id in self._queue_ids:
+            entry = self._queue_entries.get(card_id)
+            if entry is None:
+                continue
+            item = QListWidgetItem(placeholder, entry.title)
+            tooltip_text = t("reader_bookshelf_basic_tooltip", title=entry.title, kind=entry.kind)
+            item.setToolTip("<qt>" + html.escape(tooltip_text).replace("\n", "<br>") + "</qt>")
+            item.setData(Qt.ItemDataRole.UserRole, entry)
+            item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsDropEnabled)
+            item.setSizeHint(row_size)
+            self._queue_list.addItem(item)
+            if card_id == selected_id:
+                self._queue_list.setCurrentItem(item)
+        count = self._queue_list.count()
+        self._queue_button.setText(t("reader_bookshelf_queue_toggle", count=count))
+        self._queue_hint.setText(t("reader_bookshelf_queue_hint") if count else t("reader_bookshelf_queue_empty"))
+        self._update_queue_actions()
+        if self._queue_list.isVisible():
+            self._thumbnail_timer.start()
+
+    def _update_queue_actions(self, *_args) -> None:
+        if self._selection_only:
+            return
+        row, count = self._queue_list.currentRow(), self._queue_list.count()
+        self._queue_next_button.setEnabled(count > 0)
+        self._queue_up_button.setEnabled(row > 0)
+        self._queue_down_button.setEnabled(0 <= row < count - 1)
+        self._queue_remove_button.setEnabled(row >= 0)
+        self._queue_add_button.setEnabled(any(
+            entry.card_id not in self._queue_entries and entry.source_filename
+            for entry in self._selected_library_entries()
+        ))
+
+    def _save_reading_queue(self, order: list[int]) -> None:
+        if order == self._queue_ids or not self._profile or self._profile != _active_profile():
+            return
+        parent = self if self.isVisible() else mw
+        try:
+            config = load_addon_config(mw.addonManager, _ADDON_PKG)
+            saved = config[READING_QUEUES_KEY]
+            current = saved.get(self._profile, [])
+            if current != self._queue_ids:
+                self._queue_ids = current
+                tooltip(t("reader_bookshelf_queue_changed"), parent=parent)
+                return
+            save_addon_config(mw.addonManager, _ADDON_PKG, {
+                **config, READING_QUEUES_KEY: {**saved, self._profile: order},
+            })
+            self._queue_ids = order
+        except Exception:
+            tooltip(t("settings_save_failed"), parent=parent)
+
+    def _add_to_reading_queue(self) -> None:
+        if not self._library_current():
+            return
+        queued = set(self._queue_ids)
+        added = [entry.card_id for entry in self._selected_library_entries()
+                 if entry.source_filename and entry.card_id not in queued]
+        self._save_reading_queue(self._queue_ids + added)
+        self._refresh_reading_queue()
+
+    def _queue_reordered(self, *_args) -> None:
+        if not self._library_current():
+            return
+        order = [self._queue_list.item(row).data(Qt.ItemDataRole.UserRole).card_id for row in range(self._queue_list.count())]
+        # Keep removed Anki documents recoverable through Anki Undo.
+        order.extend(card_id for card_id in self._queue_ids if card_id not in self._queue_entries)
+        self._save_reading_queue(order)
+        if order != self._queue_ids:
+            self._refresh_reading_queue()
+        else:
+            self._update_queue_actions()
+            self._thumbnail_timer.start()
+
+    def _move_queue_item(self, offset: int) -> None:
+        row = self._queue_list.currentRow()
+        target = row + offset
+        if row >= 0 and 0 <= target < self._queue_list.count():
+            item = self._queue_list.takeItem(row)
+            self._queue_list.insertItem(target, item)
+            self._queue_list.setCurrentItem(item)
+            self._queue_reordered()
+
+    def _remove_queue_item(self) -> None:
+        item = self._queue_list.currentItem()
+        if item is not None and self._library_current():
+            card_id = item.data(Qt.ItemDataRole.UserRole).card_id
+            self._save_reading_queue([queued for queued in self._queue_ids if queued != card_id])
+            self._refresh_reading_queue()
+
+    def _accept_queue_item(self, item: QListWidgetItem | None) -> None:
+        if item is None or not self._library_current():
+            return
+        entry = item.data(Qt.ItemDataRole.UserRole)
+        if not _bookshelf_source_path(entry, profile=self._profile):
+            tooltip(t("reader_bookshelf_queue_unavailable"), parent=self)
+            return
+        self._queued_entry = entry
+        self._reference_mode = "queue"
+        self.accept()
+        if self.result() != QDialog.DialogCode.Accepted:
+            self._queued_entry = None
+            self._reference_mode = "main"
+
+    def advance_reading_queue(self, card_id: int) -> None:
+        """Rotate only after the selected reader has opened."""
+        self._save_reading_queue(rotate_reading_queue(self._queue_ids, card_id))
 
     def _configure_display(self, *_args) -> None:
         if not self._library_current():
@@ -2007,7 +2317,9 @@ class _DocumentBookshelfDialog(QDialog):
 
     def _reload_library_lists(self) -> None:
         try:
-            self._library_lists = _document_lists.get_document_lists(self._addon_dir, self._profile)
+            lists = _document_lists.get_document_lists(self._addon_dir, self._profile)
+            positions = {list_id: index for index, list_id in enumerate(self._library_list_order)}
+            self._library_lists = sorted(lists, key=lambda item: positions.get(item[0], len(positions)))
             self._library_available = True
         except Exception:
             self._library_available = False
@@ -2016,20 +2328,19 @@ class _DocumentBookshelfDialog(QDialog):
         self._entries = [replace(e, list_names=tuple(names[i] for i in e.list_ids if i in names))
                          for e in self._entries]
         self._refresh_library_sidebar()
+        self._refresh_reading_queue()
 
     def _refresh_library_sidebar(self) -> None:
         if not hasattr(self, "_list_sidebar"):
             return
         self._list_sidebar.blockSignals(True)
         self._list_sidebar.clear()
-        scopes = [("all", t("reader_library_all_books")),
-                  ("unlisted", t("reader_library_unlisted")),
-                  ("no_reason", t("reader_library_no_reason")), *self._library_lists]
+        scopes = [(scope, t(label)) for scope, label in _LIBRARY_FILTERS] + self._library_lists
         if self._library_scope not in dict(scopes):
             self._library_scope = "all"
         counts = defaultdict(set)
         for entry in self._entries:
-            identity = (entry.kind, entry.source_filename or str(entry.card_id))
+            identity = entry.library_key or entry.card_id
             for scope in ("all", *entry.list_ids):
                 counts[scope].add(identity)
             if not entry.list_ids:
@@ -2040,10 +2351,47 @@ class _DocumentBookshelfDialog(QDialog):
             count = len(counts[scope])
             item = QListWidgetItem(f"{name}  {count}")
             item.setData(Qt.ItemDataRole.UserRole, scope)
+            flags = item.flags() & ~Qt.ItemFlag.ItemIsDropEnabled
+            if isinstance(scope, str):
+                flags &= ~Qt.ItemFlag.ItemIsDragEnabled
+            item.setFlags(flags)
             self._list_sidebar.addItem(item)
             if scope == self._library_scope:
                 self._list_sidebar.setCurrentItem(item)
         self._list_sidebar.blockSignals(False)
+
+    def _library_lists_reordered(self, *_args) -> None:
+        if not self._profile or not self._library_current():
+            return
+        sidebar = self._list_sidebar
+        scopes = [sidebar.item(row).data(Qt.ItemDataRole.UserRole) for row in range(sidebar.count())]
+        pinned = [scope for scope, _label in _LIBRARY_FILTERS]
+        if scopes[:len(pinned)] != pinned:
+            self._refresh_library_sidebar()
+            return
+        order = scopes[len(pinned):]
+        names = dict(self._library_lists)
+        if order == list(names):
+            return
+        try:
+            config = load_addon_config(mw.addonManager, _ADDON_PKG)
+            saved = config[_LIBRARY_LIST_ORDER_KEY]
+            current = saved.get(self._profile, [])
+            if current != self._library_list_order:
+                self._library_list_order = current
+                self._reload_library_lists()
+                tooltip(t("settings_save_failed"), parent=self)
+                return
+            save_addon_config(mw.addonManager, _ADDON_PKG, {
+                **config, _LIBRARY_LIST_ORDER_KEY: {**saved, self._profile: order},
+            })
+        except Exception:
+            self._refresh_library_sidebar()
+            tooltip(t("settings_save_failed"), parent=self)
+            return
+        self._library_list_order = order
+        self._library_lists = [(list_id, names[list_id]) for list_id in order]
+        self._book_details.reload_lists(self._library_lists)
 
     def _library_scope_changed(self, current, _previous=None) -> None:
         if current is not None:
@@ -2109,8 +2457,8 @@ class _DocumentBookshelfDialog(QDialog):
     def _update_book_details(self, *_args) -> None:
         selected = self._selected_library_entries()
         entry = self._selected_entry() if len(selected) == 1 else None
-        self._book_current_key = (entry.kind.lower(), entry.source_filename) if entry else None
-        enabled = bool(entry and entry.source_filename and self._library_available and not self._list_update_pending)
+        self._book_current_key = entry.library_key if entry else None
+        enabled = bool(self._book_current_key and self._library_available and not self._list_update_pending)
         self._book_details.setEnabled(enabled)
         self._book_title.setText(entry.title if entry else
             tn("reader_library_selected_books", len(selected)) if selected else t("reader_library_select_book"))
@@ -2135,8 +2483,9 @@ class _DocumentBookshelfDialog(QDialog):
                                        if entry else {})
         self._update_book_save_state()
         self._open_button.setEnabled(entry is not None)
-        self._add_to_list_button.setEnabled(bool(selected) and all(e.source_filename for e in selected)
+        self._add_to_list_button.setEnabled(bool(selected) and all(e.library_key for e in selected)
                                            and self._library_current() and not self._list_update_pending)
+        self._update_queue_actions()
 
     def _book_details_changed(self) -> None:
         entry = self._selected_entry()
@@ -2178,7 +2527,7 @@ class _DocumentBookshelfDialog(QDialog):
         names = dict(self._library_lists)
         self._entries = [replace(e, saved_reason=details["reason"], saved_source=details["source"],
             list_ids=tuple(details["list_ids"]), list_names=tuple(names[i] for i in details["list_ids"]))
-            if (e.kind.lower(), e.source_filename) == key else e for e in self._entries]
+            if e.library_key == key else e for e in self._entries]
         self._refresh_library_sidebar()
         self._refresh()
 
@@ -2198,7 +2547,7 @@ class _DocumentBookshelfDialog(QDialog):
             list_id = next(key for key, label in self._library_lists if label == name)
             documents = tuple(_document_lists.document_key(e.kind, e.source_filename) for e in entries)
             for entry in entries:
-                details = self._book_drafts.get((entry.kind.lower(), entry.source_filename), self._entry_details(entry))
+                details = self._book_drafts.get(entry.library_key, self._entry_details(entry))
                 _document_lists.normalize_document_details({"list_ids": sorted(set(details["list_ids"]) | {list_id})})
         except (ValueError, StopIteration):
             tooltip(t("reader_library_group_error"), parent=self)
@@ -2226,7 +2575,8 @@ class _DocumentBookshelfDialog(QDialog):
             names = dict(self._library_lists)
             self._entries = [replace(e, list_ids=tuple(sorted(set(e.list_ids) | {list_id})),
                 list_names=tuple(names[i] for i in sorted(set(e.list_ids) | {list_id}) if i in names))
-                if (e.kind.lower(), e.source_filename) in keys else e for e in self._entries]
+                if e.library_key in keys else e for e in self._entries]
+            self._refresh_library_sidebar()
             self._refresh()
 
         try:
@@ -2318,11 +2668,10 @@ class _DocumentBookshelfDialog(QDialog):
             or self._attachment_scan_in_progress
         ):
             return
-        candidate_card_ids = set(self._duplicate_matches)
         pending_entries = [
             entry
             for entry in self._entries
-            if entry.card_id in candidate_card_ids
+            if entry.card_id in self._duplicate_matches
             and entry.card_id not in self._attachment_checked_card_ids
         ]
         if not pending_entries:
@@ -2425,7 +2774,11 @@ class _DocumentBookshelfDialog(QDialog):
                 titles = {e.card_id: e.metadata_title for e in entries}
                 self._entries = [replace(e, metadata_title=titles.get(e.card_id, e.metadata_title))
                                  for e in self._entries]
-                self._duplicate_matches = matches
+                live_card_ids = {entry.card_id for entry in self._entries}
+                self._duplicate_matches = (
+                    matches.without_cards(set(titles) - live_card_ids)
+                    if isinstance(matches, _DuplicateMatches) else matches
+                )
                 self._update_duplicate_filter_state()
                 self._refresh()
                 if self._duplicates_only_cb.isChecked():
@@ -2498,7 +2851,21 @@ class _DocumentBookshelfDialog(QDialog):
             self._missing_files_filter_changed()
             tooltip(t("reader_bookshelf_file_check_failed"), parent=self)
 
-    def _sort_changed(self, *_args) -> None:
+    def _save_sort_preferences(self) -> None:
+        if not self._profile or not self._library_current():
+            return
+        try:
+            config = load_addon_config(mw.addonManager, _ADDON_PKG)
+            choice = {"mode": self._sort_combo.currentData(), "reverse": self._reverse_sort_cb.isChecked(),
+                      "random_seed": self._random_seed}
+            if config["bookshelf_sort_by_profile"].get(self._profile) == choice:
+                return
+            config["bookshelf_sort_by_profile"][self._profile] = choice
+            save_addon_config(mw.addonManager, _ADDON_PKG, config)
+        except Exception:
+            tooltip(t("settings_save_failed"), parent=self)
+
+    def _sort_changed(self, *_args, remember: bool = True) -> None:
         self._statistics_cancelled.set()
         self._statistics_cancelled = threading.Event()
         self._sort_generation += 1
@@ -2507,18 +2874,25 @@ class _DocumentBookshelfDialog(QDialog):
         self._shuffle_button.setEnabled(mode == "random")
         self._reverse_sort_cb.setEnabled(mode != "random")
         if mode == "random":
-            self._random_order = _shuffled_bookshelf_order(self._entries)
-        self._sort_reset_selection = True
+            if remember:
+                self._random_seed = random.getrandbits(63)
+            self._random_order = _shuffled_bookshelf_order(self._entries, rng=random.Random(self._random_seed))
+        if remember:
+            self._save_sort_preferences()
+        self._sort_reset_selection = remember
         self._refresh()
         if self._statistics_pending:
             self._start_statistics_scan()
 
     def _sort_direction_changed(self, *_args) -> None:
+        self._save_sort_preferences()
         self._sort_reset_selection = True
         self._refresh()
 
     def _shuffle_again(self, *_args) -> None:
-        self._random_order = _shuffled_bookshelf_order(self._entries)
+        self._random_seed = random.getrandbits(63)
+        self._random_order = _shuffled_bookshelf_order(self._entries, rng=random.Random(self._random_seed))
+        self._save_sort_preferences()
         self._sort_reset_selection = True
         self._refresh()
 
@@ -2559,7 +2933,7 @@ class _DocumentBookshelfDialog(QDialog):
             if not current():
                 return
             self._statistics_pending = False
-            self._sort_combo.setCurrentIndex(self._sort_combo.findData("title"))
+            self._refresh()
             tooltip(t("reader_bookshelf_statistics_failed"), parent=self)
 
         try:
@@ -2592,7 +2966,8 @@ class _DocumentBookshelfDialog(QDialog):
         popup.setCurrentIndex(completion_model.index(0, 0))
         self._tag_completer.complete()
 
-    def _refresh(self, *_args) -> None:
+    def _refresh(self, *_args, preserve_scroll: bool = False, open_selection: bool = False) -> None:
+        scroll_position = self._list.verticalScrollBar().value() if preserve_scroll else None
         current = self._list.currentItem()
         selected_card_ids = {entry.card_id for entry in self._selected_library_entries()}
         selected_card_ids.update(self._selection_restore_ids)
@@ -2615,7 +2990,7 @@ class _DocumentBookshelfDialog(QDialog):
             tag_query=self._tag_search.text(),
             tag_mode=self._current_tag_mode(),
             duplicates_only=self._duplicates_only_cb.isChecked(),
-            duplicate_card_ids=set(self._duplicate_matches),
+            duplicate_card_ids=self._duplicate_matches,
             missing_files_only=self._missing_files_only_cb.isChecked(),
             missing_pdf_card_ids=self._missing_pdf_card_ids,
             library_scope=getattr(self, "_library_scope", "all"),
@@ -2731,7 +3106,7 @@ class _DocumentBookshelfDialog(QDialog):
                 cached = self._thumbnail_cache.get(source[2]) if source else None
                 item.setIcon(cached if cached is not None else placeholder)
                 if cached is not None:
-                    self._thumbnail_visible.add(self._list.count())
+                    self._thumbnail_visible[entry.card_id] = item
                 self._list.addItem(item)
                 if entry.card_id in selected_card_ids and selection_revision == self._selection_revision:
                     item.setSelected(True)
@@ -2744,6 +3119,7 @@ class _DocumentBookshelfDialog(QDialog):
                 QTimer.singleShot(0, lambda: populate(offset + batch_size))
                 return
             # Do not replace a selection made while later batches were loading.
+            open_after_filter = open_selection and selection_revision == self._selection_revision
             if self._list.currentItem() is not None:
                 selected_item = self._list.currentItem()
             if selected_item is None and self._list.count():
@@ -2752,12 +3128,20 @@ class _DocumentBookshelfDialog(QDialog):
                 self._list.setCurrentItem(selected_item, QItemSelectionModel.SelectionFlag.NoUpdate)
                 if not self._list.selectedItems() and selection_revision == self._selection_revision:
                     selected_item.setSelected(True)
-                self._list.scrollToItem(selected_item)
+                if not preserve_scroll:
+                    self._list.scrollToItem(selected_item)
             self._update_option_availability()
             self._update_book_details()
             self._selection_restore_ids.clear()
+            if scroll_position is not None:
+                # Lay out all batches before restoring the viewport; the selected
+                # book may now be elsewhere in the priority order.
+                self._list.doItemsLayout()
+                self._list.verticalScrollBar().setValue(scroll_position)
 
             QTimer.singleShot(0, self._prioritize_thumbnails)
+            if open_after_filter and not self._filter_timer.isActive():
+                self._accept_current()
 
         count_text = _bookshelf_count_text(self._entries, visible_entries, kind)
         if self._statistics_pending:
@@ -2767,7 +3151,6 @@ class _DocumentBookshelfDialog(QDialog):
         self._count_label.setText(count_text)
 
         populate()
-        self._refresh_library_sidebar()
 
     def _duplicates_for_entry(
         self,
@@ -2783,13 +3166,37 @@ class _DocumentBookshelfDialog(QDialog):
         if item.isSelected():
             self._list.setCurrentItem(item, QItemSelectionModel.SelectionFlag.NoUpdate)
         else:
-            self._list.setCurrentItem(item)
+            self._list.setCurrentItem(item, QItemSelectionModel.SelectionFlag.ClearAndSelect)
 
         menu = QMenu(self)
-        if len(self._selected_library_entries()) > 1:
+        selected = self._selected_library_entries()
+        selection_only = getattr(self, "_selection_only", False)
+
+        def add_priority_action():
+            action = menu.addAction(t("imports_priority_title") + "…")
+            action.setEnabled(str(_active_profile() or "") == self._profile)
+            qconnect(action.triggered, lambda _checked=False: self._set_entry_priorities(selected))
+
+        def add_delete_sources_action(targets):
+            if not all(target.kind == _KIND_PDF and target.note_id > 0 for target in targets):
+                return
+            action = menu.addAction(t("reader_bookshelf_delete_pdf_sources"))
+            action.setEnabled(self._library_current() and not self._delete_check_in_progress)
+            qconnect(action.triggered, lambda _checked=False: self._confirm_delete_entries(
+                targets, delete_pdf_sources=True,
+            ))
+
+        if len(selected) > 1:
             action = menu.addAction(t("reader_library_add_selected_to_list"))
             action.setEnabled(self._add_to_list_button.isEnabled())
             qconnect(action.triggered, self._add_selected_to_list)
+            add_priority_action()
+            if not selection_only:
+                action = menu.addAction(t("reader_delete_selected"))
+                action.setEnabled(self._library_current() and not self._delete_check_in_progress
+                                  and bool(_bookshelf_note_ids(selected)))
+                qconnect(action.triggered, lambda _checked=False: self._confirm_delete_entries(selected))
+                add_delete_sources_action(selected)
             menu.exec(self._list.viewport().mapToGlobal(position))
             return
         reveal_key = (
@@ -2815,8 +3222,9 @@ class _DocumentBookshelfDialog(QDialog):
                 rename_action.triggered,
                 lambda _checked=False, target=entry: self._edit_pdf_name(target),
             )
+        add_priority_action()
         menu.addSeparator()
-        if getattr(self, "_selection_only", False):
+        if selection_only:
             menu.exec(self._list.viewport().mapToGlobal(position))
             return
         if entry.kind == _KIND_PDF:
@@ -2832,6 +3240,7 @@ class _DocumentBookshelfDialog(QDialog):
                 [target]
             ),
         )
+        add_delete_sources_action([entry])
 
         duplicates = tuple(
             candidate
@@ -2851,6 +3260,64 @@ class _DocumentBookshelfDialog(QDialog):
             )
 
         menu.exec(self._list.viewport().mapToGlobal(position))
+
+    def _set_entry_priorities(self, entries) -> None:
+        from aqt.operations import QueryOp
+        try:
+            from .priority_dialog import PriorityDialog
+        except ImportError:
+            from priority_dialog import PriorityDialog
+
+        addon_dir, profile, collection = self._addon_dir, self._profile, mw.col
+        cancelled = self._pdf_metadata_cancelled
+
+        def current():
+            return not cancelled.is_set() and str(_active_profile() or "") == profile and mw.col is collection
+
+        if not entries or not current():
+            return
+        card_ids = tuple(dict.fromkeys(entry.card_id for entry in entries))
+        values = {entry.priority if entry.priority is not None else 50.0 for entry in entries}
+        dialog = PriorityDialog(
+            current_priority=values.pop() if len(values) == 1 else 50.0,
+            card_label=entries[0].title if len(entries) == 1 else tn("reader_library_selected_books", len(card_ids)),
+            lower_is_more_important=self._priority_lower_is_more_important,
+            parent=self,
+        )
+        if not dialog.exec() or not current():
+            return
+        priority = dialog.priority
+
+        def save(col):
+            if col is not collection or not current():
+                return False
+            for start in range(0, len(card_ids), 900):
+                chunk = card_ids[start:start + 900]
+                marks = ",".join("?" for _ in chunk)
+                if set(col.db.list(f"SELECT id FROM cards WHERE id IN ({marks})", *chunk)) != set(chunk):
+                    raise ValueError("Selected document cards no longer exist")
+            if not current():
+                return False
+            set_priorities(addon_dir, profile, ((card_id, priority) for card_id in card_ids))
+            return True
+
+        def saved(updated):
+            if not updated or not current():
+                return
+            selected = set(card_ids)
+            self._entries = [replace(entry, priority=priority) if entry.card_id in selected else entry
+                             for entry in self._entries]
+            self._refresh(preserve_scroll=True)
+            tooltip(t("root_reviewer_priority_set", priority=f"{priority:g}"), parent=self)
+
+        def failed(_error):
+            if current():
+                tooltip(t("reader_bookshelf_priority_failed"), parent=self)
+
+        try:
+            QueryOp(parent=self, op=save, success=saved).failure(failed).run_in_background()
+        except Exception as error:
+            failed(error)
 
     def _edit_pdf_name(self, entry: _BookshelfEntry) -> None:
         captured_profile = self._profile
@@ -2903,6 +3370,7 @@ class _DocumentBookshelfDialog(QDialog):
                 replace(candidate, title=name) if candidate.note_id == entry.note_id else candidate
                 for candidate in self._entries
             ]
+            self._refresh_reading_queue()
             # Supersede metadata snapshots that still contain the old name.
             self._duplicate_matches = {}
             self._metadata_scan_pending = True
@@ -2932,69 +3400,143 @@ class _DocumentBookshelfDialog(QDialog):
         entries: list[_BookshelfEntry],
         *,
         keep_one: bool = False,
+        delete_pdf_sources: bool = False,
     ) -> None:
         if self._delete_check_in_progress:
             tooltip(t("reader_bookshelf_attachment_check_busy"), parent=self)
             return
+        from aqt.operations import CollectionOp, QueryOp
+
         note_ids = _bookshelf_note_ids(entries)
-        if not note_ids:
+        captured_collection = mw.col
+        if not note_ids or captured_collection is None or not self._library_current():
             tooltip(t("reader_bookshelf_delete_unavailable"), parent=self)
             return
-        captured_profile = self._profile
+        addon_dir, captured_profile = self._addon_dir, self._profile
+        cancelled = self._pdf_metadata_cancelled
+        selected_notes = set(note_ids)
+        targets = [entry for entry in self._entries if entry.note_id in selected_notes]
+        if {entry.note_id for entry in targets} != selected_notes:
+            tooltip(t("reader_bookshelf_delete_unavailable"), parent=self)
+            return
+        pdf_selection = {}
+        if delete_pdf_sources:
+            pdf_selection = {entry.note_id: entry.source_filename for entry in targets if entry.kind == _KIND_PDF}
+            if len(pdf_selection) != len(note_ids):
+                tooltip(t("reader_bookshelf_delete_pdf_sources_unavailable"), parent=self)
+                return
+        documents = tuple((entry.card_id, entry.kind.casefold()) for entry in targets)
+        classifier = resolve_topic_card_classifier()
+        approved_rows = {}
+        approved_sources = ()
+        review_cancelled = threading.Event()
+        review = _BookshelfDeleteDialog(self, document_count=len(note_ids), permanent=delete_pdf_sources)
         self._delete_check_in_progress = True
-        tooltip(t("reader_bookshelf_checking_attached_cards"), parent=self)
 
-        def inspect(col) -> tuple[int, ...]:
-            return _bookshelf_attached_card_ids(
-                self._addon_dir,
-                captured_profile,
-                entries,
-                col=col,
+        def current() -> bool:
+            return (not cancelled.is_set() and not review_cancelled.is_set() and mw.col is captured_collection
+                    and str(_active_profile() or "") == captured_profile)
+
+        def attachments(col):
+            rows = inspect_document_attachments(
+                addon_dir, captured_profile, documents, col=col,
+                topic_classifier=classifier, cancelled=review_cancelled,
+            )
+            return {
+                card_id: sorted(attached,
+                                key=lambda row: (row["media_position"] is None, row["media_position"] or 0))
+                for card_id, attached in rows.items()
+            }
+
+        def inspect(col):
+            if col is not captured_collection or not current():
+                raise ValueError("Bookshelf collection changed")
+            sources = plan_pdf_source_deletion(addon_dir, captured_profile, col, pdf_selection) if delete_pdf_sources else ()
+            if delete_pdf_sources and not sources:
+                return {}, ()
+            return attachments(col), sources
+
+        def remove(col):
+            if col is not captured_collection or not current():
+                raise ValueError("Bookshelf collection changed")
+            if delete_pdf_sources and plan_pdf_source_deletion(addon_dir, captured_profile, col, pdf_selection) != approved_sources:
+                raise ValueError("The selected PDF files changed after confirmation.")
+            if attachments(col) != approved_rows or not current():
+                raise ValueError("The attached cards changed after confirmation.")
+            result = col.remove_notes(note_ids)
+            if not delete_pdf_sources:
+                return result
+            removed = unlink_planned_pdf_sources(addon_dir, captured_profile, approved_sources)
+            return SimpleNamespace(changes=getattr(result, "changes", result), removed=removed)
+
+        def deleted(result) -> None:
+            self._delete_check_in_progress = False
+            if not current():
+                return
+            if not delete_pdf_sources:
+                self._after_entries_deleted(note_ids)
+                return
+            message = t("reader_bookshelf_delete_pdf_sources_done", documents=len(note_ids), files=result.removed)
+            if result.removed < len(approved_sources):
+                message += "\n" + tn("reader_bookshelf_delete_pdf_sources_partial", len(approved_sources) - result.removed)
+            self._after_entries_deleted(note_ids, message=message)
+
+        def delete_failed(_error: Exception) -> None:
+            self._delete_check_in_progress = False
+            if current():
+                tooltip(t("reader_bookshelf_delete_pdf_sources_failed") if delete_pdf_sources
+                        else t("reader_bookshelf_delete_failed"), parent=self)
+
+        def reject_review() -> None:
+            review_cancelled.set()
+            self._delete_check_in_progress = False
+
+        def review_is_current() -> bool:
+            if review_cancelled.is_set() or sip.isdeleted(review):
+                return False
+            if not current():
+                review.reject()
+                if not cancelled.is_set():
+                    tooltip(t("reader_bookshelf_delete_profile_changed"), parent=self)
+                return False
+            return True
+
+        def checked(inspection) -> None:
+            nonlocal approved_rows, approved_sources
+            if not review_is_current():
+                return
+            approved_rows, approved_sources = inspection
+            if delete_pdf_sources and not approved_sources:
+                review.show_failure(t("reader_bookshelf_delete_pdf_sources_unavailable"))
+                return
+            review.show_review(
+                targets, approved_rows,
+                deleted_notes=selected_notes,
+                impact=_bookshelf_delete_confirmation(
+                    document_count=len(note_ids),
+                    keep_one=keep_one,
+                    source_files=approved_sources,
+                ),
+                file_count=len(approved_sources),
             )
 
-        def checked(attached_card_ids: tuple[int, ...]) -> None:
-            self._delete_check_in_progress = False
-            if self._pdf_metadata_cancelled.is_set():
+        def confirm_review() -> None:
+            if not current():
+                delete_failed(ValueError("Bookshelf collection changed"))
                 return
             try:
-                if str(_active_profile() or "") != captured_profile:
-                    tooltip(
-                        t("reader_bookshelf_delete_profile_changed"),
-                        parent=self,
-                    )
-                    return
-                confirmation = _bookshelf_delete_confirmation(
-                    document_count=len(note_ids),
-                    attached_card_count=len(attached_card_ids),
-                    keep_one=keep_one,
-                )
-                if not askUser(confirmation, parent=self):
-                    return
-
-                from aqt.operations.note import remove_notes
-
-                remove_notes(parent=self, note_ids=note_ids).success(
-                    lambda _result, deleted=note_ids: self._after_entries_deleted(
-                        deleted
-                    )
-                ).run_in_background()
-            except RuntimeError:
-                return
+                CollectionOp(self, remove).success(deleted).failure(delete_failed).run_in_background()
+            except Exception as error:
+                delete_failed(error)
 
         def failed(_error: Exception) -> None:
-            self._delete_check_in_progress = False
-            if self._pdf_metadata_cancelled.is_set():
-                return
-            try:
-                tooltip(
-                    t("reader_bookshelf_attachment_check_failed"),
-                    parent=self,
-                )
-            except RuntimeError:
-                return
+            if review_is_current():
+                review.show_failure(t("reader_bookshelf_delete_pdf_sources_failed") if delete_pdf_sources
+                                    else t("reader_bookshelf_attachment_check_failed"))
 
-        from aqt.operations import QueryOp
-
+        qconnect(review.rejected, reject_review)
+        qconnect(review.accepted, confirm_review)
+        review.open()
         try:
             QueryOp(
                 parent=self,
@@ -3004,39 +3546,37 @@ class _DocumentBookshelfDialog(QDialog):
         except Exception:
             failed(RuntimeError("attachment check could not start"))
 
-    def _after_entries_deleted(self, note_ids: tuple[int, ...]) -> None:
-        self._statistics_cancelled.set()
-        self._statistics_cache.clear()
+    def _after_entries_deleted(self, note_ids: tuple[int, ...], *, message: str = "") -> None:
         deleted = set(note_ids)
         deleted_card_ids = {
             entry.card_id for entry in self._entries if entry.note_id in deleted
         }
         self._entries = _without_bookshelf_notes(self._entries, note_ids)
+        self._refresh_reading_queue()
         self._attachment_checked_card_ids.difference_update(deleted_card_ids)
         for card_id in deleted_card_ids:
             self._attachment_counts.pop(card_id, None)
-        try:
-            self._duplicate_matches = {}
-            self._metadata_scan_pending = True
-            self._start_pdf_metadata_scan()
+            self._book_summaries.pop(card_id, None)
+        if isinstance(self._duplicate_matches, _DuplicateMatches):
+            self._duplicate_matches = self._duplicate_matches.without_cards(deleted_card_ids)
+        with QSignalBlocker(self._duplicates_only_cb):
             self._update_duplicate_filter_state()
-            self._sort_changed()
-            tooltip(
-                tn("reader_bookshelf_deleted_count", len(note_ids)),
-                parent=self,
-            )
-        except RuntimeError:
-            return
+        self._refresh_library_sidebar()
+        self._statistics_cache.clear()
+        if self._sort_combo.currentData() in _STATISTIC_SORTS:
+            self._sort_changed(remember=False)
+        else:
+            self._refresh(preserve_scroll=True)
+        tooltip(message or tn("reader_bookshelf_deleted_count", len(note_ids)), parent=self)
 
     def _release_thumbnails(self, *_args) -> None:
         """Keep selected entry data for the opener, without retaining its pixels."""
         self._thumbnail_timer.stop()
         self._thumbnail_queue.clear()
-        for row in self._thumbnail_visible:
-            item = self._list.item(row)
-            if item is not None:
+        for visible in (self._thumbnail_visible, self._queue_thumbnail_visible):
+            for item in visible.values():
                 item.setIcon(QIcon())
-        self._thumbnail_visible.clear()
+            visible.clear()
         self._book_cover.clear()
 
     def _thumbnail_source(self, entry: _BookshelfEntry) -> tuple[str, bool, tuple] | None:
@@ -3090,7 +3630,7 @@ class _DocumentBookshelfDialog(QDialog):
             failed(error)
 
     def _prioritize_thumbnails(self) -> None:
-        if not self.isVisible() or self._pdf_metadata_cancelled.is_set() or self._profile != str(_active_profile() or ""):
+        if not self._library_current() or not self.isVisible():
             return
         viewport = self._list.viewport()
         # QListView's grid already includes spacing; adding it again drifts
@@ -3101,20 +3641,15 @@ class _DocumentBookshelfDialog(QDialog):
         columns = 1 if reason_view else max(1, viewport.width() // _TILE_WIDTH)
         first_row = self._list.verticalScrollBar().value() // row_height
         rows = max(1, math.ceil(viewport.height() / row_height))
-        window = set(thumbnail_window(self._list.count(), columns=columns, first_row=first_row, visible_rows=rows))
-        placeholder = self.style().standardIcon(QStyle.StandardPixmap.SP_FileIcon)
-        for index in self._thumbnail_visible - window:
-            item = self._list.item(index)
-            if item is not None:
-                item.setIcon(placeholder)
-        self._thumbnail_visible = window
-        self._thumbnail_queue.clear()
+        window = thumbnail_window(self._list.count(), columns=columns, first_row=first_row, visible_rows=rows)
+        shelf_items = {}
         missing_summaries = []
-        for index in sorted(window):
+        for index in window:
             item = self._list.item(index)
             if item is None:
                 continue
             entry = item.data(Qt.ItemDataRole.UserRole)
+            shelf_items[entry.card_id] = item
             summary = _bookshelf_summary_text(self._book_summaries.get(entry.card_id),
                 self._caption_fields, entry, reason_view=reason_view)
             previous = item.data(_BOOK_SUMMARY_ROLE)
@@ -3125,19 +3660,36 @@ class _DocumentBookshelfDialog(QDialog):
                 item.setData(_BOOK_SUMMARY_ROLE, summary)
             if entry.card_id not in self._book_summaries:
                 missing_summaries.append(entry)
+
+        queue_items = self._visible_queue_tiles()
+        placeholder = self.style().standardIcon(QStyle.StandardPixmap.SP_FileIcon)
+        for previous_items, current_items in ((self._thumbnail_visible, shelf_items),
+                                               (self._queue_thumbnail_visible, queue_items)):
+            for card_id in previous_items.keys() - current_items.keys():
+                previous_items[card_id].setIcon(placeholder)
+        self._thumbnail_visible = shelf_items
+        self._queue_thumbnail_visible = queue_items
+        self._thumbnail_queue.clear()
+        for item in (queue_items | shelf_items).values():
+            entry = item.data(Qt.ItemDataRole.UserRole)
             key = (entry.kind, entry.card_id)
             source = self._thumbnail_source(entry)
             cached = self._thumbnail_cache.get(source[2]) if source else None
-            if cached is not None:
-                item.setIcon(cached)
-                if item is self._list.currentItem() and hasattr(self, "_book_cover"):
-                    self._book_cover.setPixmap(cached.pixmap(QSize(70, 96)))
-            else:
-                item.setIcon(placeholder)
-                if key not in self._thumbnail_attempted:
-                    self._thumbnail_queue.append((item, entry))
+            self._set_thumbnail(entry.card_id, cached if cached is not None else placeholder)
+            if cached is None and key not in self._thumbnail_attempted:
+                self._thumbnail_queue.append(entry)
         self._load_next_thumbnail(self._thumbnail_generation)
         self._start_book_summary_scan(missing_summaries[:40])
+
+    def _visible_queue_tiles(self) -> dict[int, QListWidgetItem]:
+        if self._selection_only or not self._queue_list.isVisible() or not self._queue_list.count():
+            return {}
+        view = self._queue_list
+        row_height = view.item(0).sizeHint().height() + 2 * view.spacing()
+        window = thumbnail_window(view.count(), columns=1, first_row=view.verticalScrollBar().value() // row_height,
+                                  visible_rows=math.ceil(view.viewport().height() / row_height))
+        items = (view.item(row) for row in window)
+        return {item.data(Qt.ItemDataRole.UserRole).card_id: item for item in items}
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -3145,21 +3697,23 @@ class _DocumentBookshelfDialog(QDialog):
             self._thumbnail_timer.start()
 
     def _load_next_thumbnail(self, generation: int) -> None:
-        if generation != self._thumbnail_generation or not self.isVisible():
+        if self._pdf_metadata_cancelled.is_set() or generation != self._thumbnail_generation or not self.isVisible():
             return
         if self._thumbnail_busy or self._profile != str(_active_profile() or ""):
             return
 
         while self._thumbnail_queue:
-            item, entry = self._thumbnail_queue.popleft()
-            self._thumbnail_attempted.add((entry.kind, entry.card_id))
+            entry = self._thumbnail_queue.popleft()
+            entry_key = (entry.kind, entry.card_id)
+            self._thumbnail_attempted.add(entry_key)
             source = self._thumbnail_source(entry)
             if source is None:
                 continue
             source_path, stored_cover, cache_key = source
             cached = self._thumbnail_cache.get(cache_key)
             if cached is not None:
-                self._set_thumbnail(item, entry, cached, generation)
+                self._thumbnail_attempted.discard(entry_key)
+                self._set_thumbnail(entry.card_id, cached)
                 continue
 
             addon_dir, profile, media_dir = self._addon_dir, self._profile, self._media_dir
@@ -3185,12 +3739,14 @@ class _DocumentBookshelfDialog(QDialog):
                                        rgba.constBits().asstring(rgba.sizeInBytes()))
                 return image
 
-            def finished(future, current_item=item, current_entry=entry, current=generation):
+            captured_collection = getattr(mw, "col", None)
+
+            def finished(future):
                 self._thumbnail_busy = False
-                if current != self._thumbnail_generation:
-                    self._thumbnail_timer.start()
+                if not self._library_current() or not self.isVisible() or getattr(mw, "col", None) is not captured_collection:
                     return
-                if not self.isVisible() or self._profile != str(_active_profile() or ""):
+                if generation != self._thumbnail_generation:
+                    self._thumbnail_timer.start()
                     return
                 try:
                     image = future.result()
@@ -3198,18 +3754,18 @@ class _DocumentBookshelfDialog(QDialog):
                     image = None
                 if image is not None:
                     # A file replaced during decoding must not poison warm opens.
-                    latest = self._thumbnail_source(current_entry)
+                    latest = self._thumbnail_source(entry)
+                    self._thumbnail_attempted.discard(entry_key)
                     if latest == source:
                         icon = QIcon(QPixmap.fromImage(image))
                         self._thumbnail_cache.put(cache_key, icon, _PREVIEW_WIDTH * _PREVIEW_WIDTH * 2 * 4)
-                        self._set_thumbnail(current_item, current_entry, icon, current)
-                    else:
-                        self._thumbnail_attempted.discard((current_entry.kind, current_entry.card_id))
-                        if latest is not None:
-                            self._thumbnail_queue.append((current_item, current_entry))
+                        self._set_thumbnail(entry.card_id, icon)
+                    elif latest is not None and (entry.card_id in self._thumbnail_visible
+                                                 or entry.card_id in self._queue_thumbnail_visible):
+                        self._thumbnail_queue.append(entry)
                 QTimer.singleShot(
                     0,
-                    lambda active=current: self._load_next_thumbnail(active),
+                    lambda: self._load_next_thumbnail(generation),
                 )
 
             taskman = getattr(mw, "taskman", None)
@@ -3223,25 +3779,10 @@ class _DocumentBookshelfDialog(QDialog):
 
         # No preview is available for remaining placeholder entries.
 
-    def _set_thumbnail(
-        self,
-        item: QListWidgetItem,
-        entry: _BookshelfEntry,
-        icon: QIcon,
-        generation: int,
-    ) -> None:
-        if generation != self._thumbnail_generation:
-            return
-        current_entry = item.data(Qt.ItemDataRole.UserRole)
-        if not isinstance(current_entry, _BookshelfEntry):
-            return
-        if (current_entry.kind, current_entry.card_id) != (
-            entry.kind,
-            entry.card_id,
-        ):
-            return
-        self._thumbnail_attempted.discard((entry.kind, entry.card_id))
-        if self._list.row(item) in self._thumbnail_visible:
+    def _set_thumbnail(self, card_id: int, icon: QIcon) -> None:
+        if (item := self._queue_thumbnail_visible.get(card_id)) is not None:
+            item.setIcon(icon)
+        if (item := self._thumbnail_visible.get(card_id)) is not None:
             item.setIcon(icon)
             if item is self._list.currentItem() and hasattr(self, "_book_cover"):
                 self._book_cover.setPixmap(icon.pixmap(QSize(70, 96)))
@@ -3267,6 +3808,10 @@ class _DocumentBookshelfDialog(QDialog):
             self.accept()
 
     def _accept_current(self) -> None:
+        if self._filter_timer.isActive():
+            self._filter_timer.stop()
+            self._refresh(open_selection=True)
+            return
         items = self._list.selectedItems()
         if len(items) == 1:
             self._accept_item(items[0])
@@ -3290,21 +3835,22 @@ class _DocumentBookshelfDialog(QDialog):
 
     @property
     def selected_card_id(self) -> int | None:
-        entry = self._selected_entry()
+        entry = self._queued_entry or self._selected_entry()
         return int(entry.card_id) if entry is not None else None
 
     @property
     def selected_card_type(self) -> str:
-        entry = self._selected_entry()
+        entry = self._queued_entry or self._selected_entry()
         return str(entry.kind) if entry is not None else ""
 
     @property
     def preserve_history(self) -> bool:
         return bool(
-            self.selected_card_type == _KIND_PDF
+            self._queued_entry is None
+            and self.selected_card_type == _KIND_PDF
             and self._preserve_history_cb.isChecked()
         )
 
     @property
     def open_card_to_study(self) -> bool:
-        return bool(self._study_card_cb.isChecked())
+        return self._queued_entry is None and self._study_card_cb.isChecked()

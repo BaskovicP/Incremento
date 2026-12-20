@@ -36,9 +36,27 @@ def merge_ranges(ranges):
 
 
 def subtract_ranges(ranges, excluded):
-    for start, end in excluded:
-        ranges = [[a, b] for lo, hi in ranges for a, b in ((lo, min(hi, start)), (max(lo, end), hi)) if a < b]
-    return ranges
+    """Subtract sorted, disjoint exclusions in one pass over the merged ranges."""
+    if not excluded:
+        return ranges
+    result = []
+    exclusion_index = 0
+    for start, end in ranges:
+        while exclusion_index < len(excluded):
+            low, high = excluded[exclusion_index]
+            if low >= end:
+                break
+            if high > start:
+                if low > start:
+                    result.append([start, low])
+                start = high
+                if start >= end:
+                    # The same exclusion may cover the start of the next range.
+                    break
+            exclusion_index += 1
+        if start < end:
+            result.append([start, end])
+    return result
 
 
 def _ranges(raw):

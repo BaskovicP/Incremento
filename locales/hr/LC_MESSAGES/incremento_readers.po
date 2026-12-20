@@ -2418,6 +2418,72 @@ msgstr "Izbriši dokument…"
 msgid "reader_bookshelf_delete_other_duplicates"
 msgstr "Izbriši ostale moguće duplikate…"
 
+msgid "reader_bookshelf_delete_review_title"
+msgstr "Pregled dokumenata za brisanje"
+
+msgid "reader_bookshelf_delete_review_document_card"
+msgstr "Dokument ili kartica"
+
+msgid "reader_bookshelf_delete_review_card_count"
+msgid_plural "reader_bookshelf_delete_review_card_count_plural"
+msgstr[0] "{count} priložena kartica"
+msgstr[1] "{count} priložene kartice"
+msgstr[2] "{count} priloženih kartica"
+
+msgid "reader_bookshelf_delete_review_shared"
+msgstr "Dijeljena"
+
+msgid "reader_bookshelf_delete_review_selected_card"
+msgstr "Odabrana za brisanje"
+
+msgid "reader_bookshelf_delete_review_selected_warning"
+msgstr "Kartice označene za brisanje pripadaju odabranim dokumentima. Ostale priložene kartice ostaju u Ankiju, a njihove poveznice na izbrisane dokumente možda više neće raditi."
+
+msgid "reader_bookshelf_delete_review_action"
+msgid_plural "reader_bookshelf_delete_review_action_plural"
+msgstr[0] "Izbriši {count} zapis"
+msgstr[1] "Izbriši {count} zapisa"
+msgstr[2] "Izbriši {count} zapisa"
+
+msgid "reader_bookshelf_delete_review_permanent_action"
+msgid_plural "reader_bookshelf_delete_review_permanent_action_plural"
+msgstr[0] "Trajno izbriši {count} PDF datoteku"
+msgstr[1] "Trajno izbriši {count} PDF datoteke"
+msgstr[2] "Trajno izbriši {count} PDF datoteka"
+
+msgid "reader_bookshelf_delete_pdf_sources"
+msgstr "Izbriši dokumente i izvorne PDF-ove…"
+
+msgid "reader_bookshelf_delete_pdf_sources_confirm"
+msgid_plural "reader_bookshelf_delete_pdf_sources_confirm_plural"
+msgstr[0] "Ukloniti odabrane dokumente iz Ankija i trajno izbrisati {count} izvornu PDF datoteku ({size})?\n\nAnkijeva naredba Poništi vraća samo bilješke i kartice. Za vraćanje PDF-ova potrebna je sigurnosna kopija. Dijeljene i nedostupne datoteke nisu uračunate."
+msgstr[1] "Ukloniti odabrane dokumente iz Ankija i trajno izbrisati {count} izvorne PDF datoteke ({size})?\n\nAnkijeva naredba Poništi vraća samo bilješke i kartice. Za vraćanje PDF-ova potrebna je sigurnosna kopija. Dijeljene i nedostupne datoteke nisu uračunate."
+msgstr[2] "Ukloniti odabrane dokumente iz Ankija i trajno izbrisati {count} izvornih PDF datoteka ({size})?\n\nAnkijeva naredba Poništi vraća samo bilješke i kartice. Za vraćanje PDF-ova potrebna je sigurnosna kopija. Dijeljene i nedostupne datoteke nisu uračunate."
+
+msgid "reader_bookshelf_delete_pdf_sources_unavailable"
+msgstr "Nijedan izvorni PDF nije dostupan za trajno brisanje. Obična naredba za brisanje uklanja samo dokumente iz Ankija."
+
+msgid "reader_bookshelf_delete_pdf_sources_failed"
+msgstr "Dokumenti i PDF-ovi nisu mogli biti izbrisani. Osvježite policu i pokušajte ponovno."
+
+msgid "reader_bookshelf_delete_pdf_sources_done"
+msgstr "Uklonjeno dokumenata iz Ankija: {documents}. Trajno izbrisano izvornih PDF-ova: {files}."
+
+msgid "reader_bookshelf_delete_pdf_sources_partial"
+msgid_plural "reader_bookshelf_delete_pdf_sources_partial_plural"
+msgstr[0] "Nije izbrisano PDF-ova: {count}. Vratite dokumente naredbom Poništi i pokušajte ponovno."
+msgstr[1] "Nije izbrisano PDF-ova: {count}. Vratite dokumente naredbom Poništi i pokušajte ponovno."
+msgstr[2] "Nije izbrisano PDF-ova: {count}. Vratite dokumente naredbom Poništi i pokušajte ponovno."
+
+msgid "reader_bookshelf_delete_selected_confirm"
+msgid_plural "reader_bookshelf_delete_selected_confirm_plural"
+msgstr[0] "Izbrisati {count} dokument iz Ankija?\n\nPripadajuće bilješke i kartice bit će izbrisane. Izvorne datoteke ostat će sačuvane za Anki Poništi."
+msgstr[1] "Izbrisati {count} dokumenta iz Ankija?\n\nPripadajuće bilješke i kartice bit će izbrisane. Izvorne datoteke ostat će sačuvane za Anki Poništi."
+msgstr[2] "Izbrisati {count} dokumenata iz Ankija?\n\nPripadajuće bilješke i kartice bit će izbrisane. Izvorne datoteke ostat će sačuvane za Anki Poništi."
+
+msgid "reader_bookshelf_delete_failed"
+msgstr "Anki nije mogao izbrisati odabrane dokumente. Osvježite policu i pokušajte ponovno."
+
 msgid "reader_bookshelf_delete_others_confirm"
 msgid_plural "reader_bookshelf_delete_others_confirm_plural"
 msgstr[0] "Izbrisati {count} drugi mogući duplikat iz Ankija?\n\nNjegova bilješka i kartica bit će izbrisane; odabrani dokument ostat će sačuvan. Upravljana izvorna datoteka ostat će sačuvana kako bi Anki Poništi mogao sigurno vratiti dokument."
@@ -2795,6 +2861,18 @@ msgstr "Obustavljeno"
 
 msgid "reader_media_reason_buried"
 msgstr "Zakopano"
+
+msgid "reader_media_reason_reminder_blocked_deck"
+msgstr "Pražnjenjem filtriranog špila mogao bi se promijeniti datum dospijeća kartice koja čeka ponavljanje u načinu podsjetnika."
+
+msgid "reader_media_excluded_reminder_blocked_deck"
+msgstr "{count} blokirano zbog podsjetnika na čekanju u filtriranom špilu"
+
+msgid "reader_media_reason_reminder_home_due_zero"
+msgstr "Anki u načinu pregleda ne može vratiti izvornu vrijednost dospijeća 0 za ovu karticu."
+
+msgid "reader_media_excluded_reminder_home_due_zero"
+msgstr "{count} s izvornom vrijednošću dospijeća 0"
 
 msgid "reader_media_reason_filtered"
 msgstr "U drugom filtriranom špilu"
@@ -3505,6 +3583,18 @@ msgstr "Učitavanje…"
 #. Selected-text search popup
 msgid "selection_search_failed"
 msgstr "Stranicu nije moguće učitati. Za nastavak odaberite Otvori u pregledniku."
+
+#. Selected-text search popup
+msgid "selection_search_address"
+msgstr "Pretražite ili unesite URL"
+
+#. Selected-text search popup
+msgid "selection_search_invalid_address"
+msgstr "Unesite valjanu HTTP ili HTTPS adresu."
+
+#. Selected-text search popup
+msgid "selection_search_bookmarks"
+msgstr "Knjižne oznake"
 
 #. Embedded PDF image copy
 msgid "reader_pdf_copy_embedded_image"
@@ -4814,6 +4904,48 @@ msgstr "Odabrani popisi ({count}/{maximum})"
 msgid "reader_library_list_matches"
 msgstr "Prikazano popisa: {count} od {total}"
 
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_title"
+msgstr "Red za čitanje"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_toggle"
+msgstr "Red za čitanje ({count})"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_add"
+msgstr "Dodaj odabrane knjige"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_next"
+msgstr "Čitaj sljedeću"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_hint"
+msgstr "Povucite knjige da ih preuredite. Čitaj sljedeću otvara prvu knjigu i premješta je na kraj."
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_empty"
+msgstr "Za dodavanje odaberite knjige na polici."
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_up"
+msgstr "Pomakni knjigu gore"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_down"
+msgstr "Pomakni knjigu dolje"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_unavailable"
+msgstr "Datoteka ove knjige nije dostupna."
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_changed"
+msgstr "Red za čitanje se promijenio. Pokušajte ponovno."
+
+#: frontend/document_details.py
 msgid "reader_library_remove_selected_lists"
 msgstr "Ukloni odabrano"
 
@@ -5240,3 +5372,35 @@ msgstr "Kartica 8"
 
 msgid "workspace_tab_9"
 msgstr "Kartica 9"
+
+msgid "reader_bookshelf_priority_failed"
+msgstr "Nije moguće ažurirati prioritete dokumenata. Nijedan prioritet nije promijenjen. Ponovno otvorite policu s knjigama i pokušajte ponovno."
+
+msgid "reader_hover_find"
+msgstr "Pronađi tekst u trenutnom dokumentu"
+
+msgid "reader_hover_zoom_out"
+msgstr "Smanji prikaz"
+
+msgid "reader_hover_zoom_in"
+msgstr "Povećaj prikaz"
+
+msgid "reader_hover_mark_selection"
+msgstr "Označi odabrani tekst trenutačnim stilom i bojom"
+
+msgid "reader_hover_video_more"
+msgstr "Prikaži navigaciju, titlove i mogućnosti ponavljanja za video"
+
+msgid "reader_hover_video_forward_ten"
+msgstr "Preskoči 10 sekundi unaprijed"
+
+msgid "reader_hover_snapshot_selection"
+msgstr "Snimi odabrani sadržaj kao sliku"
+
+#. Annotation note editor toolbar.
+msgid "reader_note_color"
+msgstr "Boja teksta"
+
+#. Annotation note editor toolbar.
+msgid "reader_note_math"
+msgstr "Umetni matematički izraz u redak (MathJax)"

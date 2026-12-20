@@ -373,6 +373,53 @@ class TestDatabaseEditorHelpers:
             snapshot_conn.close()
         assert row == (12.5,)
 
+    def test_two_checkpoints_in_one_second_preserve_both_snapshots(self, monkeypatch):
+        from contextlib import closing
+
+        monkeypatch.setattr(db.time, "time", lambda: 1_700_000_000)
+        conn = db.get_connection(self.addon_dir, "TestProfile")
+        with conn:
+            conn.execute("INSERT INTO priorities VALUES (77, 12.5)")
+        first = db.create_database_checkpoint(self.addon_dir, "TestProfile")
+        with conn:
+            conn.execute("UPDATE priorities SET priority=15 WHERE card_id=77")
+        second = db.create_database_checkpoint(self.addon_dir, "TestProfile")
+        assert first["created_at"] == second["created_at"]
+        assert first["path"] != second["path"]
+        for snapshot, expected in [(first, 12.5), (second, 15.0)]:
+            with closing(sqlite3.connect(snapshot["path"])) as reader:
+                assert reader.execute("SELECT priority FROM priorities WHERE card_id=77").fetchone() == (expected,)
+
+    def test_checkpoint_reads_only_committed_state_and_keeps_open_transaction(self):
+        from contextlib import closing
+
+        conn = db.get_connection(self.addon_dir, "TestProfile")
+        conn.execute("INSERT INTO priorities VALUES (77, 12.5)")
+        checkpoint = db.create_database_checkpoint(self.addon_dir, "TestProfile")
+        assert conn.in_transaction
+        with closing(sqlite3.connect(checkpoint["path"])) as reader:
+            assert reader.execute("SELECT count(*) FROM priorities WHERE card_id=77").fetchone() == (0,)
+        conn.rollback()
+        assert conn.execute("SELECT count(*) FROM priorities WHERE card_id=77").fetchone() == (0,)
+
+    def test_failed_backup_is_never_listed_as_a_checkpoint(self, monkeypatch):
+        first = db.create_database_checkpoint(self.addon_dir, "TestProfile")
+
+        class InterruptedReader:
+            def backup(reader, snapshot):
+                snapshot.execute("CREATE TABLE partial_copy(id)")
+                assert db.list_database_checkpoints(self.addon_dir, "TestProfile") == [first]
+                raise sqlite3.OperationalError("Backup interrupted")
+
+            def close(reader):
+                pass
+
+        monkeypatch.setattr(db, "open_database_editor_connection", lambda *_: InterruptedReader())
+        with pytest.raises(sqlite3.OperationalError, match="interrupted"):
+            db.create_database_checkpoint(self.addon_dir, "TestProfile")
+        assert db.list_database_checkpoints(self.addon_dir, "TestProfile") == [first]
+        assert not list(db.get_db_checkpoint_dir(self.addon_dir, "TestProfile").glob("*.tmp"))
+
     def test_list_database_checkpoints_returns_newest_first(self):
         first = db.create_database_checkpoint(self.addon_dir, "TestProfile", label="first")
         second = db.create_database_checkpoint(self.addon_dir, "TestProfile", label="second")
@@ -392,6 +439,17 @@ class TestDatabaseEditorHelpers:
                     "INSERT OR REPLACE INTO priorities(card_id, priority) VALUES (?, ?)",
                     (91, 55.0),
                 )
+        finally:
+            conn.close()
+
+    def test_read_only_inspection_opens_the_exact_profile_path_with_uri_characters(self):
+        profile = "Study #1 (100%20)"
+        db.set_topic_schedule(self.addon_dir, profile, 9001, 1.4, 7)
+        conn = db.open_database_editor_connection(self.addon_dir, profile, read_only=True)
+        try:
+            assert conn.execute("SELECT card_id FROM topic_schedule").fetchone()[0] == 9001
+            with pytest.raises(sqlite3.OperationalError, match="readonly"):
+                conn.execute("UPDATE topic_schedule SET a_factor=2")
         finally:
             conn.close()
 
@@ -2070,7 +2128,7 @@ class TestConnectionSwitching:
         conn = db.get_connection(addon_dir, "TestProfile")
 
         assert conn.execute("PRAGMA busy_timeout").fetchone()[0] == 5000
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 26
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 27
         migrations = conn.execute(
             "SELECT version, name FROM schema_migrations ORDER BY version"
         ).fetchall()
@@ -2101,6 +2159,7 @@ class TestConnectionSwitching:
             (24, "document_link_notes"),
             (25, "writing_links"),
             (26, "passages_and_coverage"),
+            (27, "content_card_index"),
         ]
 
     def test_worker_thread_gets_a_distinct_connection(self):

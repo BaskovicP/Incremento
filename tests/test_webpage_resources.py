@@ -4,6 +4,7 @@ import base64
 import io
 from types import SimpleNamespace
 from threading import Barrier
+from urllib.error import HTTPError, URLError
 
 from bs4 import BeautifulSoup
 import pytest
@@ -89,6 +90,157 @@ def test_asset_redirects_rebase_css_and_repeated_images_are_fetched_once(assets)
     assert assets.calls.count("https://cdn.test/assets/photo.png") == 1
 
 
+@pytest.mark.parametrize("base, destination, metadata, label", [
+    ("https://example.test/guide", "/docs/guide", 'aria-label="Open &lt;guide&gt;"', "Open <guide>"),
+    ("https://example.test/guide", "/docs/guide", "", "docs / guide"),
+    ("https://web.archive.org/web/20041122060700/http://example.test/article", "/docs/guide.php", "", "docs / guide"),
+], ids=["accessible-label", "website-destination", "archive-destination"])
+def test_unavailable_image_only_link_gets_a_visible_label(assets, base, destination, metadata, label):
+    html = f'<a href="{destination}" {metadata}><img src="missing.jpg" alt="" width="131" height="20"></a>'
+    snapshot = webpage_resources.build_offline_webpage_html(html, base)
+    anchor = BeautifulSoup(snapshot, "html.parser").a
+
+    assert anchor.get_text(strip=True) == label
+    assert anchor["href"] == base.rsplit("/", 1)[0] + destination
+    assert anchor.img is None
+    assert assets.calls == [base.rsplit("/", 1)[0] + "/missing.jpg"]
+
+
+def test_missing_image_replacement_preserves_existing_link_content(assets):
+    assets.files["https://example.test/loaded.png"] = ("image/png", PNG)
+    html = '''<a href="/loaded"><img src="loaded.png"></a>
+    <a href="/text"><img src="missing.png">Read the guide</a>
+    <a href="/vector"><img src="missing.png"><svg><path d="M0 0 L6 6"></path></svg></a>
+    <a href="file:///private"><img src="missing.png"></a>'''
+    snapshot = webpage_resources.build_offline_webpage_html(html, "https://example.test/")
+    loaded, text, vector, invalid = BeautifulSoup(snapshot, "html.parser").find_all("a")
+
+    assert loaded.img["src"].startswith("data:image/png;base64,")
+    assert text.get_text(strip=True) == "Read the guide"
+    assert vector.svg.path["d"] == "M0 0 L6 6"
+    assert not invalid.has_attr("href") and not invalid.get_text(strip=True)
+
+
+def test_snapshot_recovers_both_uses_of_a_diagram_after_a_refused_connection(assets, monkeypatch):
+    source = "https://web.archive.org/web/20041122060700/http://example.test/article.html"
+    diagram = "https://web.archive.org/web/20041122060700im_/http://example.test/diagram.gif"
+    assets.files[diagram] = ("image/gif", b"GIF89a")
+    open_asset = webpage_resources.open_public_http
+    attempts = []
+
+    def fetch(request, *, timeout):
+        attempts.append(request.full_url)
+        if len(attempts) == 1:
+            raise URLError(ConnectionRefusedError("connection refused"))
+        return open_asset(request, timeout=timeout)
+
+    monkeypatch.setattr(webpage_resources, "open_public_http", fetch)
+    html = f'<img src="{diagram}">' * 2
+    snapshot = webpage_resources.build_offline_webpage_html(html, source)
+
+    assert [img.get("src") for img in BeautifulSoup(snapshot, "html.parser").find_all("img")] == [
+        "data:image/gif;base64,R0lGODlh",
+    ] * 2
+    assert attempts == [diagram, diagram]
+
+
+@pytest.mark.parametrize("base", [
+    "https://example.test",
+    "https://web.archive.org/web/20041122060700/http://example.test",
+], ids=["website", "archive"])
+def test_snapshot_allows_a_slow_image_response(assets, monkeypatch, base):
+    diagram = f"{base}/diagram.png"
+    assets.files[diagram] = ("image/png", PNG)
+    open_asset = webpage_resources.open_public_http
+
+    def fetch(request, *, timeout):
+        if timeout < 6:
+            raise TimeoutError("slow image response")
+        return open_asset(request, timeout=timeout)
+
+    monkeypatch.setattr(webpage_resources, "open_public_http", fetch)
+    monkeypatch.setattr(webpage_resources, "time", SimpleNamespace(monotonic=lambda: 0.0, sleep=lambda _delay: None))
+    snapshot = webpage_resources.build_offline_webpage_html(f'<img src="{diagram}">', f"{base}/article.html")
+
+    assert BeautifulSoup(snapshot, "html.parser").img.get("src") == "data:image/png;base64," + base64.b64encode(PNG).decode()
+
+
+def test_snapshot_retries_an_image_when_the_connection_drops_during_the_body(assets, monkeypatch):
+    url = "https://cdn.example.test/photo.png"
+    assets.files[url] = ("image/png", PNG)
+    open_asset = webpage_resources.open_public_http
+    attempts = []
+
+    class DroppedResponse(io.BytesIO):
+        headers = {"Content-Type": "image/png"}
+
+        def read1(self, size):
+            if self.tell():
+                raise ConnectionResetError("connection dropped mid-image")
+            return super().read1(min(size, 16))
+
+    def fetch(request, *, timeout):
+        attempts.append(request.full_url)
+        if len(attempts) == 1:
+            return DroppedResponse(PNG)
+        return open_asset(request, timeout=timeout)
+
+    monkeypatch.setattr(webpage_resources, "open_public_http", fetch)
+    snapshot = webpage_resources.build_offline_webpage_html(f'<img src="{url}">', "https://example.test/article.html")
+
+    assert BeautifulSoup(snapshot, "html.parser").img.get("src") == "data:image/png;base64," + base64.b64encode(PNG).decode()
+    assert attempts == [url, url]
+
+
+@pytest.mark.parametrize("status, attempts_expected", [(None, 3), (429, 1)], ids=["refused", "rate-limited"])
+def test_snapshot_keeps_article_when_an_image_download_stays_unavailable(assets, monkeypatch, status, attempts_expected):
+    attempts = []
+
+    def fetch(request, *, timeout):
+        attempts.append(request.full_url)
+        if status is not None:
+            raise HTTPError(request.full_url, status, "Rate limited", {}, None)
+        raise URLError(ConnectionRefusedError("connection refused"))
+
+    monkeypatch.setattr(webpage_resources, "open_public_http", fetch)
+    clock = SimpleNamespace(monotonic=lambda: 0.0, sleep=lambda _delay: None)
+    monkeypatch.setattr(webpage_resources, "time", clock)
+    snapshot = webpage_resources.build_offline_webpage_html(
+        '<p>Geometry article</p><img src="diagram.gif">', "https://example.test/article.html",
+    )
+    soup = BeautifulSoup(snapshot, "html.parser")
+
+    assert soup.p.get_text() == "Geometry article"
+    assert not soup.img.get("src")
+    assert attempts == ["https://example.test/diagram.gif"] * attempts_expected
+
+
+@pytest.mark.parametrize("style", ["print", "website", "article"])
+def test_wayback_snapshot_embeds_relative_root_relative_and_replayed_images(assets, style):
+    from webpage_export import prepare_export_html
+
+    replay = "https://web.archive.org/web/20041122060700"
+    original = "http://math.example.test/articles/lemmas.html"
+    source = f"{replay}/{original}"
+    image_urls = {
+        f"{replay}/http://math.example.test/articles/diagrams/lemmas.gif",
+        f"{replay}/http://math.example.test/figures/triangle.gif",
+        f"{replay}im_/http://math.example.test/archive/figure.gif",
+    }
+    assets.files.update(dict.fromkeys(image_urls, ("application/octet-stream", PNG)))
+    html = '''<article><p>Follow the lemmas.</p><img src="diagrams/lemmas.gif">
+    <img src="/figures/triangle.gif">
+    <img src="/web/20041122060700im_/http://math.example.test/archive/figure.gif"></article>'''
+
+    prepared = prepare_export_html(html, source, style=style)
+    soup = BeautifulSoup(webpage_resources.build_offline_webpage_html(prepared, source), "html.parser")
+
+    assert set(assets.calls) == image_urls
+    assert [img.get("src") for img in soup.find_all("img")] == [
+        "data:image/png;base64," + base64.b64encode(PNG).decode()
+    ] * 3
+
+
 def test_snapshot_removes_active_content_and_never_fetches_private_or_local_assets(assets):
     html = '''<base href="http://127.0.0.1/"><meta http-equiv="refresh" content="0;url=file:///secret">
     <script src="https://example.test/run.js"></script><iframe src="https://example.test/frame"></iframe>
@@ -171,6 +323,47 @@ def test_fonts_and_styles_take_priority_when_many_images_exhaust_asset_budget(as
 
     assert "data:font/woff2;base64," in result
     assert len(assets.calls) == 3
+
+
+def test_snapshot_fetches_large_diagrams_before_decorative_images_when_capacity_is_limited(assets, monkeypatch):
+    monkeypatch.setattr(webpage_resources, "MAX_RESOURCES", 2)
+    assets.files.update({
+        "https://example.test/menu.gif": ("image/gif", b"GIF89a"),
+        "https://example.test/first.gif": ("image/gif", b"GIF89a"),
+        "https://example.test/second.gif": ("image/gif", b"GIF87a"),
+    })
+    html = '''<img src="menu.gif" width="131" height="20">
+    <img src="first.gif" width="411" height="192">
+    <img src="second.gif" width="340" height="397">'''
+    snapshot = webpage_resources.build_offline_webpage_html(html, "https://example.test/")
+    images = BeautifulSoup(snapshot, "html.parser").find_all("img")
+
+    assert [image.get("src") for image in images] == [
+        None, "data:image/gif;base64,R0lGODlh", "data:image/gif;base64,R0lGODdh",
+    ]
+
+
+@pytest.mark.parametrize("base", [
+    "https://example.test",
+    "https://web.archive.org/web/20041122060700/http://example.test",
+], ids=["website", "archive"])
+def test_snapshot_bounds_concurrent_image_downloads(assets, monkeypatch, base):
+    source = f"{base}/article.html"
+    files = [f"diagram-{i}.gif" for i in range(3)]
+    for name in files:
+        assets.files[f"{base}/{name}"] = ("image/gif", b"GIF89a")
+    workers = []
+    executor = webpage_resources.ThreadPoolExecutor
+
+    def track_pool(*, max_workers, **kwargs):
+        workers.append(max_workers)
+        return executor(max_workers=max_workers, **kwargs)
+
+    monkeypatch.setattr(webpage_resources, "ThreadPoolExecutor", track_pool)
+    result = webpage_resources.build_offline_webpage_html(''.join(f'<img src="{name}">' for name in files), source)
+
+    assert result.count("data:image/gif;base64,") == 3
+    assert workers and max(workers) <= 2
 
 
 def test_expansion_budget_stops_repeated_large_embeds_before_serializing(assets, monkeypatch):

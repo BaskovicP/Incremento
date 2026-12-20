@@ -285,6 +285,17 @@ def _validate_apkg(apkg: Path) -> tuple[int, int, int]:
         return count, len(media_map), missing_covers
 
 
+def verify_profile_file_counts(counts: dict, entries) -> None:
+    file_count = byte_count = 0
+    for entry in entries:
+        file_count += 1
+        byte_count += entry.file_size
+    if type(counts.get("user_files_copied")) is not int or counts["user_files_copied"] != file_count:
+        raise BackupValidationError("Incremento file count does not match the manifest.")
+    if type(counts.get("user_files_bytes")) is not int or counts["user_files_bytes"] != byte_count:
+        raise BackupValidationError("Incremento file size does not match the manifest.")
+
+
 def precheck_backup(path: str | Path, *, target_profile: str) -> BackupReport:
     """Read and verify the complete archive; never touch the live profile."""
     backup = Path(path)
@@ -336,13 +347,9 @@ def precheck_backup(path: str | Path, *, target_profile: str) -> BackupReport:
                 raise BackupValidationError("Backup manifest counts or database metadata are invalid.")
             expected_cards = counts.get("anki_cards_exported")
             expected_version = database_info.get("schema_version")
-            profile_bytes = sum(members[name].file_size for name in profile_files)
             if type(expected_cards) is not int or expected_cards != card_count:
                 raise BackupValidationError("Anki card count does not match the backup manifest.")
-            if type(counts.get("user_files_copied")) is not int or counts["user_files_copied"] != len(profile_files):
-                raise BackupValidationError("Incremento file count does not match the manifest.")
-            if type(counts.get("user_files_bytes")) is not int or counts["user_files_bytes"] != profile_bytes:
-                raise BackupValidationError("Incremento file size does not match the manifest.")
+            verify_profile_file_counts(counts, (members[name] for name in profile_files))
             if type(expected_version) is not int or expected_version != db_version:
                 raise BackupValidationError("Incremento database version does not match the manifest.")
             if database_info.get("integrity_check") != "ok":

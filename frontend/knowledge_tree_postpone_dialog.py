@@ -816,7 +816,7 @@ class KnowledgeTreePostponeDialog(QDialog):
         addon_dir, profile = self._addon_dir, self._profile
         def read(col, cancel):
             return simulate_postpone_plan(addon_dir, profile, config,
-                                          branch_root_card_id=root, browser_card_ids=ids, col=col)
+                                          branch_root_card_id=root, browser_card_ids=ids, col=col, cancel=cancel)
         def done(summary):
             self._last_simulation = summary
             _SimulationDialog(_format_postpone_summary(summary), parent=self).exec()

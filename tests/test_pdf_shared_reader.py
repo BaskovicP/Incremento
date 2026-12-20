@@ -65,11 +65,11 @@ def test_side_footnote_size_uses_its_captured_profile_and_rejects_stale_or_missi
 
 @pytest.mark.parametrize('main_open', [False, True])
 def test_side_sync_refreshes_replaced_byte_sources_in_the_main_or_all_matching_panes(reader, main_open):
-    callbacks, main, panes = [], [], []
+    callbacks, main, panes, pushed = [], [], [], []
     s = reader.service
     s._annotation_queue = SimpleNamespace(request=lambda *args, callback, **kw: callbacks.append(callback))
     s.current_pdf_card_id = lambda: 7 if main_open else None
-    s._push_pdf_highlights = lambda *_: None
+    s._push_pdf_highlights = pushed.append
     s._reload_current_pdf_annotations = main.append
     s._refresh_reference_pdf_state = lambda *args, **kw: panes.append((args, kw))
     reader.bridge.owner._reader_path = '/unused/reader.pdf'
@@ -79,6 +79,28 @@ def test_side_sync_refreshes_replaced_byte_sources_in_the_main_or_all_matching_p
     callbacks.pop()(result, None)
     assert main == ([result] if main_open else [])
     assert panes == ([] if main_open else [((7, 'highlights'), {'annotation_result': result})])
+    assert pushed == [] and reader.scripts == []
+
+
+@pytest.mark.parametrize('work', ['appearance', 'source', 'overlay'])
+def test_side_sync_refreshes_source_and_highlights_together_for_each_affected_pane(reader, work):
+    callbacks, main, side, pushed = [], [], [], []
+    s = reader.service
+    s._annotation_queue = SimpleNamespace(request=lambda *args, callback, **kw: callbacks.append(callback))
+    s.current_pdf_card_id = lambda: 7
+    s._push_pdf_highlights = pushed.append
+    s._reload_current_pdf_annotations = main.append
+    reader.bridge.owner._reader_path = '/unused/reader.pdf'
+    reader.bridge.owner.reload_reader = lambda result, **options: side.append((result, options))
+    reader.bridge.sync_annotations(dirty=True)
+    result = {'reader_path': '/unused/new.pdf' if work == 'source' else '/unused/reader.pdf',
+              'reader_changed': False, 'appearance_changed': work == 'appearance'}
+    callbacks.pop()(result, None)
+
+    assert main == ([result] if work == 'appearance' else [])
+    assert pushed == ([] if work == 'appearance' else [7])
+    assert side == ([] if work == 'overlay' else [(result, {'refresh': True})])
+    assert reader.scripts == (['window.incrementoReceivePdfHighlights?.([]);'] if work == 'overlay' else [])
 
 
 def test_side_highlight_add_edit_delete_uses_the_original_documents_storage(reader):
@@ -186,9 +208,10 @@ def test_manual_navigation_retires_a_pending_side_search(reader, monkeypatch):
         def run_in_background(self): pending.append(self)
     monkeypatch.setitem(sys.modules, 'aqt.operations', SimpleNamespace(QueryOp=Query))
     send(reader, 'incremento_pdf_find', {'query': 'passage'})
+    assert len(reader.scripts) == 1 and '"pending": true' in reader.scripts[0]
     reader.bridge.handle('incremento_pdf_nav:7:9')
     pending[0].options['success']([{'page': 2, 'snippet': 'passage'}])
-    assert reader.scripts == []
+    assert len(reader.scripts) == 1
     assert reader.state.page == 9
 
 
@@ -203,8 +226,10 @@ def test_full_side_search_keeps_all_results_when_a_hit_is_chosen(reader, monkeyp
         def show(self): pass
     monkeypatch.setitem(sys.modules, 'current_document_search_dialog', SimpleNamespace(_CurrentDocumentSearchDialog=Dialog))
     reader.bridge.owner.windowTitle = lambda: 'Side book'
-    reader.service.search_pdf_text_index_for_card = lambda *a, **kw: [(2, 'first'), (5, 'second'), (20, 'locked')]
-    reader.service._pdf_search_snippet = lambda text, query, **kw: text
+    def search(card_id, query, *, profile, cancel, max_page):
+        assert (card_id, profile, max_page) == (7, 'A', 12)
+        return [{'page': 2, 'occurrence': 0}, {'page': 5, 'occurrence': 0}]
+    reader.service.current_card_pdf_search_hits = search
     retired = []
     reader.bridge.owner._search_dialog = SimpleNamespace(
         close=lambda: retired.append('close'), deleteLater=lambda: retired.append('delete'))
@@ -220,7 +245,9 @@ def test_full_side_search_keeps_all_results_when_a_hit_is_chosen(reader, monkeyp
     assert reader.bridge.search['activeIndex'] == 1
     send(reader, 'incremento_pdf_find_nav', {'direction': -1})
     assert reader.bridge.search['activeIndex'] == 0
-    assert 'incrementoPdfNav?.(-2)' in reader.scripts[-2]
+    payload = json.loads(reader.scripts[-1].split('?.(', 1)[1][:-2])
+    assert payload['jump'] is True
+    assert payload['hits'][payload['activeIndex']]['page'] == 2
 
 
 def test_side_reader_retains_its_own_printed_labels_for_citations(reader):
@@ -343,4 +370,4 @@ def test_late_inline_search_does_not_touch_a_retired_reader(reader, monkeypatch,
     else:
         reader.profile[0] = 'B'
     pending[0].options['success']([{'page': 2, 'snippet': 'word'}])
-    assert reader.scripts == []
+    assert len(reader.scripts) == 1 and '"pending": true' in reader.scripts[0]

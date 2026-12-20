@@ -1,12 +1,16 @@
 """MCP protocol and loopback authentication contracts, without a live Anki profile."""
 
 import http.client
+from io import BytesIO
 import json
+import socket
 import threading
+from types import SimpleNamespace
+from unittest.mock import ANY, Mock
 
 import pytest
 
-from mcp_server import McpServer, load_or_create_token
+from mcp_server import MAX_REPLY, McpServer, _Handler, load_or_create_token
 from mcp_service import WRITE_TOOLS
 
 
@@ -114,6 +118,58 @@ def test_write_retries_return_the_original_result_and_conflicting_reuse_fails(se
     args["name"] = "Different"
     assert request(obj, body)[1]["result"]["isError"] is True
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize(("successful_sends", "disconnect"), [
+    pytest.param(0, ConnectionResetError, id="reset-during-headers"),
+    pytest.param(1, BrokenPipeError, id="broken-pipe-during-body"),
+    pytest.param(1, ConnectionAbortedError, id="aborted-during-body"),
+])
+def test_disconnected_client_can_retry_completed_write(successful_sends, disconnect):
+    result = {"context_id": "generation", "value": 1}
+    dispatch = Mock(return_value=result)
+    obj = McpServer("test-token", dispatch, allow_writes=True)
+    args = {"context_id": "generation", "request_id": "interrupted-reply", "name": "Books"}
+    body = rpc("tools/call", {"name": "create_list", "arguments": args})
+    payload = json.dumps(body).encode()
+    headers = (
+        f"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{obj.port}\r\n"
+        "Authorization: Bearer test-token\r\nContent-Type: application/json\r\n"
+        f"Content-Length: {len(payload)}\r\n\r\n"
+    ).encode()
+    client_socket = Mock(spec=socket.socket)
+    client_socket.makefile.return_value = BytesIO(headers + payload)
+    client_socket.sendall.side_effect = [None] * successful_sends + [disconnect()]
+
+    _Handler(client_socket, ("127.0.0.1", 0), SimpleNamespace(owner=obj))
+    reply = obj.handle(body)
+
+    assert reply["result"]["structuredContent"] == result
+    dispatch.assert_called_once_with("create_list", args, ANY)
+
+
+@pytest.mark.parametrize(("text", "rid"), [
+    pytest.param('"' * 100_000, 1, id="json-escaping"),
+    pytest.param("😀" * 65_530, 1, id="utf8-byte-count"),
+    pytest.param("x" * 231_000, "id-" + "x" * 62_997, id="json-rpc-envelope"),
+])
+def test_oversized_http_reply_returns_bounded_error_without_reexecuting_write(server, text, rid):
+    obj, _ = server
+    obj.allow_writes = True
+    dispatch = Mock(return_value={"value": text})
+    obj.dispatch = dispatch
+    args = {"context_id": "generation", "request_id": "large-reply", "name": "Books"}
+    body = rpc("tools/call", {"name": "create_list", "arguments": args}, rid=rid)
+
+    status, reply = request(obj, body)
+
+    assert status == 200
+    assert len(json.dumps(reply, ensure_ascii=False).encode("utf-8")) <= MAX_REPLY
+    assert reply["id"] == rid
+    assert reply["error"]["code"] == -32603
+    assert "same request_id" in reply["error"]["message"]
+    assert request(obj, body) == (status, reply)
+    dispatch.assert_called_once_with("create_list", args, ANY)
 
 
 def test_exhausting_normal_write_replies_cannot_prevent_undo(server):

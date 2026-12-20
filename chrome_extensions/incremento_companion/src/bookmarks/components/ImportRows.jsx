@@ -11,7 +11,9 @@ export function ImportRows({
   items,
   disabled,
   onToggleSelected,
+  titleDraft,
   onUpdateTitle,
+  onCommitTitle,
   onUpdateKind,
   onUpdateTags,
   onUpdatePrioritySlider,
@@ -45,10 +47,11 @@ export function ImportRows({
               <span className="field-label">{t("title")}</span>
               <input
                 type="text"
-                value={item.title}
+                value={titleDraft?.id === item.id ? titleDraft.value : item.title}
                 spellCheck="false"
                 disabled={disabled}
                 onChange={(event) => onUpdateTitle(item.id, event.target.value)}
+                onBlur={onCommitTitle}
               />
             </div>
             <div className="field">

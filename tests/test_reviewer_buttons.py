@@ -1,4 +1,12 @@
+import ast
+from functools import cached_property
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
 import reviewer_buttons as buttons
+import topic_scheduler
 
 
 def test_reviewer_event_uses_one_config_snapshot_for_classification_and_buttons(monkeypatch):
@@ -9,6 +17,146 @@ def test_reviewer_event_uses_one_config_snapshot_for_classification_and_buttons(
     monkeypatch.setattr(buttons, "is_topic_card", lambda card, **kwargs: calls.append(kwargs) or False)
     assert buttons.reviewer_button_mode(object()) == "standard"
     assert calls == [None, {"classifier": ("classifier", config)}]
+
+
+def _load_answer_render(**dependencies):
+    source = Path(__file__).resolve().parents[1] / "__init__.py"
+    names = {
+        "_ReviewerAnswerRender", "_current_answer_render", "_reviewer_button_mode",
+        "_topic_review_buttons", "_incremento_default_ease", "_incremento_button_time",
+        "_incremento_show_ease_buttons",
+    }
+    definitions = [
+        node for node in ast.parse(source.read_text()).body
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef)) and node.name in names
+    ]
+    namespace = {
+        "cached_property": cached_property,
+        "_sync_topic_answer_button_style": lambda _reviewer: None,
+        "_sync_reviewer_extract_button": lambda _reviewer: None,
+        "_reviewer_answer_render": None,
+        **dependencies,
+    }
+    exec(compile(ast.Module(body=definitions, type_ignores=[]), str(source), "exec"), namespace)
+    return namespace
+
+
+def test_native_answer_render_reads_current_topic_schedule_once_and_redraws_with_new_config(monkeypatch):
+    config = {"use_fail_pass_on_items": True, "topic_card_tags": ["topic"]}
+    config_reads = []
+    note_reads = []
+    state_reads = []
+    rule_reads = []
+
+    def read_config(*_args):
+        config_reads.append(True)
+        return config.copy()
+
+    def read_note():
+        note_reads.append(True)
+        return SimpleNamespace(tags=["topic"], note_type=lambda: {"name": "Basic"})
+
+    def read_state(*_args, **_kwargs):
+        state_reads.append(True)
+        return 3.5, 10.0, 10
+
+    def read_rule(*_args):
+        rule_reads.append(True)
+        return None
+
+    monkeypatch.setattr(buttons, "_resolved_config", lambda cfg=None: read_config() if cfg is None else cfg)
+    monkeypatch.setattr(topic_scheduler, "_resolved_config", lambda cfg=None: read_config() if cfg is None else cfg)
+    monkeypatch.setattr(topic_scheduler, "get_topic_schedule_state", read_state)
+    monkeypatch.setattr(topic_scheduler, "get_custom_schedule_rule", read_rule)
+    monkeypatch.setattr(topic_scheduler, "_active_profile", lambda: "Synthetic")
+    collection = SimpleNamespace(conf={"estTimes": True})
+    main_window = SimpleNamespace(col=collection, addonManager=None)
+    card = SimpleNamespace(id=11, ivl=10, note=read_note)
+    reviewer = SimpleNamespace(card=card, mw=main_window)
+    native_labels = ["native again", "native hard", "native good", "native easy"]
+    rendered = []
+
+    def native_render(active_reviewer):
+        # Anki's native answer render asks for the default first, then passes
+        # the list through its hook, then asks each visible button for a label.
+        default = namespace["_incremento_default_ease"](active_reviewer)
+        choices = namespace["_topic_review_buttons"](
+            ((1, "Again"), (2, "Hard"), (3, "Good"), (4, "Easy")), active_reviewer, active_reviewer.card
+        )
+        rendered.append((default, [
+            (name, namespace["_incremento_button_time"](active_reviewer, ease, native_labels))
+            for ease, name in choices
+        ]))
+
+    namespace = _load_answer_render(
+        mw=main_window,
+        _active_profile=lambda: "Synthetic",
+        _load_addon_config=read_config,
+        _reviewer_button_mode_for_card=buttons.reviewer_button_mode,
+        _item_fail_pass_buttons=buttons.item_fail_pass_buttons,
+        _remap_item_fail_pass_ease=buttons.remap_item_fail_pass_ease,
+        _topic_due_label=topic_scheduler.topic_due_label,
+        _topic_due_labels=topic_scheduler.topic_due_labels,
+        TOPIC_REVIEW_BUTTONS=topic_scheduler.TOPIC_REVIEW_BUTTONS,
+        _ORIGINAL_REVIEWER_SHOW_EASE_BUTTONS=native_render,
+        _ORIGINAL_REVIEWER_DEFAULT_EASE=lambda _reviewer: 3,
+        _ORIGINAL_REVIEWER_BUTTON_TIME=lambda _reviewer, ease, labels: labels[ease - 1],
+    )
+
+    namespace["_incremento_show_ease_buttons"](reviewer)
+    assert rendered.pop() == (2, [
+        ("More", '<span class="nobold">32d</span>'),
+        ("Same", '<span class="nobold">35d</span>'),
+        ("Less", '<span class="nobold">38d</span>'),
+    ])
+    assert tuple(map(len, (config_reads, note_reads, state_reads, rule_reads))) == (1, 1, 1, 1)
+
+    config["add_card_item_tags"] = ["topic"]
+    namespace["_incremento_show_ease_buttons"](reviewer)
+    assert rendered == [(2, [("Fail", "native again"), ("Pass", "native good")])]
+    assert tuple(map(len, (config_reads, note_reads, state_reads, rule_reads))) == (2, 2, 1, 1)
+
+
+@pytest.mark.parametrize("changed", ["card", "collection", "profile"])
+def test_native_answer_render_discards_stale_scope_after_nested_failure(changed):
+    profile = ["Synthetic"]
+    mw = SimpleNamespace(col=object(), addonManager=None)
+    outer = SimpleNamespace(card=object())
+    inner = SimpleNamespace(card=object())
+    config = {"mode": "topic"}
+
+    def native_render(reviewer):
+        if reviewer is inner:
+            assert current_mode(inner, inner.card) == "standard"
+            raise RuntimeError("native render failed")
+
+        assert current_mode(outer, outer.card) == "topic"
+        config["mode"] = "standard"
+        with pytest.raises(RuntimeError, match="native render failed"):
+            show_answers(inner)
+        assert current_mode(outer, outer.card) == "topic"
+
+        if changed == "card":
+            outer.card = object()
+        elif changed == "collection":
+            mw.col = object()
+        else:
+            profile[0] = "Other"
+        assert current_mode(outer, outer.card) == "standard"
+
+    namespace = _load_answer_render(
+        mw=mw,
+        _active_profile=lambda: profile[0],
+        _load_addon_config=lambda *_args: config.copy(),
+        _reviewer_button_mode_for_card=lambda card, config=config: config["mode"],
+        _ORIGINAL_REVIEWER_SHOW_EASE_BUTTONS=native_render,
+    )
+    show_answers = namespace["_incremento_show_ease_buttons"]
+    current_mode = namespace["_reviewer_button_mode"]
+
+    show_answers(outer)
+    assert current_mode(outer, outer.card) == "standard"
+    assert namespace["_reviewer_answer_render"] is None
 
 
 def test_configured_use_fail_pass_on_items_reads_config():

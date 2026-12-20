@@ -1,4 +1,5 @@
 import { t } from "../shared/i18n.js";
+import { installCompanionButtonHoverHelp } from "../shared/buttonHoverHelp.js";
 
 const TOAST_ID = "incremento-video-time-toast";
 
@@ -68,6 +69,7 @@ export function showPageToast(text, {
       toast.remove();
     });
     toast.appendChild(actions);
+    installCompanionButtonHoverHelp(toast);
     toast.appendChild(error);
   }
 

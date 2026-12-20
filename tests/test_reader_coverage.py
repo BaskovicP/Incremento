@@ -50,6 +50,13 @@ def test_unmarking_a_legacy_prefix_page_does_not_unread_the_rest_or_erase_views(
     assert coverage.coverage_summary(*args, total=100, legacy_read=10)['marked'] == 10
 
 
+def test_coverage_subtraction_handles_exclusions_spanning_several_saved_ranges():
+    assert coverage.subtract_ranges(
+        [[1, 4], [6, 8], [11, 16], [20, 25], [30, 34]],
+        [[0, 1], [3, 12], [13, 14], [16, 20], [24, 34]],
+    ) == [[1, 3], [12, 13], [14, 16], [20, 24]]
+
+
 def test_coverage_follows_canonical_rebinding_and_survives_statistics_reset(tmp_path):
     root = str(tmp_path)
     conn = db.get_connection(root, 'A')
@@ -91,10 +98,10 @@ def test_invalid_coverage_cannot_write(tmp_path, change):
 
 def test_new_reader_schema_rolls_back_every_change_with_its_ledger():
     conn = sqlite3.connect(':memory:')
-    previous = db._SCHEMA_MIGRATIONS[:-1]
+    previous = tuple(m for m in db._SCHEMA_MIGRATIONS if m[0] < 26)
     initialize_schema(conn, bootstrap=db._create_tables, migrations=previous)
     version = conn.execute('PRAGMA user_version').fetchone()[0]
-    migration = db._SCHEMA_MIGRATIONS[-1]
+    migration = next(m for m in db._SCHEMA_MIGRATIONS if m[0] == 26)
     def interrupted(c):
         migration[2](c)
         raise RuntimeError('interrupted')

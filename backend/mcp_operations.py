@@ -3,6 +3,7 @@
 from copy import deepcopy
 import json
 from pathlib import Path
+import random
 import uuid
 
 try:
@@ -26,6 +27,7 @@ except ImportError:
 
 
 ADVANCED_OPERATIONS.add("native_workflow")
+MCP_REVIEW_ALL_DECK = "Incremento MCP Review All"
 ID = {"type": "string", "pattern": "^[1-9][0-9]{0,18}$", "maxLength": 19}
 TEXT = {"type": "string", "maxLength": 2000}
 NAME = {"type": "string", "minLength": 1, "maxLength": 100}
@@ -308,6 +310,32 @@ def operation_tools(tool):
             write=True,
         ),
     ]
+
+
+_PENDING_PREVIEW_RETRY = "Emptying the filtered deck would change the home due date of a pending Preview retry."
+
+
+def _validate_filtered_deck_change(col, action, parameters):
+    if action == "filtered_build":
+        deck = col.decks.by_name(parameters["name"])
+        if not deck:
+            return
+        if not deck.get("dyn"):
+            raise AnkiToolError("A normal deck already owns this name.")
+    elif action in {"filtered_empty", "filtered_rebuild"}:
+        deck = col.decks.get(int(parameters["deck_id"]), default=False)
+        if not deck or not deck.get("dyn"):
+            raise AnkiToolError("Choose an existing filtered deck.")
+    else:
+        return
+
+    try:
+        from .media_review import filtered_decks_with_zero_due_retries
+    except ImportError:
+        from media_review import filtered_decks_with_zero_due_retries
+
+    if filtered_decks_with_zero_due_retries(col, [deck["id"]]):
+        raise AnkiToolError(_PENDING_PREVIEW_RETRY)
 
 
 class McpOperations(McpBackupOperations):
@@ -608,12 +636,20 @@ class McpOperations(McpBackupOperations):
             )
         prepared = self._prepare_operation(col, action, deepcopy(parameters))
         scope = self._operation_scope(col, action, prepared)
+        selection_details = {}
+        if action == "review_all":
+            selection_details = {
+                "card_ids": list(map(str, prepared["_selected_ids"])),
+                "cards": len(prepared["_selected_ids"]),
+                "reminder_skipped": prepared["_reminder_skipped"],
+            }
         return self._new_advanced_plan(
             col,
             "native_workflow",
             {"action": action, "parameters": prepared, "_scope": scope},
             {
                 "action": action,
+                **selection_details,
                 "parameters": {k: v for k, v in prepared.items() if not k.startswith("_")},
                 "recovery": "persistent_checkpoint",
                 "scope": {
@@ -645,6 +681,7 @@ class McpOperations(McpBackupOperations):
         )
 
     def _prepare_operation(self, col, action, p):
+        _validate_filtered_deck_change(col, action, p)
         if action in READER_WRITES and getattr(self, "runtime", None):
             self._runtime("check_readers_closed", {"card_ids": p.get("card_ids", [p.get("card_id")])})
         if action in {"settings", "session_preset"}:
@@ -677,17 +714,9 @@ class McpOperations(McpBackupOperations):
         if action in {"filtered_build", "session_start"}:
             p.setdefault("limit", 50) if action == "filtered_build" else p.setdefault("count", 50)
             p.setdefault("anki_query", "")
-            if action == "filtered_build":
-                found = col.decks.by_name(p["name"])
-                if found and not found.get("dyn"):
-                    raise AnkiToolError("A normal deck already owns this name.")
             ids = col.find_cards(p["anki_query"])
             if len(ids) > 5000:
                 raise AnkiToolError("Narrow the query to at most 5,000 candidates.")
-        if action in {"filtered_empty", "filtered_rebuild"}:
-            deck = col.decks.get(int(p["deck_id"]), default=False)
-            if not deck or not deck.get("dyn"):
-                raise AnkiToolError("Choose an existing filtered deck.")
         if action == "answer_card":
             self._native_card(col, p["card_id"])
         if action == "session_start":
@@ -723,10 +752,11 @@ class McpOperations(McpBackupOperations):
                 "deck_name": "Incremento Session",
             }
         if action == "review_all":
-            ids = self._media_review_selection(col, p)["card_ids"]
-            if not ids or len(ids) > 500:
-                raise AnkiToolError("Choose 1–500 attached cards for Review All.")
-            p["_selected_ids"] = ids
+            # Replaying the same shuffle also keeps a random, limited subset stable.
+            p["_random_seed"] = random.getrandbits(53)
+            selected = self._media_review_selection(col, p)
+            p["_selected_ids"] = selected["card_ids"]
+            p["_reminder_skipped"] = selected["reminder_skipped"]
         if action in UI_AREAS or (action == "answer_card" and getattr(self, "runtime", None)):
             p["_runtime_before"] = self._runtime(
                 "snapshot", {"area": UI_AREAS.get(action, "reviewer"), "card_id": p.get("card_id")}
@@ -760,6 +790,7 @@ class McpOperations(McpBackupOperations):
     def _perform_native_workflow(self, col, action, parameters):
         if action not in OPERATIONS or action in IRREVERSIBLE:
             raise AnkiToolError("Unavailable native operation.")
+        _validate_filtered_deck_change(col, action, parameters)
         self._verify_content_input(parameters)
         if action in READER_WRITES and getattr(self, "runtime", None):
             self._runtime("check_readers_closed", {"card_ids": parameters.get("card_ids", [parameters.get("card_id")])})
@@ -785,6 +816,7 @@ class McpOperations(McpBackupOperations):
                     "_restore_targets",
                     "_backup_report",
                     "_selected_ids",
+                    "_random_seed",
                     "_session",
                     "_prepared_import",
                 }
@@ -1136,29 +1168,41 @@ class McpOperations(McpBackupOperations):
             int(p["card_id"]),
             col=col,
             media_kind=kind,
+            target_deck_name=MCP_REVIEW_ALL_DECK,
             topic_classifier=resolve_topic_card_classifier(self.config),
         )
-        return select_linked_media_review_rows(
+        selected = select_linked_media_review_rows(
             rows,
+            reschedule=not p.get("reminder", False),
+            random_seed=p.get("_random_seed"),
             **{
                 k: v
                 for k, v in p.items()
                 if k in {"order", "card_kind", "tree_scope", "media_range", "current_position", "state", "limit"}
             },
         )
+        exclusions = selected["exclusions"]
+        blocked_deck = exclusions.get("reminder_blocked_deck", 0)
+        skipped = exclusions.get("reminder_home_due_zero", 0) + blocked_deck
+        if not selected["card_ids"] and blocked_deck:
+            raise AnkiToolError(_PENDING_PREVIEW_RETRY)
+        if not selected["card_ids"] and skipped:
+            raise AnkiToolError("No attached cards can enter this reminder because Anki cannot restore their home due date.")
+        if not selected["card_ids"] or len(selected["card_ids"]) > 500:
+            raise AnkiToolError("Choose 1–500 attached cards for Review All.")
+        selected["reminder_skipped"] = skipped
+        return selected
 
     def _op_review_all(self, col, card_id, reminder=False, _selected_ids=None, **options):
-        selected = self._media_review_selection(col, {"card_id": card_id, **options})
+        selected = self._media_review_selection(col, {"card_id": card_id, "reminder": reminder, **options})
         ids = selected["card_ids"]
         if ids != _selected_ids:
             raise AnkiToolError("The linked-card selection changed. Generate another preview.")
-        if not ids or len(ids) > 500:
-            raise AnkiToolError("Choose 1–500 attached cards for Review All.")
         from .session import _prepare_filtered_review_deck
 
         result = _prepare_filtered_review_deck(
             ids,
-            deck_name="Incremento MCP Review All",
+            deck_name=MCP_REVIEW_ALL_DECK,
             preserve_order=True,
             reschedule=not reminder,
             select_deck=False,
@@ -1166,9 +1210,16 @@ class McpOperations(McpBackupOperations):
             return_result=True,
         )
         self.changes = result.changes
+        if result.deck_id is None or not result.admitted_ids:
+            raise AnkiToolError("No previewed cards can enter the Review All deck. Generate another preview.")
         state = self._runtime("session", {"command": "start", "deck_id": str(result.deck_id)})
         self._record_runtime("reviewer", state)
-        return {"deck_id": str(result.deck_id), "cards": len(ids), "reminder": reminder}
+        return {
+            "deck_id": str(result.deck_id),
+            "cards": len(result.admitted_ids),
+            "reminder": reminder,
+            "reminder_skipped": selected["reminder_skipped"] + len(result.reminder_skipped_ids),
+        }
 
     def _op_answer_card(self, col, card_id, rating, topic_choice=None, milliseconds=0, _runtime_before=None):
         card = col.get_card(int(card_id))

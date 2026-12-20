@@ -109,9 +109,9 @@ _PDF_CLONE_TOOLBAR_SPEC = (
 _PDF_CLONE_COMPACT_ACTION_IDS = (
     "contents", "search", "previous_page", "page_location", "next_page",
     "zoom_out", "zoom_percent", "zoom_in",
-    "read_to_here", "extract", "bookmark", "annotate", "review_all", "review_options",
-    "more", "show_controls",
-    "clickable_links", "jump_back", "page_links", "progress_percent",
+    "read_to_here", "mark_selection", "annotate", "highlights", "extract", "bookmark",
+    "review_all", "review_options", "clickable_links", "jump_back", "page_links",
+    "progress_percent", "more", "show_controls",
 )
 
 _PDF_CLONE_EXPANDED_GROUP_ROWS = (

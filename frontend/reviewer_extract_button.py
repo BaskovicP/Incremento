@@ -10,14 +10,14 @@ _BUTTON_ID = "incremento-reviewer-extract-button"
 _CELL_ID = "incremento-reviewer-extract-cell"
 
 
-def build_reviewer_extract_button_js(shortcut_text: str | None) -> str:
+def build_reviewer_extract_button_js(shortcut_text: str | None, *, hover_help: bool = True) -> str:
     shortcut = str(shortcut_text or "").strip()
     description = t("reviewer_visibility_extract_description")
     tooltip = t("reviewer_visibility_extract_shortcut", shortcut=shortcut) if shortcut else description
     return f"""
 (function() {{
   var buttonId = {_BUTTON_ID!r};
-  var tooltipText = {json.dumps(tooltip)};
+  var tooltipText = {json.dumps(tooltip if hover_help else '')};
   var attempts = 0;
 
   function removeExisting() {{

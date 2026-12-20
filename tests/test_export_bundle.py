@@ -1,6 +1,9 @@
 import os
+import json
 import sqlite3
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 
 import pytest
 
@@ -48,6 +51,36 @@ def test_should_skip_transient_runtime_files():
     assert export_bundle.should_skip_user_file("web_profile/lockfile") is True
     assert export_bundle.should_skip_user_file("__pycache__/module.pyc") is True
     assert export_bundle.should_skip_user_file("writing/note.md") is False
+    assert export_bundle.should_skip_user_file(".search-bookmarks-staged.tmp") is True
+    assert export_bundle.should_skip_user_file("search_bookmarks.json") is False
+
+
+def test_profile_snapshot_omits_in_progress_statistics_and_checkpoint_files(tmp_path):
+    source, target = tmp_path / "profile", tmp_path / "backup"
+    checkpoints = source / "db_checkpoints"
+    files = source / "files"
+    checkpoints.mkdir(parents=True)
+    files.mkdir()
+    checkpoint = "1796901738_8a63c23c23074925ab9c640520bdd266_sqlite_editor"
+    stats_temp = ".custom_learn_stats.json.ab12cd34.tmp"
+    keep = [
+        source / "custom_learn_stats.json",
+        checkpoints / (checkpoint + ".sqlite3"),
+        checkpoints / "other.tmp",
+        files / stats_temp,
+        files / (checkpoint + ".tmp"),
+    ]
+    skip = [source / stats_temp] + [
+        checkpoints / (checkpoint + suffix) for suffix in (".tmp", ".tmp-journal", ".tmp-wal", ".tmp-shm")
+    ]
+    for path in keep + skip:
+        path.write_bytes(path.name.encode())
+
+    export_bundle.snapshot_tree(str(source), str(target))
+
+    assert sorted(path.relative_to(target) for path in target.rglob("*") if path.is_file()) == sorted(
+        path.relative_to(source) for path in keep
+    )
 
 
 def test_snapshot_tree_copies_files_and_skips_transient_entries():
@@ -101,6 +134,46 @@ def test_snapshot_tree_does_not_follow_profile_symlinks(tmp_path):
     assert stats["files_skipped"] == 1
 
 
+@pytest.mark.parametrize("source_update", ["edit", "remove"])
+def test_snapshot_byte_count_matches_staged_file_after_a_concurrent_source_update(tmp_path, monkeypatch, source_update):
+    source = tmp_path / "profile"
+    source.mkdir()
+    document = source / "draft.md"
+    document.write_bytes(b"original")
+    destination = tmp_path / "snapshot"
+    copy_file = export_bundle.shutil.copy2
+
+    def copy_then_update(src, dst):
+        copy_file(src, dst)
+        if source_update == "edit":
+            document.write_bytes(b"longer updated writing")
+        else:
+            document.unlink()
+
+    monkeypatch.setattr(export_bundle.shutil, "copy2", copy_then_update)
+    stats = export_bundle.snapshot_tree(str(source), str(destination))
+
+    assert (destination / "draft.md").read_bytes() == b"original"
+    assert stats["bytes_copied"] == len(b"original")
+
+
+def test_unreadable_profile_subfolder_stops_backup_instead_of_silently_omitting_files(tmp_path, monkeypatch):
+    source, destination = tmp_path / "profile", tmp_path / "snapshot"
+    writing = source / "writing"
+    writing.mkdir(parents=True)
+    (writing / "draft.md").write_text("saved draft")
+    scandir = os.scandir
+
+    def reject_writing_dir(path):
+        if path == str(writing):
+            raise PermissionError("Unreadable test subdirectory")
+        return scandir(path)
+
+    monkeypatch.setattr(os, "scandir", reject_writing_dir)
+    with pytest.raises(PermissionError, match="Unreadable test subdirectory"):
+        export_bundle.snapshot_tree(str(source), str(destination))
+
+
 def test_database_snapshot_includes_committed_wal_data_without_changing_source(tmp_path):
     source = tmp_path / "profile #1.db"
     destination = tmp_path / "snapshot.db"
@@ -124,6 +197,46 @@ def test_database_snapshot_includes_committed_wal_data_without_changing_source(t
             ).fetchall() == [("searchable example",)]
     finally:
         conn.close()
+
+
+def test_stats_writer_can_finish_during_slow_database_copy_without_splitting_snapshot(tmp_path, monkeypatch):
+    from backend import db, statistics
+
+    addon, profile = str(tmp_path / "addon"), "Reading"
+    first = {"lifetime": {"type": {"items": 12}, "tags": {}, "mode": {}}}
+    second = {"lifetime": {"type": {"items": 13}, "tags": {}, "mode": {}}}
+    statistics.save_stats(addon, profile, first)
+    copying, saved = Event(), Event()
+    staged_db, staged_stats = tmp_path / "copied.db", tmp_path / "copied.json"
+    connect = sqlite3.connect
+
+    class DelayedCopy(sqlite3.Connection):
+        def backup(self, target, **kwargs):
+            copying.set()
+            assert saved.wait(5), "the statistics writer was blocked by the database backup"
+            return super().backup(target, **kwargs)
+
+    def open_reader(database, **kwargs):
+        if kwargs.get("uri"):
+            kwargs["factory"] = DelayedCopy
+        return connect(database, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", open_reader)
+    try:
+        with ThreadPoolExecutor(1) as pool:
+            result = pool.submit(export_bundle.snapshot_profile_database, addon, profile, staged_db, staged_stats)
+            assert copying.wait(5)
+            try:
+                statistics.save_stats(addon, profile, second)
+            finally:
+                saved.set()
+            result.result(timeout=5)
+        assert json.loads(staged_stats.read_text()) == first
+        with connect(staged_db) as copied:
+            assert json.loads(copied.execute("SELECT data FROM stats WHERE scope='lifetime'").fetchone()[0]) == first["lifetime"]
+        assert statistics.load_stats(addon, profile) == second
+    finally:
+        db.close_connection(addon, profile)
 
 
 def test_database_snapshot_rejects_real_integrity_error_without_creating_copy(tmp_path):

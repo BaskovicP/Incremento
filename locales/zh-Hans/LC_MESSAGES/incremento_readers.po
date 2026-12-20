@@ -2386,6 +2386,60 @@ msgstr "删除文档…"
 msgid "reader_bookshelf_delete_other_duplicates"
 msgstr "删除其他可能的重复项…"
 
+msgid "reader_bookshelf_delete_review_title"
+msgstr "检查待删除的文档"
+
+msgid "reader_bookshelf_delete_review_document_card"
+msgstr "文档或卡片"
+
+msgid "reader_bookshelf_delete_review_card_count"
+msgid_plural "reader_bookshelf_delete_review_card_count_plural"
+msgstr[0] "{count} 张关联卡片"
+
+msgid "reader_bookshelf_delete_review_shared"
+msgstr "共用"
+
+msgid "reader_bookshelf_delete_review_selected_card"
+msgstr "已选中删除"
+
+msgid "reader_bookshelf_delete_review_selected_warning"
+msgstr "标记为已选中删除的卡片属于此次选中的文档记录。其他关联卡片会留在 Anki 中，但指向已删除文档的链接可能失效。"
+
+msgid "reader_bookshelf_delete_review_action"
+msgid_plural "reader_bookshelf_delete_review_action_plural"
+msgstr[0] "删除 {count} 条文档记录"
+
+msgid "reader_bookshelf_delete_review_permanent_action"
+msgid_plural "reader_bookshelf_delete_review_permanent_action_plural"
+msgstr[0] "永久删除 {count} 个 PDF 文件"
+
+msgid "reader_bookshelf_delete_pdf_sources"
+msgstr "删除文档及源 PDF…"
+
+msgid "reader_bookshelf_delete_pdf_sources_confirm"
+msgid_plural "reader_bookshelf_delete_pdf_sources_confirm_plural"
+msgstr[0] "要从 Anki 移除所选文档并永久删除 {count} 个源 PDF 文件（{size}）吗？\n\nAnki 的撤销操作只能恢复笔记和卡片。恢复已删除的 PDF 需要备份。共用或无法访问的文件不计入总数。"
+
+msgid "reader_bookshelf_delete_pdf_sources_unavailable"
+msgstr "没有可永久删除的源 PDF。使用普通删除操作可以仅从 Anki 移除文档。"
+
+msgid "reader_bookshelf_delete_pdf_sources_failed"
+msgstr "无法删除所选文档及 PDF。请刷新书架后重试。"
+
+msgid "reader_bookshelf_delete_pdf_sources_done"
+msgstr "已从 Anki 移除 {documents} 份文档，永久删除 {files} 个源 PDF。"
+
+msgid "reader_bookshelf_delete_pdf_sources_partial"
+msgid_plural "reader_bookshelf_delete_pdf_sources_partial_plural"
+msgstr[0] "有 {count} 个已确认的 PDF 无法删除。请先撤销以恢复文档，再重试。"
+
+msgid "reader_bookshelf_delete_selected_confirm"
+msgid_plural "reader_bookshelf_delete_selected_confirm_plural"
+msgstr[0] "从 Anki 中删除 {count} 份文档？\n\n所选文档的笔记和卡片将被删除。托管的源文件会保留，以便使用 Anki 的撤销功能恢复文档。"
+
+msgid "reader_bookshelf_delete_failed"
+msgstr "Anki 无法删除所选文档。请刷新书架后重试。"
+
 msgid "reader_bookshelf_delete_others_confirm"
 msgid_plural "reader_bookshelf_delete_others_confirm_plural"
 msgstr[0] "从 Anki 中删除其他 {count} 个可能的重复项？\n\n其笔记和卡片将被删除；所选文档会保留。托管的源文件会保留，以便 Anki 撤销操作能够安全恢复文档。"
@@ -2745,6 +2799,18 @@ msgstr "已暂停"
 
 msgid "reader_media_reason_buried"
 msgstr "已埋藏"
+
+msgid "reader_media_reason_reminder_blocked_deck"
+msgstr "清空筛选牌组可能会更改一张等待再次提醒的卡片的到期日期。"
+
+msgid "reader_media_excluded_reminder_blocked_deck"
+msgstr "{count} 张卡片因筛选牌组中有待重试的提醒而被排除"
+
+msgid "reader_media_reason_reminder_home_due_zero"
+msgstr "Anki 预览无法将这张卡片的到期值恢复为原来的 0。"
+
+msgid "reader_media_excluded_reminder_home_due_zero"
+msgstr "{count} 张卡片的原始到期值为 0"
 
 msgid "reader_media_reason_filtered"
 msgstr "在其他筛选牌组中"
@@ -3429,6 +3495,18 @@ msgstr "正在加载…"
 #. Selected-text search popup
 msgid "selection_search_failed"
 msgstr "无法加载此页面。请选择“在浏览器中打开”继续。"
+
+#. Selected-text search popup
+msgid "selection_search_address"
+msgstr "搜索或输入网址"
+
+#. Selected-text search popup
+msgid "selection_search_invalid_address"
+msgstr "请输入有效的 HTTP 或 HTTPS 网址。"
+
+#. Selected-text search popup
+msgid "selection_search_bookmarks"
+msgstr "书签"
 
 #. Embedded PDF image copy
 msgid "reader_pdf_copy_embedded_image"
@@ -4734,6 +4812,48 @@ msgstr "已选列表（{count}/{maximum}）"
 msgid "reader_library_list_matches"
 msgstr "显示 {count} 个列表，共 {total} 个"
 
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_title"
+msgstr "阅读队列"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_toggle"
+msgstr "阅读队列（{count}）"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_add"
+msgstr "添加所选书籍"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_next"
+msgstr "阅读下一本"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_hint"
+msgstr "拖动书籍可调整顺序。点击“阅读下一本”会打开第一本书，并将它移到队尾。"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_empty"
+msgstr "在书架上选择要添加的书籍。"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_up"
+msgstr "上移书籍"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_down"
+msgstr "下移书籍"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_unavailable"
+msgstr "找不到这本书的文件。"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_changed"
+msgstr "阅读队列已更改，请重试。"
+
+#: frontend/document_details.py
 msgid "reader_library_remove_selected_lists"
 msgstr "移除所选列表"
 
@@ -5154,3 +5274,35 @@ msgstr "标签页 8"
 
 msgid "workspace_tab_9"
 msgstr "标签页 9"
+
+msgid "reader_bookshelf_priority_failed"
+msgstr "无法更新文档优先级。所有优先级均未更改。请重新打开书架后重试。"
+
+msgid "reader_hover_find"
+msgstr "在当前文档中查找文字"
+
+msgid "reader_hover_zoom_out"
+msgstr "缩小"
+
+msgid "reader_hover_zoom_in"
+msgstr "放大"
+
+msgid "reader_hover_mark_selection"
+msgstr "使用当前样式和颜色批注所选文字"
+
+msgid "reader_hover_video_more"
+msgstr "显示视频导航、字幕和复习选项"
+
+msgid "reader_hover_video_forward_ten"
+msgstr "向前跳转 10 秒"
+
+msgid "reader_hover_snapshot_selection"
+msgstr "将当前选区截取为图像"
+
+#. Annotation note editor toolbar.
+msgid "reader_note_color"
+msgstr "文字颜色"
+
+#. Annotation note editor toolbar.
+msgid "reader_note_math"
+msgstr "插入行内公式 (MathJax)"

@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
+import { highlightSolidColor } from './highlightColors.mjs';
 import { createReaderLanguage } from './i18n.mjs';
 import {
   installPrecisePdfSelectionDrag,
   movePdfSelectionEndpoint,
   observePdfTextSelection,
+  pdfSelectionMarkPosition,
 } from './pdfSelection.mjs';
 
 const DEFAULT_LANGUAGE = createReaderLanguage('en');
@@ -15,14 +17,23 @@ export default function PdfSelectionLayer({
   textLayerRef,
   renderInfo,
   onTextClick = () => {},
+  onMarkSelection,
+  markColor,
+  controlsRef,
 }) {
   const [rects, setRects] = useState([]);
   const [selectionHandlesVisible, setSelectionHandlesVisible] = useState(false);
+  const [markPosition, setMarkPosition] = useState(null);
   const resizeRef = useRef(null);
   useEffect(() => {
     const textLayer = textLayerRef.current;
     if (!textLayer) return;
-    const stopObserving = observePdfTextSelection(textLayer, setRects);
+    const stopObserving = observePdfTextSelection(textLayer, (boxes, bounds) => {
+      setRects(boxes);
+      if (!boxes.length) return;
+      setMarkPosition(pdfSelectionMarkPosition(boxes, bounds, window.innerWidth,
+        controlsRef?.current?.getBoundingClientRect().top ?? window.innerHeight));
+    });
     const stopPreciseDrag = installPrecisePdfSelectionDrag(textLayer, {
       onSelectionHandlesChange: setSelectionHandlesVisible,
       onCollapsedClick: onTextClick,
@@ -31,7 +42,7 @@ export default function PdfSelectionLayer({
       stopPreciseDrag();
       stopObserving();
     };
-  }, [textLayerRef, renderInfo, onTextClick]);
+  }, [textLayerRef, renderInfo, onTextClick, controlsRef]);
 
   const beginResize = (endpoint, event) => {
     const textLayer = textLayerRef.current;
@@ -114,6 +125,22 @@ export default function PdfSelectionLayer({
                      background: 'rgba(0,100,255,0.3)', mixBlendMode: 'multiply' }}
           />
         ))}
+        {onMarkSelection && (
+          <button type="button" aria-label={language.tr('reader_mark_selection')}
+            title={language.tr('reader_mark_selection')}
+            onMouseDown={event => event.preventDefault()}
+            onClick={onMarkSelection}
+            style={{ position: 'absolute', ...markPosition, width: 32, height: 32,
+              display: 'grid', placeItems: 'center', padding: 0, borderRadius: 8,
+              background: '#1e293b', color: 'white', border: '1px solid #94a3b8',
+              boxShadow: '0 2px 6px #0005', cursor: 'pointer', pointerEvents: 'auto' }}>
+            <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24">
+              <path d="M5 14 16 3l5 5-11 11H5v-5Zm2-2 5 5" fill={highlightSolidColor(markColor)}
+                stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" />
+              <path d="M3 22h18" stroke={highlightSolidColor(markColor)} strokeWidth="3" />
+            </svg>
+          </button>
+        )}
         {handles.map((handle) => (
           <button
             key={handle.endpoint}

@@ -49,8 +49,36 @@ def test_epub_compact_drawers_and_saved_choice_survive_reopening(tmp_path, scale
         assert dock._controls_collapsed, 'New readers start with essential controls'
         for name in ('_compact_read_btn', '_compact_extract_btn', '_compact_bookmark_btn', '_compact_review_btn', '_compact_search_btn'):
             assert getattr(dock, name).isVisible(), name
+        assert not dock._read_next_book_btn.isVisible()
+        config['bookshelf_reading_queue_by_profile'] = {'A': [8, 7]}
+        reader._current_epub_card_id = 7
+        reader.refresh_epub_reading_queue()
+        assert dock._read_next_book_btn.isVisible() and dock._read_next_book_btn.text() == 'Read next'
+        next_books = []
+        def read_next(cid, *, is_current):
+            assert is_current()
+            next_books.append(cid)
+        reader.register_reading_queue_next_callback(read_next)
+        dock._read_next_book_btn.click()
+        assert next_books == [7]
         assert dock._compact_review_btn.text() == 'Review All'
         assert dock._compact_bookmark_btn.text() == '☆ Bookmark'
+        assert dock._compact_highlight_btn.isVisible()
+        assert dock._compact_highlight_btn.text() == 'Highlight'
+        assert not dock._compact_highlight_btn.icon().isNull()
+        assert dock._compact_highlights_btn.isVisible()
+        dock._highlights_btn.setText('📑 Highlights (7)')
+        dock._highlights_btn.setChecked(True)
+        reader._sync_epub_compact_action_states()
+        assert dock._compact_highlights_btn.text() == 'Highlights (7)'
+        assert dock._compact_highlights_btn.isChecked()
+        dock._view.page = lambda: None
+        scripts = []
+        reader._run_epub_javascript = lambda page, script, *args: scripts.append(script)
+        dock._highlight_btn.setEnabled(True)
+        reader._sync_epub_compact_action_states()
+        dock._compact_highlight_btn.click()
+        assert len(scripts) == 1 and 'incrementoAddEpubHighlight()' in scripts[0]
         dock.setFloating(True)
         for width in (900, 350):
             dock.resize(width, 700)
@@ -60,6 +88,10 @@ def test_epub_compact_drawers_and_saved_choice_survive_reopening(tmp_path, scale
                 for _ in range(20):
                     app.processEvents()
                 assert dock.width() == width
+                for pair in ((dock._compact_smaller_btn, dock._compact_larger_btn),
+                             (dock._compact_review_btn, dock._compact_review_options_btn)):
+                    assert len({btn.mapTo(dock, QPoint(0, 0)).y() for btn in pair}) == 1
+                assert not dock._extract_btn.isVisible() and not dock._all_review_btn.isVisible()
                 scroll = dock._controls_scroll
                 assert scroll.height() <= 360
                 assert not scroll.horizontalScrollBar().isVisible()
@@ -98,6 +130,12 @@ def test_epub_compact_drawers_and_saved_choice_survive_reopening(tmp_path, scale
         assert writes == [], 'Transient drawers and Find must not save a new control view'
         dock._show_controls_btn.click(); app.processEvents()
         assert dock._controls_expanded.isVisible() and dock._controls_compact.isHidden()
+        assert dock._extract_btn.isVisible() and dock._all_review_btn.isVisible()
+        assert dock._read_next_book_btn.isVisible()
+        reader._current_epub_card_id = 99
+        reader.refresh_epub_reading_queue()
+        assert not dock._read_next_book_btn.isVisible()
+        reader._current_epub_card_id = None
         dock.resize(1663, 900)
         for _ in range(20):
             app.processEvents()

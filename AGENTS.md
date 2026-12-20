@@ -95,7 +95,7 @@ Important newer hotspots:
 ## Known Hardening Work
 
 - The companion now keeps arbitrary-page access user-gesture scoped through `activeTab`/`scripting`, with an explicit popup opt-in that grants optional HTTP(S) access and registers the persistent content loader for cross-navigation link saving/Web tracking. Required hosts stay provider/loopback-only. Browser-fetched PDFs stream under a 48 MiB cap with signature/final-URL checks, and HTML/selection/snapshot budgets apply before transport. Preserve these controls and regressions; backend validation remains the final authority.
-- Browser **Incremento Database Entries** inspection is read-only but currently performs a synchronous, uncapped selected-card/table scan. Keep it an explicit maintenance action until it gains budgets, background execution, cancellation, and stale-profile handling.
+- Browser **Incremento Database Entries** reads explicit selections in bounded background pages. Keep its read-only SQLite snapshot, row and value limits, cancellation, and stale-profile guards. Show unsaved Topic defaults once per card group using the same snapshot as its stored rows.
 - A few older backend adapters still access `aqt.mw` directly. Treat them as staged compatibility seams; new work should pass profile/collection explicitly and keep Qt interaction in root/frontend adapters.
 
 ## Per-Profile Data Isolation

@@ -662,7 +662,7 @@ class TestPriorityModeSort:
 
     def test_priority_mode_prefers_lower_numeric_priority_when_configured(self):
         with patch("cards.mw", self._make_db_mock({201: 10, 202: 1, 203: 5})), patch(
-            "cards.get_all_priorities",
+            "cards.get_sort_priorities",
             return_value={201: 5.0, 202: 90.0, 203: 5.0},
         ):
             with patch("scheduler.soft_pick", side_effect=["items", "priority"]):
@@ -676,7 +676,7 @@ class TestPriorityModeSort:
 
     def test_priority_mode_prefers_higher_numeric_priority_when_configured(self):
         with patch("cards.mw", self._make_db_mock({201: 10, 202: 1, 203: 5})), patch(
-            "cards.get_all_priorities",
+            "cards.get_sort_priorities",
             return_value={201: 95.0, 202: 20.0, 203: 95.0},
         ):
             with patch("scheduler.soft_pick", side_effect=["items", "priority"]):

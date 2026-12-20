@@ -7016,6 +7016,352 @@
     return client;
   }
   var clientExports = requireClient();
+  var reactExports = requireReact();
+  function rowsOf({ items, breaks = [] }) {
+    const rows = [];
+    for (const key of items) {
+      if (!rows.length || breaks.includes(key)) rows.push([]);
+      rows.at(-1).push(key);
+    }
+    return rows;
+  }
+  function moveSection(layout, key, destination) {
+    const rows = rowsOf(layout);
+    const from = rows.findIndex((row) => row[0] === key);
+    if (from < 0 || from === destination || destination < 0 || destination >= rows.length) return layout;
+    const [section] = rows.splice(from, 1);
+    rows.splice(destination, 0, section);
+    return { ...layout, items: rows.flat(), breaks: rows.slice(1).map((row) => row[0]) };
+  }
+  function arrange(layout, key, target, after = false) {
+    if (key === target) return layout;
+    const rows = rowsOf(layout).map((row) => row.filter((id) => id !== key)).filter((row) => row.length);
+    if (target === "new") rows.push([key]);
+    else if (target !== "remove") {
+      const row = rows.find((group) => group.includes(target));
+      if (!row) return layout;
+      row.splice(row.indexOf(target) + Number(after), 0, key);
+    }
+    const sizes = { ...layout.sizes };
+    if (target === "remove") delete sizes[key];
+    return { ...layout, items: rows.flat(), breaks: rows.slice(1).map((row) => row[0]), sizes };
+  }
+  function resized(layout, key, percent) {
+    const size = Math.min(150, Math.max(80, Math.round(percent)));
+    return { ...layout, sizes: { ...layout.sizes, [key]: size } };
+  }
+  function PdfToolbarEditor({ tr, tools, layout, edit, setEdit, groups, allowCustom, onSave }) {
+    const drag = reactExports.useRef(null);
+    const [moving, setMoving] = reactExports.useState(null);
+    const rows = rowsOf(layout);
+    const header = reactExports.useRef(null);
+    const ghost = reactExports.useRef(null);
+    const { items, breaks = [], sizes = {} } = layout;
+    const selected = edit == null ? void 0 : edit.selected;
+    const index = items.indexOf(selected);
+    const size = sizes[selected] ?? 100;
+    const editing = !!edit;
+    const available = Object.keys(tools).filter((key) => !items.includes(key));
+    reactExports.useEffect(() => {
+      var _a;
+      if (!editing) {
+        setMoving(null);
+        return;
+      }
+      (_a = header.current) == null ? void 0 : _a.focus({ preventScroll: true });
+      function escape(event) {
+        if (event.key !== "Escape") return;
+        event.preventDefault();
+        event.stopPropagation();
+        drag.current = null;
+        setEdit(null);
+      }
+      window.addEventListener("keydown", escape, true);
+      return () => {
+        drag.current = null;
+        window.removeEventListener("keydown", escape, true);
+      };
+    }, [editing, setEdit]);
+    function update(next, key = selected) {
+      setEdit({ ...edit, layout: next, selected: key });
+    }
+    function start(event, key, kind = "tool") {
+      if (event.button !== 0 || drag.current) return;
+      event.preventDefault();
+      event.currentTarget.closest("[data-toolbar-surface]").setPointerCapture(event.pointerId);
+      drag.current = { id: event.pointerId, key, kind, start: layout, x: event.clientX, y: event.clientY };
+      update(layout, key);
+    }
+    function move(event) {
+      var _a, _b;
+      const d = drag.current;
+      if (!d || d.id !== event.pointerId) return;
+      const dx = event.clientX - d.x;
+      if (d.kind === "resize") {
+        update(resized(d.start, d.key, (((_a = d.start.sizes) == null ? void 0 : _a[d.key]) ?? 100) + dx), d.key);
+        return;
+      }
+      if (!d.moving && Math.hypot(dx, event.clientY - d.y) < 4) return;
+      if (!d.moving) {
+        d.moving = true;
+        setMoving({ key: d.key, kind: d.kind });
+      }
+      const pane = (_b = event.currentTarget) == null ? void 0 : _b.closest("#pdf-controls");
+      if (pane) {
+        const bounds = pane.getBoundingClientRect();
+        if (event.clientY < bounds.top + header.current.offsetHeight + 20) pane.scrollTop -= 14;
+        if (event.clientY > bounds.bottom - 24) pane.scrollTop += 14;
+      }
+      if (ghost.current) {
+        const area = event.currentTarget.getBoundingClientRect();
+        const label = ghost.current;
+        label.hidden = false;
+        label.style.left = Math.max(0, Math.min(event.clientX - area.left + 12, area.width - label.offsetWidth)) + "px";
+        label.style.top = event.clientY - area.top - label.offsetHeight - 8 + "px";
+      }
+      const underPointer = document.elementFromPoint(event.clientX, event.clientY);
+      if (d.kind === "section") {
+        const section = underPointer == null ? void 0 : underPointer.closest("[data-section]");
+        if (!section || event.currentTarget && !event.currentTarget.contains(section)) return;
+        const from = rows.findIndex((row) => row[0] === d.key);
+        const to = rows.findIndex((row) => row[0] === section.dataset.section);
+        if (to < 0 || to === from) return;
+        const rect2 = section.getBoundingClientRect();
+        const midpoint = rect2.top + rect2.height / 2;
+        if (to < from ? event.clientY <= midpoint : event.clientY >= midpoint) {
+          update(moveSection(layout, d.key, to), d.key);
+        }
+        return;
+      }
+      const hit = underPointer == null ? void 0 : underPointer.closest("[data-toolbar-item], [data-new-row], [data-row-end]");
+      if (!hit || event.currentTarget && !event.currentTarget.contains(hit)) return;
+      const target = hit.dataset.toolbarItem ?? hit.dataset.rowEnd ?? "new";
+      if (target === d.key) return;
+      const rect = hit.getBoundingClientRect();
+      const after = !!hit.dataset.rowEnd || event.clientX > rect.left + rect.width / 2;
+      const next = arrange(layout, d.key, target, after);
+      if (next.items.join() !== items.join() || next.breaks.join() !== breaks.join()) update(next, d.key);
+    }
+    function finish(event, cancel = false) {
+      const d = drag.current;
+      if (!d || d.id !== event.pointerId) return;
+      drag.current = null;
+      setMoving(null);
+      if (ghost.current) ghost.current.hidden = true;
+      if (cancel) update(d.start, d.key);
+    }
+    function split() {
+      update({ ...layout, breaks: breaks.includes(selected) ? breaks.filter((key) => key !== selected) : [...breaks, selected] });
+    }
+    function add(key) {
+      const next = arrange(layout, key, selected, true);
+      update(next, key);
+    }
+    return /* @__PURE__ */ jsxRuntimeExports.jsxs(
+      "div",
+      {
+        "data-toolbar-surface": "true",
+        style: { position: "relative" },
+        role: "group",
+        "aria-label": edit ? tr("reader_customize_pdf_controls") : tr("reader_pdf_tools"),
+        onPointerMove: move,
+        onPointerUp: finish,
+        onPointerCancel: (event) => finish(event, true),
+        onLostPointerCapture: (event) => finish(event, true),
+        children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx("style", { children: `
+      #pdf-controls .drag-label { position:absolute; z-index:6; pointer-events:none; padding:5px 9px;
+        color:white; background:#235785; border:1px solid #8cc9ff; border-radius:6px; font-size:12px;
+        max-width:80%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; box-shadow:0 3px 8px #0007; }
+      #pdf-controls .edit-header { position:sticky; top:-6px; background:#242428; z-index:4;
+        border-bottom:1px solid #52525a; padding:5px 0; display:flex; align-items:center; gap:5px; }
+      #pdf-controls .edit-header button { padding:3px 8px; font-size:12px; }
+      #pdf-controls .edit-header button[aria-pressed=true], #pdf-controls .edit-header .save {
+        background:#214a6e; border-color:#64aff2; color:#def1ff; }
+      #pdf-controls .edit-header button:disabled { cursor:default; }
+      #pdf-controls .tool-row { display:flex; align-items:center; gap:8px; padding:5px 2px; }
+      #pdf-controls .tool-section { display:grid; grid-template-columns:24px minmax(0,1fr);
+        align-items:stretch; gap:7px; padding:4px; border-radius:6px; }
+      #pdf-controls .tool-section + .tool-section { margin-top:4px; }
+      #pdf-controls .tool-section .section-grip { padding:0; cursor:grab; touch-action:none;
+        color:#bcd8f4; font-size:17px; background:#303941; border:1px solid #536373; border-radius:5px; }
+      #pdf-controls .tool-section .section-grip:hover { background:#385471; border-color:#83bdff; }
+      #pdf-controls [data-moving] { outline:2px solid #83caff; outline-offset:0;
+        background:rgba(60,153,242,.14); box-shadow:inset 0 0 0 1px #152c40; }
+      #pdf-controls [data-moving=section] .section-grip { cursor:grabbing; }
+      #pdf-controls .saved-section + .saved-section { border-top:1px solid #47474f; }
+      #pdf-controls .tool-slot { position:relative; max-width:100%; border-radius:6px; }
+      #pdf-controls .tool-slot.selected { outline:2px solid #74bbff; outline-offset:1px; }
+      #pdf-controls .tool-slot .grip, #pdf-controls .tool-slot .resize {
+        position:absolute; inset:0; width:100%; height:100%; min-height:0; padding:0;
+        border:0; border-radius:6px; background:transparent; cursor:grab; touch-action:none; }
+      #pdf-controls .tool-slot .grip:hover { background:#7abaff21; outline:1px solid #74bbff; }
+      #pdf-controls .tool-slot .resize { left:auto; right:-3px; width:9px; cursor:ew-resize; }
+      #pdf-controls .resize::after { content:''; position:absolute; right:2px; top:22%; bottom:22%;
+        width:3px; background:#80c6ff; border-radius:3px; }
+      #pdf-controls .tool-drop { border:1px dashed #737987; padding:6px; color:#bbdafa;
+        border-radius:6px; text-align:center; font-size:12px; }
+      #pdf-controls .tool-help { color:#c6c7d0; font-size:12px; padding:6px 0; }
+      #pdf-controls .tool-options { display:flex; align-items:center; gap:6px; padding:5px 0; }
+    ` }),
+          edit && /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "drag-label", hidden: true, "aria-hidden": "true", ref: ghost, children: (moving == null ? void 0 : moving.kind) === "section" ? tr("reader_move_section", { number: rows.findIndex((row) => row[0] === moving.key) + 1 }) : tr(`reader_${selected}`) }),
+            /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "edit-header", ref: header, tabIndex: -1, children: [
+              allowCustom && /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+                /* @__PURE__ */ jsxRuntimeExports.jsx("button", { "aria-pressed": !layout.active, onClick: () => update({ ...layout, active: false }), children: tr("reader_default_toolbar") }),
+                /* @__PURE__ */ jsxRuntimeExports.jsx("button", { "aria-pressed": layout.active, onClick: () => update({ ...layout, active: true }), children: tr("reader_my_toolbar") })
+              ] }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("button", { style: { marginLeft: "auto" }, onClick: () => setEdit(null), children: tr("reader_cancel") }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("button", { className: "save", onClick: onSave, children: tr("reader_done") }),
+              layout.active && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "reader-control-cluster", children: [
+                /* @__PURE__ */ jsxRuntimeExports.jsx(
+                  "button",
+                  {
+                    title: tr("reader_earlier"),
+                    "aria-label": tr("reader_earlier"),
+                    disabled: index <= 0,
+                    onClick: () => update(arrange(layout, selected, items[index - 1])),
+                    children: "←"
+                  }
+                ),
+                /* @__PURE__ */ jsxRuntimeExports.jsx(
+                  "button",
+                  {
+                    title: tr("reader_later"),
+                    "aria-label": tr("reader_later"),
+                    disabled: index >= items.length - 1,
+                    onClick: () => update(arrange(layout, selected, items[index + 1], true)),
+                    children: "→"
+                  }
+                ),
+                /* @__PURE__ */ jsxRuntimeExports.jsx("button", { disabled: index <= 0, onClick: split, children: tr(breaks.includes(selected) ? "reader_join_row" : "reader_split_row") }),
+                /* @__PURE__ */ jsxRuntimeExports.jsx(
+                  "button",
+                  {
+                    title: tr("reader_smaller"),
+                    "aria-label": tr("reader_smaller"),
+                    disabled: size <= 80,
+                    onClick: () => update(resized(layout, selected, size - 10)),
+                    children: "−"
+                  }
+                ),
+                /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { style: { fontSize: 12 }, children: [
+                  size,
+                  "%"
+                ] }),
+                /* @__PURE__ */ jsxRuntimeExports.jsx(
+                  "button",
+                  {
+                    title: tr("reader_larger"),
+                    "aria-label": tr("reader_larger"),
+                    disabled: size >= 150,
+                    onClick: () => update(resized(layout, selected, size + 10)),
+                    children: "+"
+                  }
+                ),
+                /* @__PURE__ */ jsxRuntimeExports.jsx("button", { disabled: items.length === 1, onClick: () => update(arrange(layout, selected, "remove"), items[index + 1] ?? items[index - 1]), children: tr("reader_remove_tool") })
+              ] })
+            ] }),
+            layout.active ? /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "tool-help", children: tr("reader_toolbar_help") }) : /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "tool-options", children: [
+              groups.map(([key, label]) => /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { children: [
+                /* @__PURE__ */ jsxRuntimeExports.jsx("input", { type: "checkbox", checked: edit.visible[key], onChange: (event) => setEdit({ ...edit, visible: { ...edit.visible, [key]: event.target.checked } }) }),
+                " ",
+                /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: tr(label) })
+              ] }, key)),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("button", { onClick: () => setEdit({ ...edit, visible: Object.fromEntries(groups.map(([key]) => [key, true])) }), children: tr("reader_show_all") })
+            ] })
+          ] }),
+          layout.active && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "reader-personal", role: "group", "aria-label": tr("reader_my_toolbar"), children: [
+            rows.map((row, i) => /* @__PURE__ */ jsxRuntimeExports.jsxs(
+              "div",
+              {
+                "data-section": row[0],
+                className: edit ? "tool-section" : "saved-section",
+                "data-moving": edit && (moving == null ? void 0 : moving.kind) === "section" && moving.key === row[0] ? "section" : void 0,
+                children: [
+                  edit && /* @__PURE__ */ jsxRuntimeExports.jsx(
+                    "button",
+                    {
+                      className: "section-grip",
+                      "data-section-grip": row[0],
+                      "aria-label": tr("reader_move_section", { number: i + 1 }),
+                      title: tr("reader_move_section", { number: i + 1 }),
+                      "aria-keyshortcuts": "ArrowUp ArrowDown",
+                      disabled: rows.length === 1,
+                      onPointerDown: (event) => start(event, row[0], "section"),
+                      onKeyDown: (event) => {
+                        if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+                        event.preventDefault();
+                        update(moveSection(layout, row[0], i + (event.key === "ArrowUp" ? -1 : 1)), row[0]);
+                      },
+                      children: "⠿"
+                    }
+                  ),
+                  /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "tool-row", children: [
+                    row.map((key) => /* @__PURE__ */ jsxRuntimeExports.jsxs(
+                      "span",
+                      {
+                        "data-toolbar-item": key,
+                        "data-moving": edit && (moving == null ? void 0 : moving.kind) === "tool" && moving.key === key ? "tool" : void 0,
+                        className: "tool-slot reader-control-cluster" + (key === selected && !moving ? " selected" : ""),
+                        style: { zoom: (sizes[key] ?? 100) / 100 },
+                        children: [
+                          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "reader-control-cluster", inert: edit ? "" : void 0, children: tools[key] }),
+                          edit && /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+                            /* @__PURE__ */ jsxRuntimeExports.jsx(
+                              "button",
+                              {
+                                "data-grip": key,
+                                className: "grip",
+                                "aria-pressed": key === selected,
+                                "aria-label": tr(`reader_${key}`),
+                                title: tr(`reader_${key}`),
+                                onPointerDown: (event) => start(event, key),
+                                onClick: (event) => {
+                                  if (!event.detail) update(layout, key);
+                                }
+                              }
+                            ),
+                            selected === key && /* @__PURE__ */ jsxRuntimeExports.jsx(
+                              "button",
+                              {
+                                className: "resize",
+                                "aria-pressed": "false",
+                                title: tr("reader_resize_tool"),
+                                "aria-label": tr("reader_resize_tool"),
+                                tabIndex: -1,
+                                onPointerDown: (event) => start(event, key, "resize")
+                              }
+                            )
+                          ] })
+                        ]
+                      },
+                      key
+                    )),
+                    edit && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { "data-row-end": row.at(-1), style: { alignSelf: "stretch", flexGrow: 1 } })
+                  ] })
+                ]
+              },
+              row[0]
+            )),
+            edit && /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+              /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "tool-drop", "data-new-row": "true", children: [
+                "＋ ",
+                tr("reader_new_row")
+              ] }),
+              !!available.length && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "tool-options", children: [
+                /* @__PURE__ */ jsxRuntimeExports.jsx("strong", { children: tr("reader_available_tools") }),
+                available.map((key) => /* @__PURE__ */ jsxRuntimeExports.jsxs("button", { onClick: () => add(key), children: [
+                  "＋ ",
+                  tr(`reader_${key}`)
+                ] }, key))
+              ] })
+            ] })
+          ] })
+        ]
+      }
+    );
+  }
   function pdfReaderGroups(readingOnly = false) {
     return readingOnly ? ["navigation", "reading", "annotation"] : ["navigation", "reading", "annotation", "review"];
   }
@@ -7095,7 +7441,7 @@
     while (index >= 0) {
       const matches = (!prefix || text.slice(0, index).trimEnd().endsWith(prefix)) && (!suffix || text.slice(index + target.length).trimStart().startsWith(suffix));
       if (matches && occurrence-- <= 0) break;
-      index = text.indexOf(target, index + 1);
+      index = text.indexOf(target, index + (matches ? target.length : 1));
     }
     if (index < 0) return null;
     const start = points[index], end = points[index + target.length - 1];
@@ -7130,7 +7476,7 @@
     }).filter((rect) => rect[2] > 0 && rect[3] > 0) : [];
     return { quote, prefix: joined(before, true), suffix: joined(after).slice(0, 160), rects };
   }
-  function pdfExcerptRange(textLayer, quote) {
+  function pdfExcerptRange(textLayer, quote, searchOccurrence) {
     var _a, _b, _c;
     if (!textLayer) return null;
     const nodes = [];
@@ -7144,7 +7490,9 @@
     const page = (_a = textLayer.parentElement) == null ? void 0 : _a.getBoundingClientRect();
     const expected = typeof quote === "object" ? (_c = (_b = quote == null ? void 0 : quote.rects) == null ? void 0 : _b[0]) == null ? void 0 : _c[1] : null;
     let nearest = null, distance = Infinity;
-    for (let occurrence = 0; occurrence < 64; occurrence += 1) {
+    const first = searchOccurrence ?? 0;
+    const end = searchOccurrence == null ? 64 : first + 1;
+    for (let occurrence = first; occurrence < end; occurrence += 1) {
       const match = matchExcerpt(parts, quote, occurrence);
       if (!match) break;
       const range = document.createRange();
@@ -7161,7 +7509,7 @@
     return nearest;
   }
   function revealPdfExcerpt(textLayer, wrapper, quote, options) {
-    const range = pdfExcerptRange(textLayer, quote);
+    const range = pdfExcerptRange(textLayer, quote, options == null ? void 0 : options.searchOccurrence);
     const bounds = wrapper.getBoundingClientRect();
     const fallback = !(quote == null ? void 0 : quote.quote) && Array.isArray(quote == null ? void 0 : quote.rects) ? quote.rects.map(([x, y, w, h]) => ({
       left: bounds.left + x * bounds.width,
@@ -7188,7 +7536,10 @@
       return overlay;
     });
     if (!overlays.length) return null;
-    overlays[0].scrollIntoView({ block: "center", inline: "nearest", behavior: "smooth" });
+    if ((options == null ? void 0 : options.scroll) !== false) {
+      overlays[0].scrollIntoView({ block: "center", inline: "nearest", behavior: (options == null ? void 0 : options.scrollBehavior) || "smooth" });
+    }
+    if ((options == null ? void 0 : options.duration) === null) return () => overlays.forEach((overlay) => overlay.remove());
     return dismissibleReveal(() => overlays.forEach((overlay) => overlay.remove()), options);
   }
   function dismissibleReveal(remove, { duration = 4e3, onDismiss = () => {
@@ -7251,6 +7602,147 @@
       previous: Math.max(0, start - pageSize),
       next: Math.min(last, start + pageSize),
       count
+    };
+  }
+  const cache = /* @__PURE__ */ new WeakMap();
+  function save(page, entry, content) {
+    var _a;
+    if (cache.get(page) === entry) {
+      if ((((_a = content == null ? void 0 : content.items) == null ? void 0 : _a.length) || 0) <= 2e4) entry.value = content;
+      else cache.delete(page);
+    }
+    return content;
+  }
+  async function collect(reader) {
+    const content = { items: [], styles: {}, lang: null };
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) return content;
+      content.items.push(...value.items || []);
+      Object.assign(content.styles, value.styles);
+      content.lang ?? (content.lang = value.lang);
+    }
+  }
+  function pdfPageTextContent(page) {
+    let entry = cache.get(page);
+    if (entry) return entry.promise;
+    entry = {};
+    cache.set(page, entry);
+    entry.promise = Promise.resolve().then(() => {
+      var _a;
+      if (typeof page.getTextContent === "function") return page.getTextContent();
+      const stream = (_a = page.streamTextContent) == null ? void 0 : _a.call(page);
+      if (!(stream == null ? void 0 : stream.getReader)) return { items: [], styles: {} };
+      entry.reader = stream.getReader();
+      return collect(entry.reader);
+    }).then((content) => save(page, entry, content), (error) => {
+      if (cache.get(page) === entry) cache.delete(page);
+      throw error;
+    });
+    return entry.promise;
+  }
+  function pdfPageTextSource(page) {
+    var _a;
+    const previous = cache.get(page);
+    if (previous) return { source: previous.value || previous.promise, content: previous.promise };
+    const stream = (_a = page.streamTextContent) == null ? void 0 : _a.call(page);
+    if (!(stream == null ? void 0 : stream.tee)) {
+      const content = pdfPageTextContent(page);
+      return { source: content, content };
+    }
+    const [source, metadata] = stream.tee();
+    const entry = { reader: metadata.getReader(), source };
+    cache.set(page, entry);
+    entry.promise = collect(entry.reader).then((content) => save(page, entry, content), (error) => {
+      if (cache.get(page) === entry) cache.delete(page);
+      throw error;
+    });
+    return { source, content: entry.promise };
+  }
+  function forgetPdfPageText(page) {
+    var _a, _b, _c, _d;
+    const entry = cache.get(page);
+    cache.delete(page);
+    try {
+      (_b = (_a = entry == null ? void 0 : entry.reader) == null ? void 0 : _a.cancel()) == null ? void 0 : _b.catch(() => {
+      });
+    } catch (_) {
+    }
+    try {
+      (_d = (_c = entry == null ? void 0 : entry.source) == null ? void 0 : _c.cancel()) == null ? void 0 : _d.catch(() => {
+      });
+    } catch (_) {
+    }
+  }
+  const owners = /* @__PURE__ */ new WeakMap();
+  function retainPdfPage(page, owner) {
+    if (!owners.has(page)) owners.set(page, /* @__PURE__ */ new Set());
+    owners.get(page).add(owner);
+  }
+  function cleanupUnusedPdfPage(page) {
+    var _a;
+    if ((_a = owners.get(page)) == null ? void 0 : _a.size) return;
+    owners.delete(page);
+    forgetPdfPageText(page);
+    try {
+      page.cleanup();
+    } catch (_) {
+    }
+  }
+  function releasePdfPage(page, owner) {
+    var _a;
+    (_a = owners.get(page)) == null ? void 0 : _a.delete(owner);
+    cleanupUnusedPdfPage(page);
+  }
+  function estimatePdfPageBytes(page) {
+    var _a, _b, _c, _d, _e, _f;
+    if (!((_a = page._intentStates) == null ? void 0 : _a.values)) return 16 * 1024 * 1024;
+    let bytes = 65536;
+    const seen = /* @__PURE__ */ new Set();
+    for (const state of page._intentStates.values()) {
+      const list = state.operatorList;
+      bytes += (((_b = list == null ? void 0 : list.fnArray) == null ? void 0 : _b.length) || 0) * 32;
+      for (const args of (list == null ? void 0 : list.argsArray) || []) {
+        let image = args == null ? void 0 : args[0];
+        if (typeof image === "string") {
+          if (seen.has(image)) continue;
+          seen.add(image);
+          try {
+            image = ((_c = page.objs) == null ? void 0 : _c.has(image)) ? page.objs.get(image) : ((_d = page.commonObjs) == null ? void 0 : _d.has(image)) ? page.commonObjs.get(image) : null;
+          } catch (_) {
+            image = null;
+          }
+        } else if (image && typeof image === "object") {
+          if (seen.has(image)) continue;
+          seen.add(image);
+        }
+        const width = (image == null ? void 0 : image.width) || ((_e = image == null ? void 0 : image.bitmap) == null ? void 0 : _e.width);
+        const height = (image == null ? void 0 : image.height) || ((_f = image == null ? void 0 : image.bitmap) == null ? void 0 : _f.height);
+        if (Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0) {
+          bytes += Math.min(512 * 1024 * 1024, Math.max(width * height * 4, image.dataLen || 0));
+        }
+      }
+    }
+    return bytes;
+  }
+  const PDF_IMAGE_CANVAS_BYTES = 64 * 1024 * 1024;
+  const PDF_SNAPSHOT_MAX_PIXELS = 2e6;
+  function pdfCanvasPlan(viewport, pixelRatio, maxPixels = 8e6) {
+    const { width, height } = viewport;
+    if (![width, height].every((value) => Number.isFinite(value) && value > 0)) {
+      throw new RangeError("Invalid PDF page geometry");
+    }
+    const density = Number.isFinite(pixelRatio) && pixelRatio > 0 ? pixelRatio : 1;
+    const pixels = Math.min(
+      density,
+      8192 / width,
+      8192 / height,
+      Math.sqrt((maxPixels - 32768) / (width * height))
+    );
+    return {
+      pixels,
+      canvasWidth: Math.max(1, Math.ceil(width * pixels)),
+      canvasHeight: Math.max(1, Math.ceil(height * pixels))
     };
   }
   function cropPdfSnapshot(canvas, rect, createCanvas) {
@@ -7328,7 +7820,39 @@
     subscribe: () => () => {
     }
   };
-  var reactExports = requireReact();
+  async function renderSavedSnapshot(doc, number, rect, canvas, longestSide, signal) {
+    if (!Number.isInteger(number) || number < 1 || number > doc.numPages || !rect || ![rect.x, rect.y, rect.w, rect.h].every(Number.isFinite) || rect.w <= 0 || rect.h <= 0) throw new RangeError("Invalid snapshot");
+    const page = await doc.getPage(number);
+    retainPdfPage(page, canvas);
+    let task;
+    const cancel = () => task == null ? void 0 : task.cancel();
+    try {
+      if (signal.aborted) return;
+      const viewport = page.getViewport({ scale: 1 });
+      const x = Math.max(0, rect.x), y = Math.max(0, rect.y);
+      const width = Math.min(viewport.width, rect.x + rect.w) - x;
+      const height = Math.min(viewport.height, rect.y + rect.h) - y;
+      const plan = pdfCanvasPlan(
+        { width, height },
+        longestSide / Math.max(width, height),
+        Math.min(longestSide ** 2, PDF_SNAPSHOT_MAX_PIXELS)
+      );
+      canvas.width = plan.canvasWidth;
+      canvas.height = plan.canvasHeight;
+      const s = plan.pixels;
+      task = page.render({
+        canvasContext: canvas.getContext("2d"),
+        viewport,
+        transform: [s, 0, 0, s, -x * s, -y * s],
+        annotationMode: 0
+      });
+      signal.addEventListener("abort", cancel);
+      await task.promise;
+    } finally {
+      signal.removeEventListener("abort", cancel);
+      releasePdfPage(page, canvas);
+    }
+  }
   function pdfRectsShareLine(a, b) {
     const overlap = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
     const centerDistance = Math.abs(a.y + a.h / 2 - (b.y + b.h / 2));
@@ -7557,6 +8081,14 @@
         stack.pop();
         continue;
       }
+      const color = /^<span style="color:(#[0-9a-f]{6})">$/.exec(token);
+      if (color) {
+        if (stack.length > 64) return null;
+        const node2 = { tag: "span", color: color[1], children: [] };
+        stack.at(-1).children.push(node2);
+        stack.push(node2);
+        continue;
+      }
       const opening = /^<(\w+)(?: href="([^"]*)")?(?: align="(left|center|right)")?>$/.exec(token);
       if (!opening || !tags.has(opening[1]) || stack.length > 64) return null;
       const tag = opening[1], node = { tag, children: [] };
@@ -7685,8 +8217,34 @@
       hide
     };
   }
+  function mathElement(node, key) {
+    if (typeof node === "string") return node;
+    return reactExports.createElement(node.tag, { ...node.props, key }, node.children.map(mathElement));
+  }
+  function renderText(text, budget) {
+    if (!window.incrementoAnnotationMath || !budget.left) return text;
+    const parts = [];
+    let start = 0;
+    for (const match of text.matchAll(/\\\(([^\n]{1,4096}?)\\\)|\\\[([^\n]{1,4096}?)\\\]/g)) {
+      if (!budget.left) break;
+      budget.left--;
+      try {
+        const math = window.incrementoAnnotationMath((match[1] ?? match[2]).trim(), match[2] !== void 0);
+        if (!math) continue;
+        parts.push(text.slice(start, match.index), mathElement(math, match.index));
+        start = match.index + match[0].length;
+      } catch {
+      }
+    }
+    return start ? [...parts, text.slice(start)] : text;
+  }
   function AnnotationNote({ note, html, onOpenLink }) {
-    const tree = annotationNoteTree(note, html);
+    const { tree, plain } = reactExports.useMemo(() => {
+      const budget = { left: 64 };
+      const prepare = (node) => typeof node === "string" ? { text: renderText(node, budget) } : { ...node, children: node.children.map(prepare) };
+      const nodes = annotationNoteTree(note, html);
+      return nodes ? { tree: nodes.map(prepare) } : { plain: renderText(String(note || ""), budget) };
+    }, [note, html]);
     const root = reactExports.useRef(null);
     const [compact, setCompact] = reactExports.useState(false);
     const hasFloat = Boolean(tree && String(html || "").includes(' style="float:'));
@@ -7700,11 +8258,14 @@
       observer.observe(root.current);
       return () => observer.disconnect();
     }, [hasFloat]);
-    if (!tree) return /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { whiteSpace: "pre-wrap" }, children: note });
+    if (!tree) {
+      return /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { whiteSpace: "pre-wrap" }, children: plain });
+    }
     const render = (node, key) => {
-      if (typeof node === "string") return node;
+      if ("text" in node) return node.text;
       const props = { key };
       let tag = node.tag;
+      if (tag === "span") props.style = { color: node.color };
       if (tag === "p") props.style = {
         margin: "0 0 4px",
         whiteSpace: "pre-wrap",
@@ -7770,24 +8331,7 @@
       }
     );
   }
-  function pdfCanvasPlan(viewport, pixelRatio) {
-    const { width, height } = viewport;
-    if (![width, height].every((value) => Number.isFinite(value) && value > 0)) {
-      throw new RangeError("Invalid PDF page geometry");
-    }
-    const density = Number.isFinite(pixelRatio) && pixelRatio > 0 ? pixelRatio : 1;
-    const pixels = Math.min(
-      density,
-      8192 / width,
-      8192 / height,
-      Math.sqrt((8e6 - 32768) / (width * height))
-    );
-    return {
-      pixels,
-      canvasWidth: Math.max(1, Math.ceil(width * pixels)),
-      canvasHeight: Math.max(1, Math.ceil(height * pixels))
-    };
-  }
+  var reactDomExports = requireReactDom();
   function normalizePdfPageLabels(labels, totalPages) {
     if (!Array.isArray(labels) || labels.length !== totalPages || totalPages < 1) return null;
     if (labels.some((label) => typeof label !== "string" || label.length > 128 || /[\u0000-\u001f\u007f]/u.test(label))) return null;
@@ -7800,10 +8344,9 @@
     return message.length <= 1e6 ? message : "";
   }
   function pdfPageLocation(page, totalPages, labels, tr) {
-    const current = totalPages > 0 ? page : "—";
-    const total = totalPages || "—";
-    const label = totalPages > 0 ? labels == null ? void 0 : labels[page - 1] : null;
-    return label ? tr("reader_page_location_labeled", { label, current, total }) : tr("reader_page_location", { current, total });
+    if (!totalPages) return tr("reader_pdf_loading");
+    const label = labels == null ? void 0 : labels[page - 1];
+    return label ? tr("reader_page_location_labeled", { label, current: page, total: totalPages }) : tr("reader_page_location", { current: page, total: totalPages });
   }
   function annotatePdfTextStyles(textDivs, textContent, commonObjs) {
     var _a, _b, _c, _d;
@@ -8067,127 +8610,6 @@
     };
     return range;
   }
-  const cache = /* @__PURE__ */ new WeakMap();
-  function save(page, entry, content) {
-    var _a;
-    if (cache.get(page) === entry) {
-      if ((((_a = content == null ? void 0 : content.items) == null ? void 0 : _a.length) || 0) <= 2e4) entry.value = content;
-      else cache.delete(page);
-    }
-    return content;
-  }
-  async function collect(reader) {
-    const content = { items: [], styles: {}, lang: null };
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) return content;
-      content.items.push(...value.items || []);
-      Object.assign(content.styles, value.styles);
-      content.lang ?? (content.lang = value.lang);
-    }
-  }
-  function pdfPageTextContent(page) {
-    let entry = cache.get(page);
-    if (entry) return entry.promise;
-    entry = {};
-    cache.set(page, entry);
-    entry.promise = Promise.resolve().then(() => {
-      var _a;
-      if (typeof page.getTextContent === "function") return page.getTextContent();
-      const stream = (_a = page.streamTextContent) == null ? void 0 : _a.call(page);
-      if (!(stream == null ? void 0 : stream.getReader)) return { items: [], styles: {} };
-      entry.reader = stream.getReader();
-      return collect(entry.reader);
-    }).then((content) => save(page, entry, content), (error) => {
-      if (cache.get(page) === entry) cache.delete(page);
-      throw error;
-    });
-    return entry.promise;
-  }
-  function pdfPageTextSource(page) {
-    var _a;
-    const previous = cache.get(page);
-    if (previous) return { source: previous.value || previous.promise, content: previous.promise };
-    const stream = (_a = page.streamTextContent) == null ? void 0 : _a.call(page);
-    if (!(stream == null ? void 0 : stream.tee)) {
-      const content = pdfPageTextContent(page);
-      return { source: content, content };
-    }
-    const [source, metadata] = stream.tee();
-    const entry = { reader: metadata.getReader(), source };
-    cache.set(page, entry);
-    entry.promise = collect(entry.reader).then((content) => save(page, entry, content), (error) => {
-      if (cache.get(page) === entry) cache.delete(page);
-      throw error;
-    });
-    return { source, content: entry.promise };
-  }
-  function forgetPdfPageText(page) {
-    var _a, _b, _c, _d;
-    const entry = cache.get(page);
-    cache.delete(page);
-    try {
-      (_b = (_a = entry == null ? void 0 : entry.reader) == null ? void 0 : _a.cancel()) == null ? void 0 : _b.catch(() => {
-      });
-    } catch (_) {
-    }
-    try {
-      (_d = (_c = entry == null ? void 0 : entry.source) == null ? void 0 : _c.cancel()) == null ? void 0 : _d.catch(() => {
-      });
-    } catch (_) {
-    }
-  }
-  const owners = /* @__PURE__ */ new WeakMap();
-  function retainPdfPage(page, owner) {
-    if (!owners.has(page)) owners.set(page, /* @__PURE__ */ new Set());
-    owners.get(page).add(owner);
-  }
-  function cleanupUnusedPdfPage(page) {
-    var _a;
-    if ((_a = owners.get(page)) == null ? void 0 : _a.size) return;
-    owners.delete(page);
-    forgetPdfPageText(page);
-    try {
-      page.cleanup();
-    } catch (_) {
-    }
-  }
-  function releasePdfPage(page, owner) {
-    var _a;
-    (_a = owners.get(page)) == null ? void 0 : _a.delete(owner);
-    cleanupUnusedPdfPage(page);
-  }
-  function estimatePdfPageBytes(page) {
-    var _a, _b, _c, _d, _e, _f;
-    if (!((_a = page._intentStates) == null ? void 0 : _a.values)) return 16 * 1024 * 1024;
-    let bytes = 65536;
-    const seen = /* @__PURE__ */ new Set();
-    for (const state of page._intentStates.values()) {
-      const list = state.operatorList;
-      bytes += (((_b = list == null ? void 0 : list.fnArray) == null ? void 0 : _b.length) || 0) * 32;
-      for (const args of (list == null ? void 0 : list.argsArray) || []) {
-        let image = args == null ? void 0 : args[0];
-        if (typeof image === "string") {
-          if (seen.has(image)) continue;
-          seen.add(image);
-          try {
-            image = ((_c = page.objs) == null ? void 0 : _c.has(image)) ? page.objs.get(image) : ((_d = page.commonObjs) == null ? void 0 : _d.has(image)) ? page.commonObjs.get(image) : null;
-          } catch (_) {
-            image = null;
-          }
-        } else if (image && typeof image === "object") {
-          if (seen.has(image)) continue;
-          seen.add(image);
-        }
-        const width = (image == null ? void 0 : image.width) || ((_e = image == null ? void 0 : image.bitmap) == null ? void 0 : _e.width);
-        const height = (image == null ? void 0 : image.height) || ((_f = image == null ? void 0 : image.bitmap) == null ? void 0 : _f.height);
-        if (Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0) {
-          bytes += Math.min(512 * 1024 * 1024, Math.max(width * height * 4, image.dataLen || 0));
-        }
-      }
-    }
-    return bytes;
-  }
   function createPdfPageWindow(doc, {
     schedule,
     cancel,
@@ -8340,7 +8762,6 @@
     const filenameRef = reactExports.useRef(null);
     const pageRef = reactExports.useRef(1);
     const zoomRef = reactExports.useRef(1);
-    const lastRenderWidthRef = reactExports.useRef(0);
     const lastScaleRef = reactExports.useRef(1);
     const readPageRef = reactExports.useRef(0);
     const canvasARef = reactExports.useRef(null);
@@ -8350,12 +8771,15 @@
     const renderSequenceRef = reactExports.useRef(0);
     const loadSequenceRef = reactExports.useRef(0);
     const loadingTaskRef = reactExports.useRef(null);
+    const loadMetadataRef = reactExports.useRef(null);
+    const documentDisplayRef = reactExports.useRef(null);
     const pageWindowRef = reactExports.useRef(null);
     const pendingRenderRef = reactExports.useRef(null);
     const renderTaskRef = reactExports.useRef(null);
+    const snapshotTaskRef = reactExports.useRef(null);
     const workerPollRef = reactExports.useRef(null);
     const retireRender = reactExports.useCallback(() => {
-      var _a, _b, _c;
+      var _a, _b, _c, _d;
       ++renderSequenceRef.current;
       pendingRenderRef.current = null;
       (_a = pageWindowRef.current) == null ? void 0 : _a.pause();
@@ -8363,7 +8787,8 @@
         (_b = renderTaskRef.current) == null ? void 0 : _b.cancel();
       } catch (_) {
       }
-      if ((_c = textLayerRef.current) == null ? void 0 : _c._cancelTextLayer) {
+      (_c = snapshotTaskRef.current) == null ? void 0 : _c.cancel();
+      if ((_d = textLayerRef.current) == null ? void 0 : _d._cancelTextLayer) {
         textLayerRef.current._cancelTextLayer();
         textLayerRef.current._cancelTextLayer = null;
       }
@@ -8397,7 +8822,12 @@
       const margin = ((_f = (_e = (_d = window.document) == null ? void 0 : _d.getElementById) == null ? void 0 : _e.call(_d, "pdf-writing-margin")) == null ? void 0 : _f.offsetWidth) || 0;
       return Math.max(100, viewport - margin);
     }, []);
-    const renderTextLayer = reactExports.useCallback((pg, viewport) => {
+    const centerTextLayer = reactExports.useCallback((width) => {
+      const left = Math.max(0, Math.round((readerWidth() - width) / 2));
+      textLayerRef.current.style.left = left + "px";
+      return left;
+    }, [readerWidth]);
+    const renderTextLayer = reactExports.useCallback((pg, viewport, preserveViewport = false) => {
       var _a;
       const tl = textLayerRef.current;
       const lib = window.pdfjsLib;
@@ -8407,9 +8837,7 @@
       tl.style.width = viewport.width + "px";
       tl.style.height = viewport.height + "px";
       tl.style.clipPath = "inset(0)";
-      const wrapperW = Math.max(readerWidth(), viewport.width);
-      const tlLeft = Math.round((wrapperW - viewport.width) / 2);
-      tl.style.left = tlLeft + "px";
+      const tlLeft = centerTextLayer(viewport.width);
       tl.style.top = "0px";
       tl.style.transform = "none";
       lastScaleRef.current = viewport.scale;
@@ -8419,7 +8847,8 @@
         pageWidth: viewport.width,
         cardId: cardIdRef.current,
         page: pg.pageNumber,
-        textReady: false
+        textReady: false,
+        preserveViewport
       });
       try {
         const text = pdfPageTextSource(pg);
@@ -8448,7 +8877,7 @@
         else show(text.source);
       } catch (_) {
       }
-    }, [readerWidth]);
+    }, [centerTextLayer]);
     const renderLinkAnnotations = reactExports.useCallback(async (pg, viewport, sequence, pageNumber) => {
       try {
         const annotations = await pg.getAnnotations({ intent: "display" });
@@ -8464,27 +8893,29 @@
         if (sequence === renderSequenceRef.current) setLinkAnnotations([]);
       }
     }, []);
-    const renderPage = reactExports.useCallback((num) => {
-      var _a, _b, _c;
+    const renderPage = reactExports.useCallback((num, { fit = false, preserveLinks = false } = {}) => {
+      var _a, _b, _c, _d;
       const doc = pdfDocRef.current;
       if (!doc) return;
       (_a = pageWindowRef.current) == null ? void 0 : _a.pause();
       const sequence = ++renderSequenceRef.current;
+      (_b = snapshotTaskRef.current) == null ? void 0 : _b.cancel();
       pendingRenderRef.current = {
         doc,
         num,
         zoom: zoomRef.current,
         sequence,
+        fit,
         cardId: cardIdRef.current
       };
-      setLinkAnnotations([]);
-      if ((_b = textLayerRef.current) == null ? void 0 : _b._cancelTextLayer) {
+      if (!preserveLinks) setLinkAnnotations([]);
+      if ((_c = textLayerRef.current) == null ? void 0 : _c._cancelTextLayer) {
         textLayerRef.current._cancelTextLayer();
         textLayerRef.current._cancelTextLayer = null;
       }
       if (busyRef.current) {
         try {
-          (_c = renderTaskRef.current) == null ? void 0 : _c.cancel();
+          (_d = renderTaskRef.current) == null ? void 0 : _d.cancel();
         } catch (_) {
         }
         return;
@@ -8508,11 +8939,7 @@
               backCvs = backId === "a" ? canvasARef.current : canvasBRef.current;
               const frontCvs = backId === "a" ? canvasBRef.current : canvasARef.current;
               if (!backCvs) continue;
-              const colW = readerWidth();
-              lastRenderWidthRef.current = colW;
-              const base = pg.getViewport({ scale: 1 });
-              let scale = colW / base.width * request.zoom;
-              if (!scale || scale <= 0) scale = 1;
+              const scale = request.fit ? Math.max(ZOOM_MIN, Math.min(readerWidth() / pg.getViewport({ scale: 1 }).width, ZOOM_MAX)) : request.zoom;
               const viewport = pg.getViewport({ scale });
               const dpr = window.devicePixelRatio || 1;
               const { pixels, canvasWidth, canvasHeight } = pdfCanvasPlan(viewport, dpr);
@@ -8528,21 +8955,39 @@
               });
               await renderTaskRef.current.promise;
               if (!current()) continue;
-              backCvs.dataset.pdfCard = String(request.cardId);
-              backCvs.dataset.pdfPage = String(request.num);
-              backCvs.style.display = "block";
-              if (frontCvs) {
-                frontCvs.style.display = "none";
-                frontCvs.width = frontCvs.height = 0;
-              }
-              activeCvsRef.current = backId;
-              displayed = true;
+              const documentDisplay = documentDisplayRef.current;
+              documentDisplayRef.current = null;
+              reactDomExports.flushSync(() => {
+                var _a3;
+                backCvs.dataset.pdfCard = String(request.cardId);
+                backCvs.dataset.pdfPage = String(request.num);
+                backCvs.style.display = "block";
+                if (frontCvs) {
+                  frontCvs.style.display = "none";
+                  frontCvs.width = frontCvs.height = 0;
+                }
+                activeCvsRef.current = backId;
+                displayed = true;
+                setError("");
+                setPage(request.num);
+                setTotalPages(request.doc.numPages);
+                if (containerRef.current) containerRef.current.style.height = viewport.height + "px";
+                renderTextLayer(pg, viewport, documentDisplay == null ? void 0 : documentDisplay.preserveView);
+                if (request.fit) {
+                  zoomRef.current = scale;
+                  setZoom(scale);
+                  window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+                }
+                (_a3 = documentDisplay == null ? void 0 : documentDisplay.onDisplay) == null ? void 0 : _a3.call(documentDisplay);
+              });
               (_a2 = pageWindowRef.current) == null ? void 0 : _a2.display(pg);
-              setError("");
-              setPage(request.num);
-              if (containerRef.current) containerRef.current.style.height = viewport.height + "px";
-              renderTextLayer(pg, viewport);
               renderLinkAnnotations(pg, viewport, request.sequence, request.num);
+              if (request.fit) {
+                window.pycmd("incremento_pdf_zoom:" + request.cardId + ":" + scale);
+              }
+              const loadMetadata = loadMetadataRef.current;
+              loadMetadataRef.current = null;
+              loadMetadata == null ? void 0 : loadMetadata();
             } catch (_error) {
               if (current()) setError(failure);
             } finally {
@@ -8557,15 +9002,62 @@
       };
       void drain();
     }, [readerWidth, renderLinkAnnotations, renderTextLayer]);
-    const doStart = reactExports.useCallback(() => {
+    const renderSnapshot = reactExports.useCallback(async (rect, createCanvas) => {
+      const doc = pdfDocRef.current;
+      const pageNumber = pageRef.current;
+      const shown = (activeCvsRef.current === "a" ? canvasARef : canvasBRef).current;
+      if (!doc || busyRef.current || snapshotTaskRef.current || Number(shown == null ? void 0 : shown.dataset.pdfCard) !== cardIdRef.current || Number(shown == null ? void 0 : shown.dataset.pdfPage) !== pageNumber) return null;
+      const density = Math.max(2, window.devicePixelRatio || 1);
+      const plan = pdfCanvasPlan({ width: rect.w, height: rect.h }, density, PDF_SNAPSHOT_MAX_PIXELS);
+      const scale = lastScaleRef.current;
+      const sequence = renderSequenceRef.current;
+      const current = () => sequence === renderSequenceRef.current && doc === pdfDocRef.current;
+      if (plan.pixels <= shown.width / shown.getBoundingClientRect().width) {
+        return cropPdfSnapshot(shown, rect, createCanvas);
+      }
+      const owner = {};
+      let page2, task, cancelled = false;
+      snapshotTaskRef.current = { cancel() {
+        cancelled = true;
+        task == null ? void 0 : task.cancel();
+      } };
+      try {
+        page2 = await doc.getPage(pageNumber);
+        retainPdfPage(page2, owner);
+        if (cancelled || !current()) return null;
+        const output = createCanvas();
+        output.width = plan.canvasWidth;
+        output.height = plan.canvasHeight;
+        const { pixels } = plan;
+        task = page2.render({
+          canvasContext: output.getContext("2d"),
+          viewport: page2.getViewport({ scale }),
+          transform: [pixels, 0, 0, pixels, -rect.x * pixels, -rect.y * pixels]
+        });
+        await task.promise;
+        return !cancelled && current() ? output : null;
+      } catch (error2) {
+        if (cancelled || !current()) return null;
+        throw error2;
+      } finally {
+        if (page2) releasePdfPage(page2, owner);
+        snapshotTaskRef.current = null;
+      }
+    }, []);
+    const doStart = reactExports.useCallback(({ onDisplay = null, preserveView = false } = {}) => {
       var _a, _b, _c;
       const sequence = ++loadSequenceRef.current;
       const cardId = Number(cardIdRef.current);
       const filename = filenameRef.current;
-      setPageLabels(null);
-      setContents([]);
-      setContentsReady(false);
-      setTotalPages(0);
+      if (!preserveView) {
+        setPageLabels(null);
+        setContents([]);
+        setContentsReady(false);
+        setTotalPages(0);
+        setRenderInfo(({ scale, tlLeft, pageWidth }) => ({ scale, tlLeft, pageWidth }));
+      }
+      documentDisplayRef.current = { onDisplay, preserveView };
+      loadMetadataRef.current = null;
       retireRender();
       setError("");
       pdfDocRef.current = null;
@@ -8598,11 +9090,11 @@
         // Imported PDFs are untrusted input. Incremento does not need the PDF.js
         // dynamic-code path, so keep it disabled even if a document requests it.
         isEvalSupported: false,
-        canvasMaxAreaInBytes: 32 * 1024 * 1024
+        canvasMaxAreaInBytes: PDF_IMAGE_CANVAS_BYTES
       });
       loadingTaskRef.current = task;
       task.promise.then((doc) => {
-        var _a2, _b2;
+        var _a2, _b2, _c2;
         if (sequence !== loadSequenceRef.current) {
           (_a2 = doc.destroy()) == null ? void 0 : _a2.catch(() => {
           });
@@ -8616,30 +9108,32 @@
         pageWindowRef.current.setVisible(!((_b2 = window.document) == null ? void 0 : _b2.hidden));
         const total = doc.numPages;
         const startPage = Math.min(Math.max(pageRef.current, 1), total);
-        setTotalPages(total);
-        setPage(startPage);
         pageRef.current = startPage;
-        renderPage(startPage);
-        loadPdfContents(doc, () => sequence === loadSequenceRef.current).then((entries) => {
-          if (sequence === loadSequenceRef.current) {
-            setContents(entries);
-            setContentsReady(true);
-          }
-        });
-        Promise.resolve().then(() => doc.getPageLabels()).then((labels) => {
-          if (sequence === loadSequenceRef.current) {
-            const normalized = normalizePdfPageLabels(labels, total);
-            setPageLabels(normalized);
-            const message = pdfPageLabelsMessage(cardId, filename, normalized);
-            if (message && typeof window.pycmd === "function") window.pycmd(message);
-          }
-        }).catch(() => {
-        });
+        const current = () => sequence === loadSequenceRef.current;
+        loadMetadataRef.current = () => {
+          loadPdfContents(doc, current).then((entries) => {
+            if (current()) {
+              setContents(entries);
+              setContentsReady(true);
+            }
+          });
+          Promise.resolve().then(() => doc.getPageLabels()).then((labels) => {
+            if (current()) {
+              const normalized = normalizePdfPageLabels(labels, total);
+              setPageLabels(normalized);
+              const message = pdfPageLabelsMessage(cardId, filename, normalized);
+              if (message && typeof window.pycmd === "function") window.pycmd(message);
+            }
+          }).catch(() => {
+          });
+        };
+        const visible = (_c2 = activeCvsRef.current === "a" ? canvasARef.current : canvasBRef.current) == null ? void 0 : _c2.dataset;
+        renderPage(startPage, { preserveLinks: preserveView && Number(visible == null ? void 0 : visible.pdfCard) === cardId && Number(visible == null ? void 0 : visible.pdfPage) === startPage });
       }).catch(() => {
         if (sequence === loadSequenceRef.current) setError("reader_load_error");
       });
     }, [renderPage, retireRender]);
-    const startViewer = reactExports.useCallback((cardId, filename, startPage, startZoom, startReadPage = 0) => {
+    const startViewer = reactExports.useCallback((cardId, filename, startPage, startZoom, startReadPage = 0, onDisplay = null) => {
       retireRender();
       ++loadSequenceRef.current;
       pdfDocRef.current = null;
@@ -8648,7 +9142,8 @@
       cardIdRef.current = Number.isFinite(normalizedCardId) && normalizedCardId > 0 ? normalizedCardId : 0;
       filenameRef.current = filename;
       pageRef.current = startPage || 1;
-      const z = parseFloat(startZoom) || 1;
+      const savedZoom = parseFloat(startZoom);
+      const z = Number.isFinite(savedZoom) && savedZoom > 0 ? savedZoom : 1;
       zoomRef.current = z;
       setZoom(z);
       const rp = parseInt(startReadPage) || 0;
@@ -8660,7 +9155,7 @@
         const poll = setInterval(() => {
           if (typeof window.pdfjsLib !== "undefined") {
             clearInterval(poll);
-            doStart();
+            doStart({ onDisplay });
           } else if (++attempts > POLL_MAX) {
             clearInterval(poll);
             setError("PDF.js failed to load.");
@@ -8669,32 +9164,38 @@
         workerPollRef.current = poll;
         return;
       }
-      doStart();
+      doStart({ onDisplay });
     }, [doStart, retireRender]);
-    const nav = reactExports.useCallback((delta) => {
+    const refreshViewer = reactExports.useCallback((onDisplay) => {
+      doStart({ onDisplay, preserveView: true });
+    }, [doStart]);
+    const nav = reactExports.useCallback((delta, { search = false } = {}) => {
       const doc = pdfDocRef.current;
       if (!doc) return;
       const next = pageRef.current + delta;
       if (next < 1 || next > doc.numPages) return;
       pageRef.current = next;
-      window.pycmd("incremento_pdf_nav:" + cardIdRef.current + ":" + next);
+      window.pycmd("incremento_pdf_nav:" + cardIdRef.current + ":" + next + (search ? ":find" : ""));
       renderPage(next);
     }, [renderPage]);
-    const adjustZoom = reactExports.useCallback((dir) => {
-      if (!pdfDocRef.current) return;
-      const clamped = parseFloat(Math.max(ZOOM_MIN, Math.min(zoomRef.current + dir * ZOOM_STEP, ZOOM_MAX)).toFixed(2));
+    const applyZoom = reactExports.useCallback((value) => {
+      if (!pdfDocRef.current || !Number.isFinite(value)) return;
+      const clamped = Number(Math.max(ZOOM_MIN, Math.min(value, ZOOM_MAX)).toFixed(4));
+      if (clamped === zoomRef.current) return;
       zoomRef.current = clamped;
       setZoom(clamped);
       renderPage(pageRef.current);
       window.pycmd("incremento_pdf_zoom:" + cardIdRef.current + ":" + clamped);
     }, [renderPage]);
+    const adjustZoom = reactExports.useCallback((dir) => {
+      applyZoom(zoomRef.current + dir * ZOOM_STEP);
+    }, [applyZoom]);
+    const setZoomPercent = reactExports.useCallback((value) => {
+      const text = String(value).trim().replace(",", ".");
+      if (/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(text)) applyZoom(Number(text) / 100);
+    }, [applyZoom]);
     const fitWidth = reactExports.useCallback(() => {
-      if (!pdfDocRef.current) return;
-      zoomRef.current = 1;
-      setZoom(1);
-      renderPage(pageRef.current);
-      window.scrollTo({ top: 0, left: 0, behavior: "instant" });
-      window.pycmd("incremento_pdf_zoom:" + cardIdRef.current + ":1");
+      renderPage(pageRef.current, { fit: true });
     }, [renderPage]);
     const setReadProgress = reactExports.useCallback((readPageValue, anchor = null, notify = true) => {
       const newRp = Math.max(0, parseInt(readPageValue, 10) || 0);
@@ -8730,25 +9231,22 @@
       var _a;
       const container2 = containerRef.current;
       if (!container2) return;
-      let timer;
-      const resized = () => {
-        const newW = Math.round(readerWidth());
-        if (Math.abs(newW - lastRenderWidthRef.current) < 5) return;
-        clearTimeout(timer);
-        timer = setTimeout(() => {
-          if (pdfDocRef.current) renderPage(pageRef.current);
-        }, 150);
+      const resized2 = () => {
+        const canvas = (activeCvsRef.current === "a" ? canvasARef : canvasBRef).current;
+        const width = canvas == null ? void 0 : canvas.getBoundingClientRect().width;
+        if (!width || !textLayerRef.current) return;
+        const tlLeft = centerTextLayer(width);
+        setRenderInfo((info) => info.tlLeft === tlLeft ? info : { ...info, tlLeft });
       };
-      const observer = new ResizeObserver(resized);
+      const observer = new ResizeObserver(resized2);
       observer.observe(container2);
-      (_a = window.addEventListener) == null ? void 0 : _a.call(window, "resize", resized);
+      (_a = window.addEventListener) == null ? void 0 : _a.call(window, "resize", resized2);
       return () => {
         var _a2;
-        clearTimeout(timer);
         observer.disconnect();
-        (_a2 = window.removeEventListener) == null ? void 0 : _a2.call(window, "resize", resized);
+        (_a2 = window.removeEventListener) == null ? void 0 : _a2.call(window, "resize", resized2);
       };
-    }, [readerWidth, renderPage]);
+    }, [centerTextLayer]);
     return {
       // State (read-only)
       page,
@@ -8775,11 +9273,14 @@
       lastScaleRef,
       // Callbacks
       startViewer,
+      refreshViewer,
       nav,
       adjustZoom,
+      setZoomPercent,
       fitWidth,
       markRead,
-      setReadProgress
+      setReadProgress,
+      renderSnapshot
     };
   }
   const reader_pdf_focus_mode_hint$2 = "Hide the left Anki pane and show the PDF across the full available width. Works on Decks, Overview, and during review. Answer controls stay visible and your choice is saved.";
@@ -8877,6 +9378,7 @@
   const reader_prev_short$2 = "Prev";
   const reader_next_short$2 = "Next";
   const reader_page_location$2 = "PDF {current} / {total}";
+  const reader_pdf_loading$2 = "Opening PDF…";
   const reader_links_state$2 = "Links {state}";
   const reader_on$2 = "On";
   const reader_off$2 = "Off";
@@ -8932,11 +9434,17 @@
   const reader_create_missing_tooltip_one$1 = "Create cards for {count} unlinked highlight in this PDF";
   const reader_create_missing_tooltip_other$2 = "Create cards for {count} unlinked highlights in this PDF";
   const reader_no_unlinked_highlights$2 = "No unlinked text highlights remain in this PDF";
-  const reader_create_missing_cards$2 = "Create Missing Cards ({count})";
-  const reader_notes_only$2 = "Notes only";
+  const reader_create_missing_cards$2 = "Preview cards for whole PDF ({count})…";
+  const reader_pdf_tools$2 = "PDF tools";
+  const reader_color$2 = "Color";
+  const reader_show_more$2 = "Show more";
+  const reader_show_less$2 = "Show less";
+  const reader_reset_filters$2 = "Show all highlights";
+  const reader_empty_highlight_page$2 = "No highlights on this page.";
+  const reader_notes_only$2 = "With notes";
   const reader_no_highlight_notes_page$2 = "No highlight notes on this page yet.";
   const reader_no_highlight_notes$2 = "No highlight notes yet.";
-  const reader_no_highlights$2 = "No highlights yet.";
+  const reader_no_highlights$2 = "Select text in the PDF and choose a highlight color to save your first passage.";
   const reader_no_text$2 = "(no text)";
   const reader_preview_card$2 = "Preview Card";
   const reader_create_card$2 = "Create Card";
@@ -9029,6 +9537,24 @@
   const reader_coverage_viewed$2 = "Viewed {percent}%";
   const reader_coverage_marked$2 = "Marked read {percent}%";
   const reader_linear_progress$2 = "Read to here {percent}%";
+  const reader_default_toolbar$2 = "Default toolbar";
+  const reader_my_toolbar$2 = "My toolbar";
+  const reader_toolbar_help$2 = "Drag ⠿ to move a whole section, or drag an individual tool. Drag the right edge to resize.";
+  const reader_move_section$2 = "Move section {number} (drag or use ↑ and ↓)";
+  const reader_links_back$2 = "Links and Jump Back";
+  const reader_palette$2 = "Highlight colors";
+  const reader_page_cards$2 = "Page cards";
+  const reader_remove_tool$2 = "Remove";
+  const reader_earlier$2 = "Move earlier";
+  const reader_later$2 = "Move later";
+  const reader_available_tools$2 = "Available tools";
+  const reader_edit_toolbar$2 = "Edit toolbar";
+  const reader_split_row$2 = "Split row";
+  const reader_join_row$2 = "Join rows";
+  const reader_new_row$2 = "Drop here for a new row";
+  const reader_larger$2 = "Larger";
+  const reader_smaller$2 = "Smaller";
+  const reader_resize_tool$2 = "Resize tool";
   const en = {
     reader_pdf_focus_mode_hint: reader_pdf_focus_mode_hint$2,
     reader_pdf_focus_mode: reader_pdf_focus_mode$2,
@@ -9125,6 +9651,7 @@
     reader_prev_short: reader_prev_short$2,
     reader_next_short: reader_next_short$2,
     reader_page_location: reader_page_location$2,
+    reader_pdf_loading: reader_pdf_loading$2,
     reader_links_state: reader_links_state$2,
     reader_on: reader_on$2,
     reader_off: reader_off$2,
@@ -9181,6 +9708,12 @@
     reader_create_missing_tooltip_other: reader_create_missing_tooltip_other$2,
     reader_no_unlinked_highlights: reader_no_unlinked_highlights$2,
     reader_create_missing_cards: reader_create_missing_cards$2,
+    reader_pdf_tools: reader_pdf_tools$2,
+    reader_color: reader_color$2,
+    reader_show_more: reader_show_more$2,
+    reader_show_less: reader_show_less$2,
+    reader_reset_filters: reader_reset_filters$2,
+    reader_empty_highlight_page: reader_empty_highlight_page$2,
     reader_notes_only: reader_notes_only$2,
     reader_no_highlight_notes_page: reader_no_highlight_notes_page$2,
     reader_no_highlight_notes: reader_no_highlight_notes$2,
@@ -9276,7 +9809,25 @@
     reader_return_document: reader_return_document$2,
     reader_coverage_viewed: reader_coverage_viewed$2,
     reader_coverage_marked: reader_coverage_marked$2,
-    reader_linear_progress: reader_linear_progress$2
+    reader_linear_progress: reader_linear_progress$2,
+    reader_default_toolbar: reader_default_toolbar$2,
+    reader_my_toolbar: reader_my_toolbar$2,
+    reader_toolbar_help: reader_toolbar_help$2,
+    reader_move_section: reader_move_section$2,
+    reader_links_back: reader_links_back$2,
+    reader_palette: reader_palette$2,
+    reader_page_cards: reader_page_cards$2,
+    reader_remove_tool: reader_remove_tool$2,
+    reader_earlier: reader_earlier$2,
+    reader_later: reader_later$2,
+    reader_available_tools: reader_available_tools$2,
+    reader_edit_toolbar: reader_edit_toolbar$2,
+    reader_split_row: reader_split_row$2,
+    reader_join_row: reader_join_row$2,
+    reader_new_row: reader_new_row$2,
+    reader_larger: reader_larger$2,
+    reader_smaller: reader_smaller$2,
+    reader_resize_tool: reader_resize_tool$2
   };
   const reader_pdf_focus_mode_hint$1 = "Sakrijte lijevi Anki prikaz i proširite PDF preko pune raspoložive širine. Radi na zaslonima Špilovi i Pregled te tijekom ponavljanja. Gumbi za odgovore ostaju vidljivi, a odabir se sprema.";
   const reader_pdf_focus_mode$1 = "Fokus na PDF";
@@ -9374,6 +9925,7 @@
   const reader_prev_short$1 = "Preth.";
   const reader_next_short$1 = "Sljed.";
   const reader_page_location$1 = "PDF {current} / {total}";
+  const reader_pdf_loading$1 = "Otvaranje PDF-a…";
   const reader_links_state$1 = "Poveznice {state}";
   const reader_on$1 = "uklj.";
   const reader_off$1 = "isklj.";
@@ -9430,11 +9982,17 @@
   const reader_create_missing_tooltip_few = "Stvori kartice za {count} nepovezane oznake u ovom PDF-u";
   const reader_create_missing_tooltip_other$1 = "Stvori kartice za {count} nepovezanih oznaka u ovom PDF-u";
   const reader_no_unlinked_highlights$1 = "U ovom PDF-u nema nepovezanih tekstnih oznaka";
-  const reader_create_missing_cards$1 = "Stvori nedostajuće kartice ({count})";
-  const reader_notes_only$1 = "Samo bilješke";
+  const reader_create_missing_cards$1 = "Pregled kartica za cijeli PDF ({count})…";
+  const reader_pdf_tools$1 = "PDF alati";
+  const reader_color$1 = "Boja";
+  const reader_show_more$1 = "Prikaži više";
+  const reader_show_less$1 = "Prikaži manje";
+  const reader_reset_filters$1 = "Prikaži sve oznake";
+  const reader_empty_highlight_page$1 = "Na ovoj stranici nema oznaka.";
+  const reader_notes_only$1 = "S bilješkama";
   const reader_no_highlight_notes_page$1 = "Na ovoj stranici još nema bilješki oznaka.";
   const reader_no_highlight_notes$1 = "Još nema bilješki oznaka.";
-  const reader_no_highlights$1 = "Još nema oznaka.";
+  const reader_no_highlights$1 = "Odaberi tekst u PDF-u i boju oznake za spremanje prvog odlomka.";
   const reader_no_text$1 = "(bez teksta)";
   const reader_preview_card$1 = "Pregledaj karticu";
   const reader_create_card$1 = "Stvori karticu";
@@ -9527,6 +10085,24 @@
   const reader_coverage_viewed$1 = "Pregledano {percent}%";
   const reader_coverage_marked$1 = "Označeno pročitanim {percent}%";
   const reader_linear_progress$1 = "Pročitano do ovdje {percent}%";
+  const reader_default_toolbar$1 = "Zadana alatna traka";
+  const reader_my_toolbar$1 = "Moja alatna traka";
+  const reader_toolbar_help$1 = "Povucite ⠿ za pomicanje cijelog odjeljka ili povucite pojedini alat. Povucite desni rub za promjenu veličine.";
+  const reader_move_section$1 = "Pomakni odjeljak {number} (povuci ili koristi ↑ i ↓)";
+  const reader_links_back$1 = "Poveznice i povratak";
+  const reader_palette$1 = "Boje isticanja";
+  const reader_page_cards$1 = "Kartice stranice";
+  const reader_remove_tool$1 = "Ukloni";
+  const reader_earlier$1 = "Pomakni prema početku";
+  const reader_later$1 = "Pomakni prema kraju";
+  const reader_available_tools$1 = "Dostupni alati";
+  const reader_edit_toolbar$1 = "Uredi alatnu traku";
+  const reader_split_row$1 = "Podijeli redak";
+  const reader_join_row$1 = "Spoji retke";
+  const reader_new_row$1 = "Povucite ovdje za novi redak";
+  const reader_larger$1 = "Povećaj";
+  const reader_smaller$1 = "Smanji";
+  const reader_resize_tool$1 = "Promijeni veličinu alata";
   const hr = {
     reader_pdf_focus_mode_hint: reader_pdf_focus_mode_hint$1,
     reader_pdf_focus_mode: reader_pdf_focus_mode$1,
@@ -9624,6 +10200,7 @@
     reader_prev_short: reader_prev_short$1,
     reader_next_short: reader_next_short$1,
     reader_page_location: reader_page_location$1,
+    reader_pdf_loading: reader_pdf_loading$1,
     reader_links_state: reader_links_state$1,
     reader_on: reader_on$1,
     reader_off: reader_off$1,
@@ -9681,6 +10258,12 @@
     reader_create_missing_tooltip_other: reader_create_missing_tooltip_other$1,
     reader_no_unlinked_highlights: reader_no_unlinked_highlights$1,
     reader_create_missing_cards: reader_create_missing_cards$1,
+    reader_pdf_tools: reader_pdf_tools$1,
+    reader_color: reader_color$1,
+    reader_show_more: reader_show_more$1,
+    reader_show_less: reader_show_less$1,
+    reader_reset_filters: reader_reset_filters$1,
+    reader_empty_highlight_page: reader_empty_highlight_page$1,
     reader_notes_only: reader_notes_only$1,
     reader_no_highlight_notes_page: reader_no_highlight_notes_page$1,
     reader_no_highlight_notes: reader_no_highlight_notes$1,
@@ -9776,7 +10359,25 @@
     reader_return_document: reader_return_document$1,
     reader_coverage_viewed: reader_coverage_viewed$1,
     reader_coverage_marked: reader_coverage_marked$1,
-    reader_linear_progress: reader_linear_progress$1
+    reader_linear_progress: reader_linear_progress$1,
+    reader_default_toolbar: reader_default_toolbar$1,
+    reader_my_toolbar: reader_my_toolbar$1,
+    reader_toolbar_help: reader_toolbar_help$1,
+    reader_move_section: reader_move_section$1,
+    reader_links_back: reader_links_back$1,
+    reader_palette: reader_palette$1,
+    reader_page_cards: reader_page_cards$1,
+    reader_remove_tool: reader_remove_tool$1,
+    reader_earlier: reader_earlier$1,
+    reader_later: reader_later$1,
+    reader_available_tools: reader_available_tools$1,
+    reader_edit_toolbar: reader_edit_toolbar$1,
+    reader_split_row: reader_split_row$1,
+    reader_join_row: reader_join_row$1,
+    reader_new_row: reader_new_row$1,
+    reader_larger: reader_larger$1,
+    reader_smaller: reader_smaller$1,
+    reader_resize_tool: reader_resize_tool$1
   };
   const reader_pdf_focus_mode_hint = "隐藏左侧 Anki 区域，让 PDF 占满可用宽度。可在牌组列表、概览和复习时使用。回答按钮仍保持可见，您的选择会自动保存。";
   const reader_pdf_focus_mode = "PDF 专注模式";
@@ -9872,6 +10473,7 @@
   const reader_prev_short = "上一页";
   const reader_next_short = "下一页";
   const reader_page_location = "PDF {current} / {total}";
+  const reader_pdf_loading = "正在打开 PDF…";
   const reader_links_state = "链接{state}";
   const reader_on = "开启";
   const reader_off = "关闭";
@@ -9926,11 +10528,17 @@
   const reader_this_page = "此页";
   const reader_create_missing_tooltip_other = "为此 PDF 中 {count} 处未关联高亮创建卡片";
   const reader_no_unlinked_highlights = "此 PDF 中没有未关联的文字高亮";
-  const reader_create_missing_cards = "创建缺失的卡片 ({count})";
-  const reader_notes_only = "仅笔记";
+  const reader_create_missing_cards = "预览整个 PDF 的待建卡片 ({count})…";
+  const reader_pdf_tools = "PDF 工具";
+  const reader_color = "颜色";
+  const reader_show_more = "展开";
+  const reader_show_less = "收起";
+  const reader_reset_filters = "显示所有高亮";
+  const reader_empty_highlight_page = "本页没有高亮。";
+  const reader_notes_only = "有笔记";
   const reader_no_highlight_notes_page = "此页暂无高亮笔记。";
   const reader_no_highlight_notes = "暂无高亮笔记。";
-  const reader_no_highlights = "暂无高亮。";
+  const reader_no_highlights = "在 PDF 中选择文字并选取高亮颜色，即可保存第一段摘录。";
   const reader_no_text = "（无文字）";
   const reader_preview_card = "预览卡片";
   const reader_create_card = "创建卡片";
@@ -10023,6 +10631,24 @@
   const reader_coverage_viewed = "已浏览 {percent}%";
   const reader_coverage_marked = "已标记读完 {percent}%";
   const reader_linear_progress = "已读至此 {percent}%";
+  const reader_default_toolbar = "默认工具栏";
+  const reader_my_toolbar = "我的工具栏";
+  const reader_toolbar_help = "拖动 ⠿ 可移动整个分区，也可单独拖动工具。拖动右边缘可调整大小。";
+  const reader_move_section = "移动分区 {number}（拖动或使用 ↑ 和 ↓）";
+  const reader_links_back = "链接和跳回";
+  const reader_palette = "高亮颜色";
+  const reader_page_cards = "页面卡片";
+  const reader_remove_tool = "移除";
+  const reader_earlier = "向前移动";
+  const reader_later = "向后移动";
+  const reader_available_tools = "可用工具";
+  const reader_edit_toolbar = "编辑工具栏";
+  const reader_split_row = "拆分行";
+  const reader_join_row = "合并行";
+  const reader_new_row = "拖到此处新建一行";
+  const reader_larger = "放大";
+  const reader_smaller = "缩小";
+  const reader_resize_tool = "调整工具大小";
   const zhHans = {
     reader_pdf_focus_mode_hint,
     reader_pdf_focus_mode,
@@ -10118,6 +10744,7 @@
     reader_prev_short,
     reader_next_short,
     reader_page_location,
+    reader_pdf_loading,
     reader_links_state,
     reader_on,
     reader_off,
@@ -10173,6 +10800,12 @@
     reader_create_missing_tooltip_other,
     reader_no_unlinked_highlights,
     reader_create_missing_cards,
+    reader_pdf_tools,
+    reader_color,
+    reader_show_more,
+    reader_show_less,
+    reader_reset_filters,
+    reader_empty_highlight_page,
     reader_notes_only,
     reader_no_highlight_notes_page,
     reader_no_highlight_notes,
@@ -10268,7 +10901,25 @@
     reader_return_document,
     reader_coverage_viewed,
     reader_coverage_marked,
-    reader_linear_progress
+    reader_linear_progress,
+    reader_default_toolbar,
+    reader_my_toolbar,
+    reader_toolbar_help,
+    reader_move_section,
+    reader_links_back,
+    reader_palette,
+    reader_page_cards,
+    reader_remove_tool,
+    reader_earlier,
+    reader_later,
+    reader_available_tools,
+    reader_edit_toolbar,
+    reader_split_row,
+    reader_join_row,
+    reader_new_row,
+    reader_larger,
+    reader_smaller,
+    reader_resize_tool
   };
   const CATALOGS = { en, hr, "zh-Hans": zhHans };
   function normalizeReaderLocale(value) {
@@ -11244,7 +11895,7 @@
           h: rect.height
         })));
       }
-      onChange(normalizePdfHighlightRects(rects));
+      onChange(normalizePdfHighlightRects(rects), layerRect);
     };
     const schedule = () => {
       if (frame === null) frame = window2.requestAnimationFrame(update);
@@ -11259,21 +11910,49 @@
       if (frame !== null) window2.cancelAnimationFrame(frame);
     };
   }
+  function pdfSelectionMarkPosition(boxes, bounds, viewportWidth, toolbarTop) {
+    const first = boxes[0];
+    const last = boxes[boxes.length - 1];
+    const right = viewportWidth - bounds.left;
+    const bottom = toolbarTop - bounds.top;
+    const below = last.y + last.h + 6;
+    const above = first.y - 38;
+    const useStart = below + 32 > bottom && above + bounds.top >= 4;
+    const x = useStart ? first.x : last.x + last.w;
+    return {
+      left: Math.max(4 - bounds.left, Math.min(right - 36, x + 52 <= right ? x + 16 : x - 48)),
+      top: useStart ? above : Math.max(4 - bounds.top, Math.min(bottom - 36, below))
+    };
+  }
   const DEFAULT_LANGUAGE = createReaderLanguage("en");
   function PdfSelectionLayer({
     language = DEFAULT_LANGUAGE,
     textLayerRef,
     renderInfo,
     onTextClick = () => {
-    }
+    },
+    onMarkSelection,
+    markColor,
+    controlsRef
   }) {
     const [rects, setRects] = reactExports.useState([]);
     const [selectionHandlesVisible, setSelectionHandlesVisible] = reactExports.useState(false);
+    const [markPosition, setMarkPosition] = reactExports.useState(null);
     const resizeRef = reactExports.useRef(null);
     reactExports.useEffect(() => {
       const textLayer = textLayerRef.current;
       if (!textLayer) return;
-      const stopObserving = observePdfTextSelection(textLayer, setRects);
+      const stopObserving = observePdfTextSelection(textLayer, (boxes, bounds) => {
+        var _a;
+        setRects(boxes);
+        if (!boxes.length) return;
+        setMarkPosition(pdfSelectionMarkPosition(
+          boxes,
+          bounds,
+          window.innerWidth,
+          ((_a = controlsRef == null ? void 0 : controlsRef.current) == null ? void 0 : _a.getBoundingClientRect().top) ?? window.innerHeight
+        ));
+      });
       const stopPreciseDrag = installPrecisePdfSelectionDrag(textLayer, {
         onSelectionHandlesChange: setSelectionHandlesVisible,
         onCollapsedClick: onTextClick
@@ -11282,7 +11961,7 @@
         stopPreciseDrag();
         stopObserving();
       };
-    }, [textLayerRef, renderInfo, onTextClick]);
+    }, [textLayerRef, renderInfo, onTextClick, controlsRef]);
     const beginResize = (endpoint, event) => {
       var _a, _b;
       const textLayer = textLayerRef.current;
@@ -11373,6 +12052,45 @@
               },
               index
             )),
+            onMarkSelection && /* @__PURE__ */ jsxRuntimeExports.jsx(
+              "button",
+              {
+                type: "button",
+                "aria-label": language.tr("reader_mark_selection"),
+                title: language.tr("reader_mark_selection"),
+                onMouseDown: (event) => event.preventDefault(),
+                onClick: onMarkSelection,
+                style: {
+                  position: "absolute",
+                  ...markPosition,
+                  width: 32,
+                  height: 32,
+                  display: "grid",
+                  placeItems: "center",
+                  padding: 0,
+                  borderRadius: 8,
+                  background: "#1e293b",
+                  color: "white",
+                  border: "1px solid #94a3b8",
+                  boxShadow: "0 2px 6px #0005",
+                  cursor: "pointer",
+                  pointerEvents: "auto"
+                },
+                children: /* @__PURE__ */ jsxRuntimeExports.jsxs("svg", { "aria-hidden": "true", width: "22", height: "22", viewBox: "0 0 24 24", children: [
+                  /* @__PURE__ */ jsxRuntimeExports.jsx(
+                    "path",
+                    {
+                      d: "M5 14 16 3l5 5-11 11H5v-5Zm2-2 5 5",
+                      fill: highlightSolidColor(markColor),
+                      stroke: "currentColor",
+                      strokeWidth: "1.8",
+                      strokeLinejoin: "round"
+                    }
+                  ),
+                  /* @__PURE__ */ jsxRuntimeExports.jsx("path", { d: "M3 22h18", stroke: highlightSolidColor(markColor), strokeWidth: "3" })
+                ] })
+              }
+            ),
             handles.map((handle) => /* @__PURE__ */ jsxRuntimeExports.jsxs(
               "button",
               {
@@ -11434,6 +12152,158 @@
           ]
         }
       )
+    ] });
+  }
+  function SnapshotImage({ doc, page, rect, large, tr }) {
+    const host = reactExports.useRef(null);
+    const [status, setStatus] = reactExports.useState("loading");
+    reactExports.useEffect(() => {
+      const node = host.current;
+      const controller = new globalThis.AbortController();
+      const { signal } = controller;
+      setStatus("loading");
+      const paint = async () => {
+        const canvas = document.createElement("canvas");
+        try {
+          await renderSavedSnapshot(doc, page, rect, canvas, large ? 3200 : 800, signal);
+          if (signal.aborted) return;
+          canvas.style.cssText = "display:block;width:100%;height:100%;object-fit:contain";
+          node.replaceChildren(canvas);
+          setStatus("ready");
+        } catch {
+          if (!signal.aborted) setStatus("error");
+        }
+      };
+      let observer;
+      if (large) void paint();
+      else {
+        observer = new globalThis.IntersectionObserver((entries) => {
+          if (signal.aborted || !entries.some((entry) => entry.isIntersecting)) return;
+          observer.disconnect();
+          void paint();
+        });
+        observer.observe(node);
+      }
+      return () => {
+        controller.abort();
+        observer == null ? void 0 : observer.disconnect();
+        node.replaceChildren();
+      };
+    }, [doc, page, rect, large]);
+    return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { position: "relative", height: "100%" }, children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsx("div", { role: "img", "aria-label": tr("reader_snapshot"), ref: host, style: { height: "100%" } }),
+      status !== "ready" && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { role: "status", style: { position: "absolute", inset: 0, display: "grid", placeItems: "center" }, children: tr(status === "error" ? "reader_render_error" : "reader_link_preview_loading") })
+    ] });
+  }
+  function SnapshotDialog({ tr, onClose, ...image }) {
+    const dialog = reactExports.useRef(null);
+    const pane = reactExports.useRef(null);
+    const drag = reactExports.useRef(null);
+    const [zoom, setZoom] = reactExports.useState(1);
+    const previous = reactExports.useRef(1);
+    const adjust = (delta) => setZoom((value) => Math.min(8, Math.max(1, value + delta)));
+    reactExports.useLayoutEffect(() => {
+      const node = dialog.current;
+      node.showModal();
+      return () => node.close();
+    }, []);
+    reactExports.useLayoutEffect(() => {
+      const node = pane.current;
+      const ratio = zoom / previous.current;
+      node.scrollLeft = (node.scrollLeft + node.clientWidth / 2) * ratio - node.clientWidth / 2;
+      node.scrollTop = (node.scrollTop + node.clientHeight / 2) * ratio - node.clientHeight / 2;
+      previous.current = zoom;
+    }, [zoom]);
+    const label = tr("reader_snapshot") + " · " + tr("reader_page_number", { page: image.page });
+    return /* @__PURE__ */ jsxRuntimeExports.jsx(
+      "dialog",
+      {
+        ref: dialog,
+        "aria-label": label,
+        onClose,
+        onClick: (e) => e.stopPropagation(),
+        onKeyDown: (e) => {
+          e.stopPropagation();
+          if (["+", "=", "-", "0"].includes(e.key)) {
+            e.preventDefault();
+            if (e.key === "0") setZoom(1);
+            else adjust(e.key === "-" ? -0.5 : 0.5);
+          }
+        },
+        style: {
+          width: "94vw",
+          height: "90vh",
+          background: "#202124",
+          color: "#eee",
+          border: "1px solid #666",
+          borderRadius: 10,
+          padding: 0,
+          overflow: "hidden"
+        },
+        children: /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { height: "100%", display: "flex", flexDirection: "column" }, children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { display: "flex", alignItems: "center", flexWrap: "wrap", padding: 10, gap: 8 }, children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsx("strong", { style: { marginRight: "auto" }, children: label }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx("button", { "aria-label": tr("reader_zoom_out"), title: tr("reader_zoom_out"), disabled: zoom <= 1, onClick: () => adjust(-0.5), children: "−" }),
+            /* @__PURE__ */ jsxRuntimeExports.jsxs("output", { children: [
+              zoom * 100,
+              "%"
+            ] }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx("button", { "aria-label": tr("reader_zoom_in"), title: tr("reader_zoom_in"), disabled: zoom >= 8, onClick: () => adjust(0.5), children: "+" }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx("button", { title: tr("reader_zoom") + " 100% (0)", onClick: () => setZoom(1), children: "100%" }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx("button", { onClick: () => dialog.current.close(), children: tr("reader_close") })
+          ] }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx(
+            "div",
+            {
+              ref: pane,
+              tabIndex: 0,
+              style: {
+                flex: 1,
+                overflow: "auto",
+                background: "#141414",
+                cursor: zoom > 1 ? "grab" : "default",
+                touchAction: "none",
+                userSelect: "none"
+              },
+              onPointerDown: (e) => {
+                if (e.button !== 0 || zoom === 1) return;
+                const node = e.currentTarget;
+                node.setPointerCapture(e.pointerId);
+                drag.current = { x: node.scrollLeft + e.clientX, y: node.scrollTop + e.clientY };
+              },
+              onPointerMove: (e) => {
+                if (!drag.current || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
+                e.currentTarget.scrollTo(drag.current.x - e.clientX, drag.current.y - e.clientY);
+              },
+              onLostPointerCapture: () => {
+                drag.current = null;
+              },
+              children: /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: { width: zoom * 100 + "%", height: zoom * 100 + "%" }, children: /* @__PURE__ */ jsxRuntimeExports.jsx(SnapshotImage, { ...image, tr, large: true }) })
+            }
+          )
+        ] })
+      }
+    );
+  }
+  function PdfSnapshotPreview({ doc, page, rect, tr }) {
+    const [open, setOpen] = reactExports.useState(false);
+    const label = tr("reader_snapshot") + " · " + tr("reader_zoom_in");
+    return /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsx(
+        "button",
+        {
+          type: "button",
+          "aria-label": label,
+          title: label,
+          style: { width: "100%", height: "clamp(90px, 22vh, 180px)", padding: 4, cursor: "zoom-in" },
+          onClick: (e) => {
+            e.stopPropagation();
+            setOpen(true);
+          },
+          children: /* @__PURE__ */ jsxRuntimeExports.jsx(SnapshotImage, { doc, page, rect, tr })
+        }
+      ),
+      open && /* @__PURE__ */ jsxRuntimeExports.jsx(SnapshotDialog, { doc, page, rect, tr, onClose: () => setOpen(false) })
     ] });
   }
   function PdfSnapshotButton({ mode, tr, onToggle }) {
@@ -12132,7 +13002,6 @@
       }
     );
   }
-  var reactDomExports = requireReactDom();
   function observePdfToolbarHeight(element, changed, Observer) {
     if (!element) return () => {
     };
@@ -12636,14 +13505,12 @@
     alignItems: "center",
     gridTemplateColumns: "110px minmax(0, 1fr)",
     gap: 12,
-    padding: "9px 12px",
+    padding: "6px 8px",
     flexWrap: "wrap",
     width: "100%",
     boxSizing: "border-box",
     minWidth: 0,
-    border: "1px solid #3b3b3e",
-    borderRadius: 8,
-    background: "#252527"
+    borderTop: "1px solid #39393e"
   };
   const TOOLBAR_LABEL_STYLE = {
     fontSize: 11,
@@ -12912,6 +13779,19 @@
   }
   function PdfViewer({ readingOnly = false, referenceControls = null } = {}) {
     const [language, setLanguage] = reactExports.useState(() => createReaderLanguage("en"));
+    const [buttonHints, setButtonHints] = reactExports.useState(() => window._incPdfButtonHints);
+    const buttonHint = (action, fallback) => buttonHints ? buttonHints[action] : fallback;
+    reactExports.useEffect(() => {
+      window.incrementoSetPdfButtonHints = (hints) => {
+        window._incPdfButtonHints = hints;
+        window._incButtonHoverHelpEnabled = Object.keys(hints).length > 0;
+        setButtonHints(hints);
+      };
+      setButtonHints(window._incPdfButtonHints);
+      return () => {
+        delete window.incrementoSetPdfButtonHints;
+      };
+    }, []);
     const [pageLinksDocument, setPageLinksDocument] = reactExports.useState({ cardId: 0, generation: 0 });
     const { tr, plural } = language;
     const {
@@ -12936,10 +13816,13 @@
       pageRef,
       lastScaleRef,
       startViewer,
+      refreshViewer,
       nav: rawNav,
       adjustZoom,
+      setZoomPercent,
       fitWidth,
-      setReadProgress: rawSetReadProgress
+      setReadProgress: rawSetReadProgress,
+      renderSnapshot
     } = usePdfRender();
     const sourceSelection = reactExports.useRef(null);
     const sourceSelectionKey = `${pageLinksDocument.cardId}:${pageLinksDocument.generation}:${page}`;
@@ -12982,21 +13865,75 @@
         }));
       }
     });
-    const pageLocationText = pdfPageLocation(page, totalPages, pageLabels, tr);
+    const pageLocationText = error && !totalPages ? tr("reader_pdf_page") : pdfPageLocation(page, totalPages, pageLabels, tr);
+    const zoomPercent = String(Number((zoom * 100).toFixed(2)));
+    const zoomInput = /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "reader-control-cluster", style: { gap: 2 }, children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsx(
+        "input",
+        {
+          type: "text",
+          inputMode: "decimal",
+          "aria-label": tr("reader_zoom"),
+          defaultValue: zoomPercent,
+          disabled: !totalPages,
+          maxLength: 7,
+          style: { width: 48, minWidth: 0, textAlign: "right" },
+          onFocus: (event) => event.currentTarget.select(),
+          onBlur: (event) => {
+            setZoomPercent(event.currentTarget.value);
+            event.currentTarget.value = zoomPercent;
+          },
+          onKeyDown: (event) => {
+            if (event.key !== "Enter" && event.key !== "Escape") return;
+            event.preventDefault();
+            if (event.key === "Escape") event.currentTarget.value = zoomPercent;
+            event.currentTarget.blur();
+          }
+        },
+        zoomPercent
+      ),
+      "%"
+    ] });
     const pageLocationTitle = tr("reader_page_jump") + "\n" + tr(
       (pageLabels == null ? void 0 : pageLabels[page - 1]) ? "reader_page_numbering_hint" : "reader_printed_page_unavailable"
     );
-    const [highlights, setHighlights] = reactExports.useState([]);
+    const [highlights, setVisibleHighlights] = reactExports.useState([]);
     const [nativeHighlightsVisible, setNativeHighlightsVisible] = reactExports.useState(false);
+    const pendingDocumentHighlights = reactExports.useRef(null);
+    const setHighlights = reactExports.useCallback((update) => {
+      const pending = pendingDocumentHighlights.current;
+      if (pending) {
+        pending.highlights = typeof update === "function" ? update(pending.highlights) : update;
+        if (!pending.preserveView) return;
+      }
+      setVisibleHighlights(update);
+    }, []);
+    const stageDocumentHighlights = reactExports.useCallback((items, nativeVisible, preserveView = false) => {
+      const pending = {
+        highlights: Array.isArray(items) ? items.slice().sort(compareHighlights) : [],
+        nativeVisible: nativeVisible === true,
+        preserveView
+      };
+      pendingDocumentHighlights.current = pending;
+      return () => {
+        if (pendingDocumentHighlights.current !== pending) return;
+        pendingDocumentHighlights.current = null;
+        setVisibleHighlights(pending.highlights);
+        setNativeHighlightsVisible(pending.nativeVisible);
+      };
+    }, []);
     const [showHighlightControls, setShowHighlightControls] = reactExports.useState(true);
     const [showHighlightDeleteButtons, setShowHighlightDeleteButtons] = reactExports.useState(true);
     const [hlColor, setHlColor] = reactExports.useState("yellow");
+    const hlColorRef = reactExports.useRef("yellow");
     const [defaultHighlightColor, setDefaultHighlightColor] = reactExports.useState("yellow");
     const defaultHighlightColorRef = reactExports.useRef("yellow");
     const applyDefaultHighlightColor = reactExports.useCallback((value) => {
       const color = normalizeHighlightColor(value) || "yellow";
       defaultHighlightColorRef.current = color;
       setDefaultHighlightColor(color);
+      hlColorRef.current = color;
+      setHlColor(color);
     }, []);
     const [autoHighlight, setAutoHighlight] = reactExports.useState(false);
     const [markStyle, setMarkStyle] = reactExports.useState("highlight");
@@ -13009,7 +13946,6 @@
     const resizeHighlightRef = reactExports.useRef(null);
     const highlightRangeCacheRef = reactExports.useRef(/* @__PURE__ */ new Map());
     const scrollToTopOnPageChangeRef = reactExports.useRef(true);
-    const hlColorRef = reactExports.useRef("yellow");
     const pendingHighlightSelectionRef = reactExports.useRef(null);
     const autoHighlightRef = reactExports.useRef(false);
     const applyAutoHighlightSetting = reactExports.useCallback((value) => {
@@ -13032,6 +13968,8 @@
     const [searchQuery, setSearchQuery] = reactExports.useState("");
     const [searchHits, setSearchHits] = reactExports.useState([]);
     const [activeSearchHitIndex, setActiveSearchHitIndex] = reactExports.useState(-1);
+    const [searchPending, setSearchPending] = reactExports.useState(false);
+    const searchQueryRef = reactExports.useRef("");
     const [findStartPage, setFindStartPage] = reactExports.useState(null);
     const [readAnchor, setReadAnchor] = reactExports.useState(null);
     const [limitStatus, setLimitStatus] = reactExports.useState(DEFAULT_LIMIT_STATUS);
@@ -13059,15 +13997,18 @@
     const contentsGenerationRef = reactExports.useRef(0);
     const pendingResumePageRef = reactExports.useRef(null);
     const suppressScrollPersistUntilRef = reactExports.useRef(0);
+    const restoredScrollYRef = reactExports.useRef(null);
+    const lastReadingPositionRef = reactExports.useRef(null);
     const lastReadAnchorSpanRef = reactExports.useRef(null);
     const pageJumpInputRef = reactExports.useRef(null);
     const findInputRef = reactExports.useRef(null);
     const suppressSearchSyncRef = reactExports.useRef(false);
-    const [searchJumpNonce, setSearchJumpNonce] = reactExports.useState(0);
-    const [controlsCollapsed, setControlsCollapsed] = reactExports.useState(() => {
+    const [toolbarEdit, setToolbarEdit] = reactExports.useState(null);
+    const [savedCollapsed, setControlsCollapsed] = reactExports.useState(() => {
       var _a;
       return typeof ((_a = window._incPdfPending) == null ? void 0 : _a.controlsCollapsed) === "boolean" ? window._incPdfPending.controlsCollapsed : true;
     });
+    const controlsCollapsed = !toolbarEdit && savedCollapsed;
     const [compactPanel, setCompactPanel] = reactExports.useState(null);
     const applyControlsCollapsed = reactExports.useCallback((collapsed) => {
       setControlsCollapsed(collapsed);
@@ -13100,7 +14041,10 @@
     );
     const controlsRef = reactExports.useRef(null);
     const [measuredControlsHeight, setMeasuredControlsHeight] = reactExports.useState(0);
-    const [showControlChooser, setShowControlChooser] = reactExports.useState(false);
+    const [toolbar, setToolbar] = reactExports.useState(() => {
+      var _a;
+      return (_a = window._incPdfPending) == null ? void 0 : _a.toolbar;
+    });
     const [controlVisibility, setControlVisibility] = reactExports.useState(DEFAULT_CONTROL_VISIBILITY);
     const [clickableLinks, setClickableLinks] = reactExports.useState(false);
     const [linkPreviewZoom, setLinkPreviewZoom] = reactExports.useState(DEFAULT_PDF_LINK_PREVIEW_ZOOM);
@@ -13120,6 +14064,7 @@
     }, [cardIdRef]);
     const [linkBackHistory, setLinkBackHistory] = reactExports.useState([]);
     const [documentBackAvailable, setDocumentBackAvailable] = reactExports.useState(false);
+    const [queueNext, setQueueNext] = reactExports.useState(null);
     const [coverage, setCoverage] = reactExports.useState(null);
     const [passageUnavailable, setPassageUnavailable] = reactExports.useState(false);
     reactExports.useEffect(() => {
@@ -13156,6 +14101,14 @@
         delete window.incrementoSetDocumentBackAvailable;
       };
     }, []);
+    reactExports.useEffect(() => {
+      if (readingOnly) return;
+      window.incrementoSetPdfReadingQueueNext = setQueueNext;
+      setQueueNext(window._incPdfReadingQueueNext ?? null);
+      return () => {
+        delete window.incrementoSetPdfReadingQueueNext;
+      };
+    }, [readingOnly]);
     const [linkBackScrollNonce, setLinkBackScrollNonce] = reactExports.useState(0);
     const [appearanceMode, setAppearanceMode] = reactExports.useState("original");
     const pageAppearance = pdfPageAppearance(appearanceMode);
@@ -13181,7 +14134,7 @@
     }, []);
     const openFind = reactExports.useCallback(() => {
       setControlVisibility((current) => ({ ...current, reading: true }));
-      setShowControlChooser(false);
+      setToolbarEdit(null);
       setFindOpen(true);
       window.setTimeout(() => {
         if (findInputRef.current) {
@@ -13192,6 +14145,11 @@
     }, []);
     const suppressScrollPersistence = reactExports.useCallback((ms = 500) => {
       suppressScrollPersistUntilRef.current = Date.now() + Math.max(0, Number(ms) || 0);
+    }, []);
+    const restorePdfScroll = reactExports.useCallback((top) => {
+      window.scrollTo({ top: Math.max(0, top), left: window.scrollX, behavior: "instant" });
+      restoredScrollYRef.current = window.scrollY;
+      suppressScrollPersistUntilRef.current = 0;
     }, []);
     const highlightIndex = reactExports.useMemo(() => buildPdfHighlightIndex(highlights, compareHighlights), [highlights]);
     const pageHighlights = highlightIndex.byPage.get(page) || NO_HIGHLIGHTS;
@@ -13271,14 +14229,33 @@
     const highlightsForPanel = reactExports.useMemo(() => highlightsNotesOnly ? scopedHighlightsForPanel.filter(hasAnnotationNote) : scopedHighlightsForPanel, [scopedHighlightsForPanel, highlightsNotesOnly]);
     const missingCardHighlightCount = highlightIndex.missingCards;
     const highlightPanelPage = pageWindow(highlightsForPanel.length, highlightPanelOffset);
-    reactExports.useEffect(() => {
+    const highlightOpener = reactExports.useRef(null);
+    const closeHighlightsButton = reactExports.useRef(null);
+    const highlightList = reactExports.useRef(null);
+    const [confirmDeleteId, setConfirmDeleteId] = reactExports.useState(null);
+    const [expandedExcerpts, setExpandedExcerpts] = reactExports.useState(/* @__PURE__ */ new Set());
+    const currentHighlightIndex = reactExports.useMemo(
+      () => !activeHighlightId ? -1 : highlightsForPanel.findIndex((hl) => String(hl.id) === String(activeHighlightId)),
+      [activeHighlightId, highlightsForPanel]
+    );
+    const scopePage = highlightsScope === "page" ? page : null;
+    reactExports.useLayoutEffect(() => {
       setHighlightPanelOffset(0);
-    }, [page, highlightsScope, highlightsNotesOnly]);
-    reactExports.useEffect(() => {
-      const index = highlightsForPanel.findIndex((highlight) => String(highlight.id) === String(activeHighlightId));
-      if (index >= 0) setHighlightPanelOffset(Math.floor(index / 50) * 50);
-    }, [activeHighlightId]);
-    const currentHighlightIndex = highlightIndex.byId.get(String(activeHighlightId || "")) ?? -1;
+      setExpandedExcerpts(/* @__PURE__ */ new Set());
+    }, [scopePage, highlightsScope, highlightsNotesOnly]);
+    reactExports.useLayoutEffect(() => {
+      setConfirmDeleteId(null);
+      if (highlightList.current) highlightList.current.scrollTop = 0;
+    }, [showHighlightsPanel, highlightPanelPage.start, scopePage, highlightsScope, highlightsNotesOnly]);
+    reactExports.useLayoutEffect(() => {
+      var _a, _b;
+      (_b = (_a = highlightList.current) == null ? void 0 : _a.querySelector('[aria-current="true"]')) == null ? void 0 : _b.scrollIntoView({ block: "nearest" });
+    }, [showHighlightsPanel, highlightJumpNonce, highlightPanelPage.start]);
+    const closeHighlightPanel = reactExports.useCallback(() => {
+      var _a;
+      setShowHighlightsPanel(false);
+      (_a = highlightOpener.current) == null ? void 0 : _a.focus({ preventScroll: true });
+    }, []);
     const limitEnabled = !!(limitStatus == null ? void 0 : limitStatus.enabled);
     const limitMode = String((limitStatus == null ? void 0 : limitStatus.enforcement_mode) || "warning");
     const limitUsed = Number((limitStatus == null ? void 0 : limitStatus.pages_used) || 0);
@@ -13287,6 +14264,7 @@
     const allowedMaxPage = (limitStatus == null ? void 0 : limitStatus.allowed_max_page) == null ? null : Number(limitStatus.allowed_max_page);
     const limitReached = !!(limitStatus == null ? void 0 : limitStatus.limit_reached);
     const overrideEnabled = !!(limitStatus == null ? void 0 : limitStatus.override_enabled);
+    const previewMaxPage = limitEnabled && limitMode !== "warning" && !overrideEnabled && allowedMaxPage != null ? Math.max(page, allowedMaxPage) : null;
     const hasPdfCard = Number(cardIdRef.current || 0) > 0;
     const clearLimitNotice = reactExports.useCallback(() => setLimitNotice(null), []);
     const refreshBookmarks = reactExports.useCallback(() => {
@@ -13411,11 +14389,11 @@
         setLimitNotice(null);
       }
     }, [limitEnabled, limitNotice == null ? void 0 : limitNotice.kind, limitReached, overrideEnabled, tr]);
-    reactExports.useEffect(() => {
+    reactExports.useLayoutEffect(() => {
       var _a, _b;
       const pendingId = pendingHighlightScrollRef.current;
       const wrapper = containerRef.current;
-      if (!wrapper) return;
+      if (!wrapper || renderInfo.cardId !== cardIdRef.current || renderInfo.page !== page || page !== pageRef.current) return;
       const scrollToPdfRect = (rect, leftBias = 0.25, topPad = 24) => {
         var _a2;
         if (!rect) return false;
@@ -13466,12 +14444,7 @@
       if (pendingPageTopScrollRef.current) {
         pendingPageTopScrollRef.current = false;
         clearPendingResumeScroll();
-        suppressScrollPersistence(700);
-        window.scrollTo({
-          top: Math.max(0, ((_b = getPdfViewportMetrics(wrapper)) == null ? void 0 : _b.pageTop) || 0),
-          left: window.scrollX,
-          behavior: "auto"
-        });
+        restorePdfScroll(((_b = getPdfViewportMetrics(wrapper)) == null ? void 0 : _b.pageTop) || 0);
         return;
       }
       const pendingResumePage = pendingResumePageRef.current;
@@ -13483,12 +14456,7 @@
         const destinationPoint = pendingDestinationPointRef.current;
         const ratio = destinationPoint != null ? pdfDestinationScrollRatio(destinationPoint, metrics.pageHeight, metrics.visibleHeight) : pageFraction == null ? clampScrollRatio(pendingResumeScroll) : metrics.maxOffset > 0 ? clampScrollRatio(pageFraction * metrics.pageHeight / metrics.maxOffset) : 0;
         clearPendingResumeScroll();
-        suppressScrollPersistence(700);
-        window.scrollTo({
-          top: Math.max(0, metrics.pageTop + ratio * metrics.maxOffset),
-          left: window.scrollX,
-          behavior: "auto"
-        });
+        restorePdfScroll(metrics.pageTop + ratio * metrics.maxOffset);
       }
     }, [
       page,
@@ -13500,9 +14468,13 @@
       readMarkerRect,
       textLayerRef,
       clearPendingResumeScroll,
+      restorePdfScroll,
       suppressScrollPersistence,
-      linkBackScrollNonce
+      linkBackScrollNonce,
+      cardIdRef,
+      pageRef
     ]);
+    const revealedExcerptRef = reactExports.useRef(null);
     reactExports.useEffect(() => {
       if (!excerptCue) return;
       const remaining = excerptCue.until - Date.now();
@@ -13511,16 +14483,20 @@
         return;
       }
       if (!(renderInfo == null ? void 0 : renderInfo.textReady) || renderInfo.page !== excerptCue.page || renderInfo.cardId !== excerptCue.cardId || !textLayerRef.current || !containerRef.current) return;
+      const scroll = !renderInfo.preserveViewport || revealedExcerptRef.current !== excerptCue;
       const clear = revealPdfExcerpt(
         textLayerRef.current,
         containerRef.current,
         excerptCue.quote,
-        { duration: remaining, onDismiss: () => setExcerptCue((current) => current === excerptCue ? null : current) }
+        { scroll, duration: remaining, onDismiss: () => setExcerptCue((current) => current === excerptCue ? null : current) }
       );
       if (clear) {
+        revealedExcerptRef.current = excerptCue;
         setPassageUnavailable(false);
-        clearPendingResumeScroll();
-        suppressScrollPersistence(900);
+        if (scroll) {
+          clearPendingResumeScroll();
+          suppressScrollPersistence(900);
+        }
       } else {
         setPassageUnavailable(true);
       }
@@ -13536,26 +14512,49 @@
       clearPendingResumeScroll,
       suppressScrollPersistence
     ]);
+    const revealedSearchHitRef = reactExports.useRef(null);
     reactExports.useEffect(() => {
       const tl = textLayerRef.current;
-      if (!tl) return;
-      let didScroll = false;
-      const renderSearchHits = () => {
-        const firstHit = applySearchHitStyles(tl, searchQuery);
-        if (!firstHit || didScroll) return;
-        didScroll = true;
-        clearPendingResumeScroll();
-        suppressScrollPersistence(900);
-        try {
-          firstHit.scrollIntoView({ block: "center", inline: "center", behavior: "smooth" });
-        } catch (_) {
+      if (!tl || !searchQuery || searchPending) return;
+      const hit = searchHits[activeSearchHitIndex];
+      if ((hit == null ? void 0 : hit.page) === pageRef.current && hit.page !== page) return;
+      if ((hit == null ? void 0 : hit.page) === page) {
+        if (!(renderInfo == null ? void 0 : renderInfo.textReady) || renderInfo.page !== page || pageRef.current !== page || renderInfo.cardId !== cardIdRef.current || !containerRef.current) return;
+        const scroll = !renderInfo.preserveViewport || revealedSearchHitRef.current !== hit;
+        const clear = revealPdfExcerpt(
+          tl,
+          containerRef.current,
+          searchQuery,
+          { scroll, searchOccurrence: hit.occurrence ?? 0, duration: null, scrollBehavior: "instant" }
+        );
+        if (clear) {
+          revealedSearchHitRef.current = hit;
+          if (scroll) {
+            clearPendingResumeScroll();
+            suppressScrollPersistence(900);
+          }
         }
-      };
+        return clear || void 0;
+      }
+      if (!searchHits.some((result) => result.page === page)) return;
       return observeSearchText(tl, {
-        render: renderSearchHits,
+        render: () => applySearchHitStyles(tl, searchQuery),
         clear: () => clearSearchHitStyles(tl)
       });
-    }, [searchQuery, page, renderInfo, textLayerRef, clearPendingResumeScroll, suppressScrollPersistence, searchJumpNonce]);
+    }, [
+      searchQuery,
+      searchPending,
+      searchHits,
+      activeSearchHitIndex,
+      page,
+      renderInfo,
+      cardIdRef,
+      pageRef,
+      containerRef,
+      textLayerRef,
+      clearPendingResumeScroll,
+      suppressScrollPersistence
+    ]);
     reactExports.useEffect(() => {
       if (String(searchQuery || "").trim()) {
         const currentPage = pageRef.current;
@@ -13573,13 +14572,15 @@
     }, [pageRef, searchQuery]);
     reactExports.useEffect(() => {
       const onKeyDown = (event) => {
+        var _a, _b, _c, _d;
+        if ((_b = (_a = event.target) == null ? void 0 : _a.closest) == null ? void 0 : _b.call(_a, "dialog")) return;
         if ((event.metaKey || event.ctrlKey) && String(event.key || "").toLowerCase() === "f") {
           event.preventDefault();
           event.stopPropagation();
           openFind();
           return;
         }
-        if (event.key === "Escape" && findOpen) {
+        if (event.key === "Escape" && findOpen && !((_d = (_c = event.target) == null ? void 0 : _c.closest) == null ? void 0 : _d.call(_c, ".pdf-highlights"))) {
           event.preventDefault();
           setFindOpen(false);
         }
@@ -13589,32 +14590,36 @@
     }, [findOpen, openFind]);
     reactExports.useEffect(() => {
       let timer = 0;
-      const reportScrollRatio = () => {
-        timer = 0;
-        if (!cardIdRef.current || Date.now() < suppressScrollPersistUntilRef.current) {
-          return;
-        }
+      const captureReadingPosition = () => {
+        const position = lastReadingPositionRef.current;
+        return (position == null ? void 0 : position.cardId) === cardIdRef.current && (position == null ? void 0 : position.page) === pageRef.current ? position : null;
+      };
+      window.incrementoPdfCaptureResumePosition = captureReadingPosition;
+      const scheduleReport = () => {
+        const cardId = cardIdRef.current;
+        const page2 = pageRef.current;
+        const canvas = (activeCvsRef.current === "a" ? canvasARef : canvasBRef).current;
+        if (!cardId || document.hidden || window.innerHeight <= 0 || busyRef.current || Number(canvas == null ? void 0 : canvas.dataset.pdfCard) !== cardId || Number(canvas == null ? void 0 : canvas.dataset.pdfPage) !== page2 || pendingResumePageRef.current === page2 || Date.now() < suppressScrollPersistUntilRef.current || restoredScrollYRef.current === window.scrollY) return;
         const wrapper = containerRef.current;
         const metrics = getPdfViewportMetrics(wrapper);
-        if (!metrics) return;
-        const ratio = metrics.maxOffset <= 0 ? 0 : clampScrollRatio((window.scrollY - metrics.pageTop) / metrics.maxOffset);
-        window.pycmd("incremento_pdf_scroll:" + JSON.stringify({
-          cardId: cardIdRef.current,
-          scrollRatio: ratio
-        }));
-      };
-      const scheduleReport = () => {
+        if (!(metrics == null ? void 0 : metrics.pageHeight)) return;
+        restoredScrollYRef.current = null;
+        const scrollRatio = metrics.maxOffset <= 0 ? 0 : clampScrollRatio((window.scrollY - metrics.pageTop) / metrics.maxOffset);
+        lastReadingPositionRef.current = { cardId, page: page2, scrollRatio };
         if (timer) window.clearTimeout(timer);
-        timer = window.setTimeout(reportScrollRatio, 180);
+        timer = window.setTimeout(() => {
+          timer = 0;
+          const position = captureReadingPosition();
+          if (position) window.pycmd("incremento_pdf_scroll:" + JSON.stringify(position));
+        }, 180);
       };
       window.addEventListener("scroll", scheduleReport, { passive: true });
-      window.addEventListener("resize", scheduleReport);
       return () => {
         if (timer) window.clearTimeout(timer);
+        delete window.incrementoPdfCaptureResumePosition;
         window.removeEventListener("scroll", scheduleReport);
-        window.removeEventListener("resize", scheduleReport);
       };
-    }, [cardIdRef, containerRef]);
+    }, [activeCvsRef, busyRef, canvasARef, canvasBRef, cardIdRef, containerRef, pageRef]);
     reactExports.useEffect(() => {
       const tl = textLayerRef.current;
       if (!tl) return;
@@ -13697,26 +14702,26 @@
       const cw = cx2 - cx;
       const ch = cy2 - cy;
       if (cw < 5 || ch < 5) return;
-      makeSnapshotHighlight({ x: cx, y: cy, w: cw, h: ch });
-      const tmp = cropPdfSnapshot(
-        cvs,
-        { x: cx, y: cy, w: cw, h: ch },
-        () => document.createElement("canvas")
-      );
-      if (!tmp) return;
+      const selection = { x: cx, y: cy, w: cw, h: ch };
       const cardId = cardIdRef.current;
       const page2 = pageRef.current;
+      const scale = lastScaleRef.current;
       const generation = contentsGenerationRef.current;
       const isCurrent = () => {
         var _a;
-        return !!((_a = containerRef.current) == null ? void 0 : _a.isConnected) && cardId === cardIdRef.current && page2 === pageRef.current && generation === contentsGenerationRef.current;
+        return !!((_a = containerRef.current) == null ? void 0 : _a.isConnected) && cardId === cardIdRef.current && page2 === pageRef.current && scale === lastScaleRef.current && generation === contentsGenerationRef.current;
       };
-      encodePdfSnapshot(tmp, isCurrent).then((image) => {
-        if (image) window.pycmd("incremento_pdf_snapshot:" + JSON.stringify({ cardId, page: page2, image }));
+      renderSnapshot(selection, () => document.createElement("canvas")).then((canvas) => {
+        if (!canvas || !isCurrent()) return null;
+        return encodePdfSnapshot(canvas, isCurrent);
+      }).then((image) => {
+        if (!image || !isCurrent()) return;
+        makeSnapshotHighlight(selection);
+        window.pycmd("incremento_pdf_snapshot:" + JSON.stringify({ cardId, page: page2, image }));
       }).catch(() => {
-        console.warn("PDF snapshot encoding failed");
+        console.warn("PDF snapshot capture failed");
       });
-    }, [activeCvsRef, canvasARef, canvasBRef, cardIdRef, makeSnapshotHighlight, pageRef, snapshotMode]);
+    }, [activeCvsRef, canvasARef, canvasBRef, cardIdRef, containerRef, lastScaleRef, makeSnapshotHighlight, pageRef, renderSnapshot, snapshotMode]);
     const deleteHighlight = reactExports.useCallback((id) => {
       var _a;
       setHighlights((prev) => prev.filter((h) => h.id !== id));
@@ -14062,16 +15067,21 @@
         }
       }
       clearPendingResumeScroll();
+      if (delta) {
+        lastReadingPositionRef.current = null;
+        restoredScrollYRef.current = null;
+      }
+      if (readingOnly && delta && !options.search) setSearchPending(false);
       pendingPageTopScrollRef.current = !!(scrollToTop && scrollToTopOnPageChangeRef.current);
       suppressScrollPersistence(600);
-      rawNav(delta);
+      rawNav(delta, { search: options.search });
       return true;
-    }, [canMoveToPage, clearPendingResumeScroll, pageRef, rawNav, suppressScrollPersistence]);
+    }, [canMoveToPage, clearPendingResumeScroll, pageRef, rawNav, readingOnly, suppressScrollPersistence]);
     const returnToFindStartPage = reactExports.useCallback(() => {
       const delta = pdfFindReturnDelta(findStartPage, pageRef.current);
       if (delta === null) return false;
       if (delta === 0) return true;
-      return limitAwareNav(delta, { scrollToTop: false });
+      return limitAwareNav(delta, { scrollToTop: false, search: true });
     }, [findStartPage, limitAwareNav, pageRef]);
     const capturePdfLinkLocation = reactExports.useCallback(() => {
       const currentPage = Number(pageRef.current || 0);
@@ -14080,6 +15090,14 @@
       const scrollRatio = !metrics || metrics.maxOffset <= 0 ? 0 : clampScrollRatio((window.scrollY - metrics.pageTop) / metrics.maxOffset);
       return { page: currentPage, scrollRatio };
     }, [containerRef, pageRef]);
+    const referenceToolbar = referenceControls == null ? void 0 : referenceControls({
+      ready: !error && renderInfo.cardId === cardIdRef.current && renderInfo.page === page && renderInfo.textReady === true && !busyRef.current,
+      copyLocation: () => {
+        if (busyRef.current || renderInfo.page !== pageRef.current || renderInfo.cardId !== cardIdRef.current) return null;
+        const location = capturePdfLinkLocation();
+        return location && { ...location, cardId: cardIdRef.current, passage: captureSourcePassage() };
+      }
+    });
     reactExports.useEffect(() => {
       window.incrementoPdfImagePointAtPoint = (x, y) => {
         if (!pdfDocRef.current || busyRef.current) return null;
@@ -14096,8 +15114,10 @@
         const wrapper = containerRef.current;
         const cardId = Number(cardIdRef.current || 0);
         const currentPage = Number(pageRef.current || 0);
+        const canvas = activeCvsRef.current === "a" ? canvasARef.current : canvasBRef.current;
         if (!wrapper || !Number.isInteger(cardId) || cardId <= 0) return null;
         if (!Number.isInteger(currentPage) || currentPage <= 0) return null;
+        if (!pdfDocRef.current || Number(canvas == null ? void 0 : canvas.dataset.pdfCard) !== cardId || Number(canvas == null ? void 0 : canvas.dataset.pdfPage) !== currentPage) return null;
         const x = Number(clientX);
         const y = Number(clientY);
         if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
@@ -14124,7 +15144,7 @@
       return () => {
         delete window.incrementoPdfAnchorAtPoint;
       };
-    }, [cardIdRef, containerRef, pageLabels, pageRef]);
+    }, [activeCvsRef, canvasARef, canvasBRef, cardIdRef, containerRef, pageLabels, pageRef, pdfDocRef, textLayerRef]);
     const jumpBackFromPdfLink = reactExports.useCallback(() => {
       var _a;
       const taken = takePdfLinkHistory(linkBackHistory);
@@ -14217,23 +15237,21 @@
       if (delta !== 0) {
         limitAwareNav(delta, { scrollToTop: false });
       }
-      if (closePanel) {
-        setShowHighlightsPanel(false);
+      if (closePanel) closeHighlightPanel();
+    }, [closeHighlightPanel, limitAwareNav, pageRef]);
+    const moveHighlightCursor = (direction) => {
+      const count = highlightsForPanel.length;
+      if (!count) return;
+      let next = currentHighlightIndex + direction;
+      if (currentHighlightIndex < 0) {
+        const first = highlightsForPanel.findIndex((hl) => Number(hl.page) >= page);
+        next = (first < 0 ? count : first) - (direction < 0 ? 1 : 0);
       }
-    }, [limitAwareNav, pageRef]);
-    const moveHighlightCursor = reactExports.useCallback((direction) => {
-      if (!sortedHighlights.length) return;
-      let baseIndex = currentHighlightIndex;
-      if (baseIndex < 0) {
-        baseIndex = sortedHighlights.findIndex((highlight) => Number(highlight.page || 0) >= Number(pageRef.current || 0));
-        if (baseIndex < 0) {
-          baseIndex = direction > 0 ? -1 : 0;
-        }
-      }
-      const offset = direction >= 0 ? 1 : -1;
-      const nextIndex = (baseIndex + offset + sortedHighlights.length) % sortedHighlights.length;
-      jumpToHighlight(sortedHighlights[nextIndex], { closePanel: false });
-    }, [currentHighlightIndex, jumpToHighlight, pageRef, sortedHighlights]);
+      const index = (next + count) % count;
+      setConfirmDeleteId(null);
+      setHighlightPanelOffset(index);
+      jumpToHighlight(highlightsForPanel[index]);
+    };
     const openPageJump = reactExports.useCallback(() => {
       if (totalPages <= 0) return;
       setPageJumpValue(String(pageRef.current || page || 1));
@@ -14299,7 +15317,7 @@
       rawSetReadProgress(currentPage, anchor);
     }, [buildReadAnchor, canMarkReadAtPage, clearReadAnchor, pageRef, rawSetReadProgress]);
     reactExports.useEffect(() => {
-      const startWithHighlights = (cardId, filename, startPage, startZoom, startScrollRatio = 0, startReadPage = 0, startReadAnchor = null, startSearchQuery = "", startSearchHits = [], startActiveSearchHitIndex = -1, startJumpExcerpt = "", startJumpHighlightId = "", startScrollToReadAnchor = false, startLimitStatus = null, startAutoHighlightOnExtract = void 0, startScrollToTopOnPageChange = true, startBookmarks = null, startLocale = "en", startCustomLanguage = null, startAppearanceMode = "original", startShowHighlightDeleteButtons = true, startLinkPreviewZoom = DEFAULT_PDF_LINK_PREVIEW_ZOOM, startPageY = null, startControlsCollapsed = null, startDefaultHighlightColor = "yellow", startLinkPreviewSize = null, startPassage = null) => {
+      const startWithHighlights = (cardId, filename, startPage, startZoom, startScrollRatio = 0, startReadPage = 0, startReadAnchor = null, startSearchQuery = "", startSearchHits = [], startActiveSearchHitIndex = -1, startJumpExcerpt = "", startJumpHighlightId = "", startScrollToReadAnchor = false, startLimitStatus = null, startAutoHighlightOnExtract = void 0, startScrollToTopOnPageChange = true, startBookmarks = null, startLocale = "en", startCustomLanguage = null, startAppearanceMode = "original", startShowHighlightDeleteButtons = true, startLinkPreviewZoom = DEFAULT_PDF_LINK_PREVIEW_ZOOM, startPageY = null, startControlsCollapsed = null, startDefaultHighlightColor = "yellow", startLinkPreviewSize = null, startPassage = null, startToolbar = void 0) => {
         var _a, _b, _c;
         setExcerptCue(null);
         setCoverage(null);
@@ -14312,12 +15330,19 @@
         pendingDestinationPointRef.current = typeof startPageY === "number" && Number.isFinite(startPageY) && startPageY >= 0 && startPageY <= 1 ? startPageY : null;
         if (Number(cardIdRef.current || 0) !== Number(cardId || 0)) {
           setFindStartPage(null);
+          setShowHighlightsPanel(false);
+          setHighlightsScope("all");
+          setHighlightsNotesOnly(false);
+          setHighlightPanelOffset(0);
+          setExpandedExcerpts(/* @__PURE__ */ new Set());
         }
         const nextLanguage = createReaderLanguage(startLocale, startCustomLanguage);
         setLanguage(nextLanguage);
         document.documentElement.lang = nextLanguage.locale;
         setAppearanceMode(normalizePdfAppearanceMode(startAppearanceMode));
         setPdfFocusState(window._incPdfFocusState);
+        if (startToolbar !== void 0) setToolbar(startToolbar);
+        setToolbarEdit(null);
         setControlsCollapsed(typeof startControlsCollapsed === "boolean" ? startControlsCollapsed : true);
         setCompactPanel(null);
         applyDefaultHighlightColor(startDefaultHighlightColor);
@@ -14325,18 +15350,20 @@
         setLinkPreviewZoom(normalizePdfLinkPreviewZoom(startLinkPreviewZoom));
         setLinkPreviewSize(normalizePdfLinkPreviewSize(startLinkPreviewSize));
         setLinkBackHistory([]);
-        setHighlights(Array.isArray(window._incPdfHighlights) ? window._incPdfHighlights.slice().sort(compareHighlights) : []);
+        const showHighlights = stageDocumentHighlights(window._incPdfHighlights, window._pdfNativeHighlightsVisible);
         resizeHighlightRef.current = null;
         highlightRangeCacheRef.current.clear();
         setResizingHighlightId(null);
         setHighlightColorPopover(null);
-        setNativeHighlightsVisible(window._pdfNativeHighlightsVisible === true);
         window._pdfNativeHighlightsVisible = null;
         window._incPdfHighlights = null;
         setBookmarks(Array.isArray(startBookmarks) ? startBookmarks : window._incPdfBookmarks || []);
         window._incPdfBookmarks = null;
         setFindOpen(!!startSearchQuery);
+        if (searchQueryRef.current !== (startSearchQuery || "")) suppressSearchSyncRef.current = true;
+        searchQueryRef.current = startSearchQuery || "";
         setSearchQuery(startSearchQuery || "");
+        setSearchPending(false);
         setSearchHits(Array.isArray(startSearchHits) ? startSearchHits : []);
         setActiveSearchHitIndex(Number.isInteger(startActiveSearchHitIndex) ? startActiveSearchHitIndex : -1);
         setReadAnchor(startReadAnchor && typeof startReadAnchor === "object" ? startReadAnchor : null);
@@ -14347,6 +15374,8 @@
         pendingPageTopScrollRef.current = false;
         pendingResumeScrollRef.current = clampScrollRatio(startScrollRatio);
         pendingResumePageRef.current = Math.max(1, parseInt(startPage, 10) || 1);
+        lastReadingPositionRef.current = null;
+        restoredScrollYRef.current = null;
         suppressScrollPersistence(700);
         setLimitStatus(startLimitStatus || DEFAULT_LIMIT_STATUS);
         pendingHighlightSelectionRef.current = null;
@@ -14355,7 +15384,7 @@
           applyAutoHighlightSetting(startAutoHighlightOnExtract);
         }
         applyScrollToTopOnPageChangeSetting(startScrollToTopOnPageChange);
-        startViewer(cardId, filename, startPage, startZoom, startReadPage);
+        startViewer(cardId, filename, startPage, startZoom, startReadPage, showHighlights);
         const workspace = window._incWorkspaceActive;
         if ((workspace == null ? void 0 : workspace.card_id) === Number(cardId)) {
           window._incWorkspacePending = workspace;
@@ -14368,6 +15397,12 @@
       window.incrementoPickPdfHighlightColor = finishHighlightColorPicker;
       window.incrementoSetDefaultHighlightColor = applyDefaultHighlightColor;
       window.incrementoPdfStart = startWithHighlights;
+      window.incrementoPdfRefresh = ({ cardId, highlights: items, nativeHighlightsVisible: nativeVisible } = {}) => {
+        if (!Number.isSafeInteger(cardId) || cardId <= 0 || cardId !== cardIdRef.current || !window.pdfjsLib) return false;
+        const visibleCanvas = (activeCvsRef.current === "a" ? canvasARef : canvasBRef).current;
+        refreshViewer(stageDocumentHighlights(items, nativeVisible, Number(visibleCanvas == null ? void 0 : visibleCanvas.dataset.pdfCard) === cardId));
+        return true;
+      };
       window.incrementoSetPdfFocusState = setPdfFocusState;
       window.incrementoSetPdfLinkPreviewZoom = (value) => setLinkPreviewZoom(normalizePdfLinkPreviewZoom(value));
       window.incrementoPdfNav = limitAwareNav;
@@ -14426,18 +15461,24 @@
       window.incrementoReceivePdfSearchState = (state) => {
         const payload = state && typeof state === "object" ? state : {};
         const query = String(payload.query || "");
-        setSearchQuery((current) => {
-          if (current !== query) suppressSearchSyncRef.current = true;
-          return query;
-        });
-        setSearchHits(Array.isArray(payload.hits) ? payload.hits : []);
+        if (query !== searchQueryRef.current) {
+          if (!payload.replaceQuery) return;
+          suppressSearchSyncRef.current = true;
+          searchQueryRef.current = query;
+          setSearchQuery(query);
+        }
+        const hits = Array.isArray(payload.hits) ? payload.hits : [];
+        const hit = hits[payload.activeIndex];
+        if (payload.jump && hit) {
+          const startPage = pageRef.current;
+          setFindStartPage((current) => capturePdfFindStartPage(current, startPage));
+          const delta = hit.page - startPage;
+          if (delta) limitAwareNav(delta, { scrollToTop: true, search: true });
+        }
+        setSearchPending(payload.pending === true);
+        setSearchHits(hits);
         setActiveSearchHitIndex(Number.isInteger(payload.activeIndex) ? payload.activeIndex : -1);
         if (query) setFindOpen(true);
-        const hit = Array.isArray(payload.hits) ? payload.hits[payload.activeIndex] : null;
-        if (hit && Number(hit.page || 0) === Number(pageRef.current || 0)) {
-          pendingExcerptJumpRef.current = String(hit.excerpt || hit.snippet || "");
-          setSearchJumpNonce((value) => value + 1);
-        }
       };
       const pending = window._incPdfPending;
       if (pending) {
@@ -14469,13 +15510,15 @@
           pending.controlsCollapsed,
           pending.defaultHighlightColor,
           pending.linkPreviewSize,
-          pending.jumpPassage
+          pending.jumpPassage,
+          pending.toolbar
         );
       }
       return () => {
         delete window.incrementoPickPdfHighlightColor;
         delete window.incrementoSetDefaultHighlightColor;
         delete window.incrementoPdfStart;
+        delete window.incrementoPdfRefresh;
         delete window.incrementoSetPdfFocusState;
         delete window.incrementoSetPdfLinkPreviewZoom;
         delete window.incrementoPdfNav;
@@ -14497,6 +15540,13 @@
       };
     }, [
       startViewer,
+      refreshViewer,
+      stageDocumentHighlights,
+      setHighlights,
+      cardIdRef,
+      activeCvsRef,
+      canvasARef,
+      canvasBRef,
       finishHighlightColorPicker,
       applyDefaultHighlightColor,
       limitAwareNav,
@@ -14520,7 +15570,7 @@
           zoom,
           scroll: metrics && metrics.maxOffset > 0 ? clampScrollRatio((window.scrollY - metrics.pageTop) / metrics.maxOffset) : 0,
           controls: {
-            collapsed: controlsCollapsed,
+            collapsed: savedCollapsed,
             groups: { ...controlVisibility },
             links: clickableLinks,
             appearance: appearanceMode
@@ -14552,7 +15602,7 @@
       cardIdRef,
       clickableLinks,
       containerRef,
-      controlsCollapsed,
+      savedCollapsed,
       controlVisibility,
       pageLinksDocument.generation,
       pageRef,
@@ -14579,6 +15629,8 @@
         return n - 1;
       };
       const handler = (e) => {
+        var _a, _b;
+        if ((_b = (_a = e.target) == null ? void 0 : _a.closest) == null ? void 0 : _b.call(_a, "dialog")) return;
         if (!e.shiftKey && (e.altKey || e.ctrlKey || e.metaKey) && e.code === "KeyH") {
           const sel = window.getSelection();
           if (!sel || sel.isCollapsed || !sel.rangeCount) return;
@@ -14632,6 +15684,556 @@
       document.addEventListener("copy", onCopy);
       return () => document.removeEventListener("copy", onCopy);
     }, [textLayerRef]);
+    const highlightsButton = /* @__PURE__ */ jsxRuntimeExports.jsxs(
+      "button",
+      {
+        type: "button",
+        ref: highlightOpener,
+        "aria-expanded": showHighlightsPanel,
+        title: tr("reader_show_highlights"),
+        onClick: () => {
+          if (!showHighlightsPanel && currentHighlightIndex >= 0) setHighlightPanelOffset(currentHighlightIndex);
+          setShowHighlightsPanel((open) => !open);
+        },
+        children: [
+          !controlsCollapsed && "📑 ",
+          tr("reader_highlights_count", { count: highlights.length })
+        ]
+      }
+    );
+    const toolbarTools = {
+      contents: /* @__PURE__ */ jsxRuntimeExports.jsx(jsxRuntimeExports.Fragment, { children: /* @__PURE__ */ jsxRuntimeExports.jsx(
+        "button",
+        {
+          type: "button",
+          disabled: !contentsReady,
+          onClick: openContents,
+          title: buttonHint("contents", tr("reader_contents_hint")),
+          "aria-haspopup": "dialog",
+          children: tr("reader_contents")
+        }
+      ) }),
+      search: /* @__PURE__ */ jsxRuntimeExports.jsx(jsxRuntimeExports.Fragment, { children: /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", onClick: openFind, title: buttonHint("search"), children: tr("reader_search") }) }),
+      page: /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsxs(
+          "button",
+          {
+            "aria-label": tr("reader_previous_pdf_page"),
+            title: buttonHint("previous"),
+            onClick: () => limitAwareNav(-1),
+            children: [
+              "← ",
+              tr("reader_prev_short")
+            ]
+          }
+        ),
+        pageJumpEditing ? /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { style: { minWidth: 170, display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 6, fontSize: 15, fontWeight: 700 }, children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: tr("reader_pdf_page") }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx(
+            "input",
+            {
+              ref: pageJumpInputRef,
+              "aria-label": tr("reader_pdf_page_number"),
+              type: "number",
+              min: "1",
+              max: totalPages || void 0,
+              value: pageJumpValue,
+              onChange: (event) => setPageJumpValue(event.target.value),
+              onBlur: commitPageJump,
+              onKeyDown: (event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  commitPageJump();
+                } else if (event.key === "Escape") {
+                  event.preventDefault();
+                  cancelPageJump();
+                }
+              },
+              style: {
+                width: 64,
+                height: 30,
+                boxSizing: "border-box",
+                textAlign: "center",
+                fontSize: 15,
+                fontWeight: 700,
+                color: "#f4f4f5",
+                background: "rgba(255,255,255,0.08)",
+                border: "1px solid rgba(180,180,180,0.46)",
+                borderRadius: 8,
+                outline: "none"
+              }
+            }
+          ),
+          /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { children: [
+            "/ ",
+            totalPages
+          ] })
+        ] }) : /* @__PURE__ */ jsxRuntimeExports.jsx(
+          "button",
+          {
+            type: "button",
+            disabled: !totalPages,
+            onClick: openPageJump,
+            title: totalPages > 0 ? pageLocationTitle : void 0,
+            style: {
+              minWidth: 170,
+              height: 32,
+              padding: "0 8px",
+              textAlign: "center",
+              fontSize: 15,
+              fontWeight: 700,
+              color: "inherit",
+              background: "transparent",
+              border: "1px solid transparent",
+              borderRadius: 8,
+              cursor: totalPages > 0 ? "pointer" : "default"
+            },
+            children: pageLocationText
+          }
+        ),
+        /* @__PURE__ */ jsxRuntimeExports.jsxs(
+          "button",
+          {
+            "aria-label": tr("reader_next_pdf_page"),
+            title: buttonHint("next"),
+            onClick: () => limitAwareNav(1),
+            children: [
+              tr("reader_next_short"),
+              " →"
+            ]
+          }
+        )
+      ] }),
+      zoom: /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("button", { "aria-label": tr("reader_zoom_out"), title: buttonHint("zoom_out"), onClick: () => adjustZoom(-1), children: "−" }),
+        zoomInput,
+        /* @__PURE__ */ jsxRuntimeExports.jsx("button", { "aria-label": tr("reader_zoom_in"), title: buttonHint("zoom_in"), onClick: () => adjustZoom(1), children: "+" })
+      ] }),
+      fit_width: /* @__PURE__ */ jsxRuntimeExports.jsx(jsxRuntimeExports.Fragment, { children: /* @__PURE__ */ jsxRuntimeExports.jsx(
+        "button",
+        {
+          type: "button",
+          "aria-label": tr("reader_fit_width"),
+          title: tr("reader_fit_width_hint"),
+          disabled: !totalPages,
+          onClick: fitWidth,
+          children: tr("reader_fit_width")
+        }
+      ) }),
+      pdf_appearance: /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("label", { htmlFor: "pdf-appearance-mode", style: TOOLBAR_LABEL_STYLE, children: tr("reader_pdf_appearance") }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx(
+          "select",
+          {
+            id: "pdf-appearance-mode",
+            "aria-label": tr("reader_pdf_appearance"),
+            title: tr("reader_pdf_appearance_hint"),
+            value: appearanceMode,
+            onChange: (event) => applyAppearanceMode(event.target.value),
+            style: {
+              ...PDF_APPEARANCE_SELECT_STYLE,
+              height: 32,
+              minWidth: 104
+            },
+            children: PDF_APPEARANCE_MODES.map((mode) => /* @__PURE__ */ jsxRuntimeExports.jsx("option", { value: mode, style: PDF_APPEARANCE_OPTION_STYLE, children: tr(`reader_pdf_appearance_${mode}`) }, mode))
+          }
+        )
+      ] }),
+      read_to_here: /* @__PURE__ */ jsxRuntimeExports.jsx(jsxRuntimeExports.Fragment, { children: /* @__PURE__ */ jsxRuntimeExports.jsxs(
+        "button",
+        {
+          title: buttonHint("mark_read", readPage > 0 ? tr("reader_read_to_page", { page: readPage }) : tr("reader_mark_read_to_here")),
+          style: {
+            background: readPage > 0 && page <= readPage ? "rgba(34,197,94,0.3)" : "transparent",
+            border: "1px solid rgba(34,197,94,0.6)",
+            borderRadius: 8,
+            color: readPage > 0 && page <= readPage ? "#9ce7b7" : "inherit",
+            cursor: "pointer",
+            padding: "4px 10px",
+            fontSize: 12,
+            fontWeight: readPage > 0 && page <= readPage ? "bold" : "normal"
+          },
+          onClick: limitAwareMarkRead,
+          children: [
+            "✓ ",
+            tr("reader_read_to_here")
+          ]
+        }
+      ) }),
+      exact_read_marker: /* @__PURE__ */ jsxRuntimeExports.jsx(jsxRuntimeExports.Fragment, { children: /* @__PURE__ */ jsxRuntimeExports.jsx(
+        "button",
+        {
+          title: showReadMarker ? tr("reader_move_exact_marker") : tr("reader_place_exact_marker"),
+          "aria-label": tr("reader_set_exact_marker"),
+          style: {
+            display: "inline-flex",
+            alignItems: "center",
+            justifyContent: "center",
+            minWidth: 34,
+            minHeight: 30,
+            padding: "4px 10px",
+            fontSize: 12,
+            fontWeight: 400,
+            borderRadius: 8,
+            cursor: "pointer",
+            background: showReadMarker ? "rgba(14,165,233,0.22)" : "rgba(255,255,255,0.03)",
+            color: showReadMarker ? "rgb(125,211,252)" : "inherit",
+            border: showReadMarker ? "1px solid rgba(14,165,233,0.75)" : "1px solid rgba(180,180,180,0.32)",
+            boxShadow: showReadMarker ? "0 0 0 1px rgba(14,165,233,0.12) inset" : "none"
+          },
+          onClick: limitAwareMarkReadAnchor,
+          children: tr("reader_exact_read_marker")
+        }
+      ) }),
+      links_back: /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx(
+          "button",
+          {
+            type: "button",
+            "aria-pressed": clickableLinks,
+            title: clickableLinks ? tr("reader_links_disable") : tr("reader_links_enable"),
+            onClick: () => setClickableLinks((value) => !value),
+            style: {
+              background: clickableLinks ? "rgba(59,130,246,0.22)" : "rgba(255,255,255,0.03)",
+              border: clickableLinks ? "1px solid rgba(96,165,250,0.78)" : "1px solid rgba(180,180,180,0.32)",
+              borderRadius: 8,
+              color: clickableLinks ? "rgb(147,197,253)" : "inherit",
+              cursor: "pointer",
+              padding: "4px 10px",
+              fontSize: 12,
+              fontWeight: clickableLinks ? 700 : 400
+            },
+            children: tr("reader_links_state", { state: clickableLinks ? tr("reader_on") : tr("reader_off") })
+          }
+        ),
+        /* @__PURE__ */ jsxRuntimeExports.jsxs(
+          "button",
+          {
+            type: "button",
+            disabled: linkBackHistory.length === 0 && !documentBackAvailable,
+            onClick: jumpBackFromPdfLink,
+            title: linkBackHistory.length > 0 ? tr("reader_jump_back_page", { page: linkBackHistory.at(-1).page }) : tr("reader_jump_back_hint"),
+            style: {
+              background: "rgba(255,255,255,0.03)",
+              border: "1px solid rgba(180,180,180,0.32)",
+              borderRadius: 8,
+              color: "inherit",
+              cursor: linkBackHistory.length > 0 || documentBackAvailable ? "pointer" : "default",
+              opacity: linkBackHistory.length > 0 || documentBackAvailable ? 1 : 0.48,
+              padding: "4px 10px",
+              fontSize: 12
+            },
+            children: [
+              "↩ ",
+              tr("reader_jump_back")
+            ]
+          }
+        )
+      ] }),
+      page_links: /* @__PURE__ */ jsxRuntimeExports.jsx(jsxRuntimeExports.Fragment, { children: /* @__PURE__ */ jsxRuntimeExports.jsx(PdfPageLinks, { linksState: pageLinksState, tr }) }),
+      read_progress: /* @__PURE__ */ jsxRuntimeExports.jsx(jsxRuntimeExports.Fragment, { children: /* @__PURE__ */ jsxRuntimeExports.jsxs(
+        "span",
+        {
+          title: totalPages > 0 ? tr("reader_read_progress_pages", { read: readPage, total: totalPages }) : tr("reader_read_progress"),
+          style: {
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 8,
+            padding: "6px 8px",
+            borderRadius: 10,
+            background: "rgba(20,20,20,0.45)",
+            border: "1px solid rgba(120,120,120,0.35)"
+          },
+          children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { style: { minWidth: 36, textAlign: "right", fontWeight: "bold", fontSize: 12 }, children: [
+              progressPct,
+              "%"
+            ] }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { display: "inline-flex", alignItems: "center", gap: 3 }, children: Array.from({ length: progressSegments }).map((_, idx) => /* @__PURE__ */ jsxRuntimeExports.jsx(
+              "span",
+              {
+                style: {
+                  width: 14,
+                  height: 20,
+                  borderRadius: 4,
+                  background: idx < filledSegments ? "rgba(14,165,233,0.85)" : "rgba(80,80,80,0.28)",
+                  border: idx < filledSegments ? "1px solid rgba(14,165,233,0.95)" : "1px solid rgba(130,130,130,0.55)",
+                  boxSizing: "border-box"
+                }
+              },
+              idx
+            )) })
+          ]
+        }
+      ) }),
+      annotation_style: /* @__PURE__ */ jsxRuntimeExports.jsx(jsxRuntimeExports.Fragment, { children: /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { style: { display: "inline-flex", alignItems: "center", gap: 6 }, children: [
+        tr("reader_annotation_style"),
+        /* @__PURE__ */ jsxRuntimeExports.jsx(
+          "select",
+          {
+            "aria-label": tr("reader_annotation_style"),
+            value: markStyle,
+            title: tr("reader_annotation_style_help"),
+            onChange: (event) => {
+              markStyleRef.current = event.target.value;
+              setMarkStyle(event.target.value);
+            },
+            children: ANNOTATION_STYLES.map((style) => /* @__PURE__ */ jsxRuntimeExports.jsx("option", { value: style, children: tr(`reader_style_${style}`) }, style))
+          }
+        )
+      ] }) }),
+      mark_selection: /* @__PURE__ */ jsxRuntimeExports.jsx(jsxRuntimeExports.Fragment, { children: /* @__PURE__ */ jsxRuntimeExports.jsx(
+        "button",
+        {
+          type: "button",
+          onMouseDown: (event) => event.preventDefault(),
+          title: buttonHint("highlight", tr("reader_annotation_style_help")),
+          onClick: () => makeHighlight(window.getSelection(), hlColorRef.current),
+          children: tr("reader_mark_selection")
+        }
+      ) }),
+      default_annotation_color: /* @__PURE__ */ jsxRuntimeExports.jsx(jsxRuntimeExports.Fragment, { children: /* @__PURE__ */ jsxRuntimeExports.jsxs(
+        "button",
+        {
+          "aria-label": tr("reader_default_annotation_color"),
+          title: tr("reader_default_annotation_color_help"),
+          onMouseDown: (e) => e.preventDefault(),
+          onClick: () => openHighlightColorPicker(null, true),
+          style: {
+            background: "transparent",
+            border: "1px solid rgba(138,138,138,0.4)",
+            color: "#ddd",
+            borderRadius: 6,
+            padding: "5px 8px",
+            cursor: "pointer"
+          },
+          children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsx("span", { "aria-hidden": "true", style: {
+              display: "inline-block",
+              width: 12,
+              height: 12,
+              background: highlightSolidColor(defaultHighlightColor),
+              borderRadius: 3,
+              marginRight: 6
+            } }),
+            tr("reader_default_annotation_color")
+          ]
+        }
+      ) }),
+      palette: /* @__PURE__ */ jsxRuntimeExports.jsx(jsxRuntimeExports.Fragment, { children: /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { display: "inline-flex", alignItems: "center", gap: 8, padding: "2px 4px" }, children: Object.keys(HL_COLORS).map((c) => /* @__PURE__ */ jsxRuntimeExports.jsx(
+        "button",
+        {
+          "aria-label": tr("reader_use_highlight_color", { color: tr(`reader_color_${c}`) }),
+          "aria-pressed": hlColor === c,
+          title: tr("reader_highlight_color", { color: tr(`reader_color_${c}`) }),
+          onMouseDown: (e) => {
+            e.preventDefault();
+          },
+          onClick: () => pickHighlightColor(c, true),
+          style: {
+            background: HL_SOLID[c],
+            border: hlColor === c ? "2px solid white" : "2px solid transparent",
+            width: 22,
+            height: 22,
+            minHeight: 22,
+            borderRadius: 6,
+            padding: 0,
+            cursor: "pointer",
+            boxShadow: hlColor === c ? "0 0 0 2px rgba(255,255,255,0.12)" : "none"
+          }
+        },
+        c
+      )) }) }),
+      more_colors: /* @__PURE__ */ jsxRuntimeExports.jsx(jsxRuntimeExports.Fragment, { children: /* @__PURE__ */ jsxRuntimeExports.jsxs(
+        "button",
+        {
+          title: `${tr("reader_choose_annotation_color")} (${highlightSolidColor(hlColor)})`,
+          onMouseDown: (e) => e.preventDefault(),
+          onClick: () => openHighlightColorPicker(),
+          style: {
+            background: "transparent",
+            border: "1px solid rgba(138,138,138,0.4)",
+            color: "#ddd",
+            borderRadius: 6,
+            padding: "5px 8px",
+            cursor: "pointer"
+          },
+          children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsx("span", { "aria-hidden": "true", style: {
+              display: "inline-block",
+              width: 12,
+              height: 12,
+              background: highlightSolidColor(hlColor),
+              borderRadius: 3,
+              marginRight: 6
+            } }),
+            tr("reader_more_colors")
+          ]
+        }
+      ) }),
+      highlight_when_extracting: /* @__PURE__ */ jsxRuntimeExports.jsx(jsxRuntimeExports.Fragment, { children: /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { style: {
+        fontSize: 12,
+        cursor: "pointer",
+        display: "flex",
+        alignItems: "center",
+        gap: 6,
+        padding: "6px 10px",
+        borderRadius: 999,
+        background: "rgba(255,255,255,0.04)",
+        border: "1px solid rgba(255,255,255,0.08)"
+      }, children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx(
+          "input",
+          {
+            type: "checkbox",
+            checked: autoHighlight,
+            onChange: (e) => applyAutoHighlightSetting(e.target.checked)
+          }
+        ),
+        tr("reader_highlight_when_extracting")
+      ] }) }),
+      extract: /* @__PURE__ */ jsxRuntimeExports.jsx(jsxRuntimeExports.Fragment, { children: !controlsCollapsed && /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", title: buttonHint("extract"), onMouseDown: (event) => event.preventDefault(), onClick: () => {
+        var _a;
+        return (_a = window.incrementoHandleExtractShortcut) == null ? void 0 : _a.call(window, 0);
+      }, children: tr("reader_extract") }) }),
+      snapshot: /* @__PURE__ */ jsxRuntimeExports.jsx(jsxRuntimeExports.Fragment, { children: /* @__PURE__ */ jsxRuntimeExports.jsx(PdfSnapshotButton, { mode: snapshotMode, tr, onToggle: () => {
+        paintPdfSnapshotPreview(snapPreviewRef.current, null);
+        snapStartRef.current = null;
+      } }) }),
+      show_highlights: /* @__PURE__ */ jsxRuntimeExports.jsx(jsxRuntimeExports.Fragment, { children: !controlsCollapsed && highlightsButton }),
+      bookmark: /* @__PURE__ */ jsxRuntimeExports.jsx(jsxRuntimeExports.Fragment, { children: !controlsCollapsed && /* @__PURE__ */ jsxRuntimeExports.jsxs(
+        "button",
+        {
+          title: buttonHint("bookmark", tr("reader_bookmark_current")),
+          onClick: addBookmark,
+          children: [
+            "★ ",
+            tr("reader_bookmark")
+          ]
+        }
+      ) }),
+      show_bookmarks: /* @__PURE__ */ jsxRuntimeExports.jsx(jsxRuntimeExports.Fragment, { children: /* @__PURE__ */ jsxRuntimeExports.jsx(
+        "button",
+        {
+          title: tr("reader_show_bookmarks"),
+          style: {
+            background: showBookmarksPanel ? "rgba(250,204,21,0.18)" : "transparent",
+            border: showBookmarksPanel ? "1px solid rgba(250,204,21,0.55)" : "1px solid #555",
+            borderRadius: 8,
+            color: showBookmarksPanel ? "rgb(234,179,8)" : "inherit",
+            cursor: "pointer",
+            padding: "4px 10px",
+            fontSize: 12,
+            fontWeight: showBookmarksPanel ? "bold" : "normal"
+          },
+          onClick: () => {
+            refreshBookmarks();
+            setShowBookmarksPanel((o) => !o);
+          },
+          children: tr("reader_bookmarks_count", { count: bookmarks.length })
+        }
+      ) }),
+      review_due: /* @__PURE__ */ jsxRuntimeExports.jsx(jsxRuntimeExports.Fragment, { children: /* @__PURE__ */ jsxRuntimeExports.jsxs("button", { onClick: () => window.pycmd(`incremento_pdf_due_review:${cardIdRef.current}:${pageRef.current}`), children: [
+        "🧠 ",
+        tr("reader_review_due")
+      ] }) }),
+      review_all: /* @__PURE__ */ jsxRuntimeExports.jsx(jsxRuntimeExports.Fragment, { children: !controlsCollapsed && /* @__PURE__ */ jsxRuntimeExports.jsxs(
+        "button",
+        {
+          title: buttonHint("review_all", tr("reader_review_all_tooltip")),
+          onClick: () => window.pycmd(`incremento_pdf_review_all:${cardIdRef.current}:${pageRef.current}`),
+          children: [
+            "▶ ",
+            tr("reader_review_all")
+          ]
+        }
+      ) }),
+      reading_limit: /* @__PURE__ */ jsxRuntimeExports.jsx(jsxRuntimeExports.Fragment, { children: /* @__PURE__ */ jsxRuntimeExports.jsxs("button", { onClick: () => window.pycmd(`incremento_pdf_limit_settings:${cardIdRef.current}`), children: [
+        "📖 ",
+        tr("reader_reading_limit")
+      ] }) }),
+      regenerate_cover: /* @__PURE__ */ jsxRuntimeExports.jsx(jsxRuntimeExports.Fragment, { children: /* @__PURE__ */ jsxRuntimeExports.jsx("button", { onClick: () => window.pycmd(`incremento_pdf_regenerate_cover:${cardIdRef.current}`), children: tr("reader_regenerate_cover") }) }),
+      open_all_in_browser: /* @__PURE__ */ jsxRuntimeExports.jsx(jsxRuntimeExports.Fragment, { children: /* @__PURE__ */ jsxRuntimeExports.jsx(
+        "button",
+        {
+          title: tr("reader_open_all_cards"),
+          onClick: () => window.pycmd("incremento_open_all_pdf_cards:" + cardIdRef.current),
+          children: tr("reader_open_all_in_browser")
+        }
+      ) }),
+      page_cards: /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+        pageCards.length === 0 && (toolbarEdit || (toolbar == null ? void 0 : toolbar.active)) && /* @__PURE__ */ jsxRuntimeExports.jsx("button", { disabled: true, children: tr("reader_page_cards_count", { count: 0 }) }),
+        pageCards.length > 0 && /* @__PURE__ */ jsxRuntimeExports.jsxs(
+          "button",
+          {
+            title: plural("reader_page_cards_tooltip", pageCards.length),
+            onClick: () => window.pycmd("incremento_open_page_cards:" + JSON.stringify(
+              pageCards.map((card) => Number(card.note_id || 0)).filter((noteId) => Number.isInteger(noteId) && noteId > 0)
+            )),
+            style: {
+              background: "rgba(74,144,217,0.12)",
+              border: "1px solid rgba(74,144,217,0.6)",
+              borderRadius: 8,
+              color: "rgb(74,144,217)",
+              cursor: "pointer",
+              padding: "4px 10px",
+              fontSize: 12,
+              fontWeight: "bold"
+            },
+            children: [
+              "📄 ",
+              tr("reader_page_cards_count", { count: pageCards.length })
+            ]
+          }
+        )
+      ] }),
+      add_card: /* @__PURE__ */ jsxRuntimeExports.jsx(jsxRuntimeExports.Fragment, { children: /* @__PURE__ */ jsxRuntimeExports.jsxs("button", { onClick: () => window.pycmd("incremento_open_add_card"), children: [
+        "+ ",
+        tr("reader_add_card")
+      ] }) }),
+      finished_reading: /* @__PURE__ */ jsxRuntimeExports.jsx(jsxRuntimeExports.Fragment, { children: /* @__PURE__ */ jsxRuntimeExports.jsxs(
+        "button",
+        {
+          title: tr("reader_finished_tooltip"),
+          style: {
+            background: "transparent",
+            border: "1px solid rgba(220,50,50,0.45)",
+            borderRadius: 8,
+            color: "rgba(220,70,70,0.9)",
+            cursor: "pointer",
+            padding: "4px 10px",
+            fontSize: 12
+          },
+          onClick: () => {
+            if (window.confirm(tr("reader_finished_confirm"))) {
+              window.pycmd("incremento_pdf_finished:" + cardIdRef.current);
+            }
+          },
+          children: [
+            "✓ ",
+            tr("reader_finished_reading")
+          ]
+        }
+      ) })
+    };
+    const allowCustom = !readingOnly && hasPdfCard;
+    const layout = (toolbarEdit == null ? void 0 : toolbarEdit.layout) ?? toolbar;
+    const personal = allowCustom && !controlsCollapsed && (layout == null ? void 0 : layout.active);
+    const shown = (toolbarEdit == null ? void 0 : toolbarEdit.visible) ?? controlVisibility;
+    const editButton = /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", onClick: () => {
+      const initial = toolbar ?? { items: Object.keys(toolbarTools), breaks: ["read_to_here", "annotation_style", "review_due"] };
+      setToolbarEdit({ layout: { ...initial, active: allowCustom }, selected: initial.items[0], visible: controlVisibility });
+      if (controlsRef.current) controlsRef.current.scrollTop = 0;
+    }, title: tr("reader_customize_controls"), style: { padding: "3px 9px" }, children: tr("reader_edit_toolbar") });
+    function saveToolbar() {
+      setControlVisibility(shown);
+      if (allowCustom) {
+        setToolbar(layout);
+        window.pycmd("incremento_pdf_controls:" + JSON.stringify({ cardId: Number(cardIdRef.current), toolbar: layout }));
+      }
+      setToolbarEdit(null);
+      if (savedCollapsed) applyControlsCollapsed(false);
+    }
     return /* @__PURE__ */ jsxRuntimeExports.jsxs(
       "div",
       {
@@ -14654,8 +16256,28 @@
         #pdf-controls .reader-zoom { margin-left: auto; }
         #pdf-controls .reader-primary-actions { border-bottom: 1px solid #454545; padding-bottom: 8px; }
         #pdf-controls .reader-mark-read { background: #17452e; border: 1px solid #328059; color: #9ce7b7; }
-        #pdf-controls .reader-status-row { justify-content: space-between; font-size: 12px; }
-        #pdf-controls .reader-status-row button { background: transparent; border-color: transparent; }
+        #pdf-controls .reader-status-row { justify-content: space-between; font-size: 12px; color: #c8c8cf; }
+        #pdf-controls .reader-essential-controls button:not(.reader-mark-read),
+        #pdf-controls .reader-personal button:not([aria-pressed]),
+        #pdf-controls .reader-expanded-group button:not([aria-pressed]) {
+          background: #333338; border: 1px solid #62626a; border-radius: 6px; padding: 3px 8px;
+        }
+        #pdf-controls .reader-personal { padding: 8px 0; }
+        #pdf-controls .reader-personal button { font-size: 12px; }
+        #pdf-controls button:disabled { opacity: .48; }
+        #pdf-controls button:focus-visible { outline: 2px solid #86caff; outline-offset: 1px; }
+        #pdf-controls .reader-personal .reader-control-cluster > .reader-control-cluster button:enabled:hover,
+        #pdf-controls .reader-essential-controls button:enabled:hover,
+        #pdf-controls .reader-expanded-group button:enabled:hover { background-color: #474750; border-color: #92929c; }
+        #pdf-controls .reader-essential-controls button[aria-expanded=true],
+        #pdf-controls .reader-expanded-group button[aria-expanded=true],
+        #pdf-controls .reader-status-row button[aria-pressed=true] { background: #20394f; border-color: #487da5; color: #bde2ff; }
+        #pdf-controls .reader-essential-controls button.reader-quick-mark {
+          background: #343438; border-color: #515157; font-weight: 600;
+        }
+        #pdf-controls .reader-quick-mark span { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 6px; vertical-align: middle; }
+        #pdf-controls .reader-status-row button { font-size: 12px; }
+
         #pdf-controls .reader-progress { display: flex; flex-direction: column; gap: 4px; min-width: 140px; color: #c8c8cf; }
         #pdf-controls .reader-progress-track { display: block; height: 4px; width: 100%; background: #444; border-radius: 3px; }
         #pdf-controls .reader-progress-track > span { display: block; height: 100%; background: #6bc694; border-radius: 3px; }
@@ -14739,6 +16361,10 @@
                     ]
                   }
                 ),
+                !readingOnly && queueNext && queueNext.cardId === pageLinksDocument.cardId && queueNext.label && /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "reader-control-row", children: /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", onClick: () => {
+                  var _a;
+                  return (_a = window.pycmd) == null ? void 0 : _a.call(window, `incremento_pdf_read_next:${queueNext.cardId}`);
+                }, children: queueNext.label }) }),
                 controlsCollapsed && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "reader-essential-controls", children: [
                   /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "reader-control-row reader-navigation", children: [
                     /* @__PURE__ */ jsxRuntimeExports.jsx(
@@ -14747,14 +16373,14 @@
                         type: "button",
                         disabled: !contentsReady,
                         onClick: openContents,
-                        title: tr("reader_contents_hint"),
+                        title: buttonHint("contents", tr("reader_contents_hint")),
                         "aria-haspopup": "dialog",
                         children: tr("reader_contents")
                       }
                     ),
-                    /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", onClick: openFind, children: tr("reader_search") }),
+                    /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", onClick: openFind, title: buttonHint("search"), children: tr("reader_search") }),
                     /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "reader-control-cluster", children: [
-                      /* @__PURE__ */ jsxRuntimeExports.jsxs("button", { "aria-label": tr("reader_previous_pdf_page"), onClick: () => limitAwareNav(-1), children: [
+                      /* @__PURE__ */ jsxRuntimeExports.jsxs("button", { "aria-label": tr("reader_previous_pdf_page"), title: buttonHint("previous"), onClick: () => limitAwareNav(-1), children: [
                         "← ",
                         tr("reader_prev_short")
                       ] }),
@@ -14787,19 +16413,16 @@
                           "/ ",
                           totalPages
                         ] })
-                      ] }) : /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", onClick: openPageJump, title: pageLocationTitle, children: pageLocationText }),
-                      /* @__PURE__ */ jsxRuntimeExports.jsxs("button", { "aria-label": tr("reader_next_pdf_page"), onClick: () => limitAwareNav(1), children: [
+                      ] }) : /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", disabled: !totalPages, onClick: openPageJump, title: pageLocationTitle, children: pageLocationText }),
+                      /* @__PURE__ */ jsxRuntimeExports.jsxs("button", { "aria-label": tr("reader_next_pdf_page"), title: buttonHint("next"), onClick: () => limitAwareNav(1), children: [
                         tr("reader_next_short"),
                         " →"
                       ] })
                     ] }),
                     /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "reader-control-cluster reader-zoom", children: [
-                      /* @__PURE__ */ jsxRuntimeExports.jsx("button", { "aria-label": tr("reader_zoom_out"), onClick: () => adjustZoom(-1), children: "−" }),
-                      /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { children: [
-                        Math.round(zoom * 100),
-                        "%"
-                      ] }),
-                      /* @__PURE__ */ jsxRuntimeExports.jsx("button", { "aria-label": tr("reader_zoom_in"), onClick: () => adjustZoom(1), children: "+" }),
+                      /* @__PURE__ */ jsxRuntimeExports.jsx("button", { "aria-label": tr("reader_zoom_out"), title: buttonHint("zoom_out"), onClick: () => adjustZoom(-1), children: "−" }),
+                      zoomInput,
+                      /* @__PURE__ */ jsxRuntimeExports.jsx("button", { "aria-label": tr("reader_zoom_in"), title: buttonHint("zoom_in"), onClick: () => adjustZoom(1), children: "+" }),
                       /* @__PURE__ */ jsxRuntimeExports.jsx(
                         "button",
                         {
@@ -14820,6 +16443,7 @@
                         type: "button",
                         className: "reader-mark-read",
                         "aria-label": tr("reader_read_to_here"),
+                        title: buttonHint("mark_read"),
                         "aria-pressed": readPage > 0 && page <= readPage,
                         onClick: limitAwareMarkRead,
                         children: [
@@ -14828,12 +16452,42 @@
                         ]
                       }
                     ),
+                    hasPdfCard && /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+                      /* @__PURE__ */ jsxRuntimeExports.jsxs(
+                        "button",
+                        {
+                          type: "button",
+                          className: "reader-quick-mark",
+                          "aria-label": tr(`reader_style_${markStyle}`),
+                          "aria-description": tr("reader_mark_selection"),
+                          title: buttonHint("highlight", tr("reader_annotation_style_help")),
+                          onMouseDown: (event) => event.preventDefault(),
+                          onClick: () => makeHighlight(window.getSelection(), defaultHighlightColorRef.current),
+                          children: [
+                            /* @__PURE__ */ jsxRuntimeExports.jsx("span", { "aria-hidden": "true", style: { background: highlightSolidColor(defaultHighlightColor) } }),
+                            tr(`reader_style_${markStyle}`)
+                          ]
+                        }
+                      ),
+                      /* @__PURE__ */ jsxRuntimeExports.jsx(
+                        "button",
+                        {
+                          type: "button",
+                          "aria-expanded": compactPanel === "annotation",
+                          "aria-controls": "pdf-secondary-controls",
+                          onClick: () => setCompactPanel((value) => value === "annotation" ? null : "annotation"),
+                          children: tr("reader_annotate")
+                        }
+                      ),
+                      highlightsButton
+                    ] }),
                     /* @__PURE__ */ jsxRuntimeExports.jsx(
                       "button",
                       {
                         type: "button",
                         "aria-label": tr("reader_extract"),
                         onMouseDown: (event) => event.preventDefault(),
+                        title: buttonHint("extract"),
                         onClick: () => {
                           var _a;
                           return (_a = window.incrementoHandleExtractShortcut) == null ? void 0 : _a.call(window, 0);
@@ -14841,27 +16495,17 @@
                         children: tr("reader_extract")
                       }
                     ),
-                    /* @__PURE__ */ jsxRuntimeExports.jsxs("button", { type: "button", "aria-label": tr("reader_bookmark"), title: tr("reader_bookmark_current"), onClick: addBookmark, children: [
+                    /* @__PURE__ */ jsxRuntimeExports.jsxs("button", { type: "button", "aria-label": tr("reader_bookmark"), title: buttonHint("bookmark", tr("reader_bookmark_current")), onClick: addBookmark, children: [
                       "☆ ",
                       tr("reader_bookmark")
                     ] }),
-                    /* @__PURE__ */ jsxRuntimeExports.jsx(
-                      "button",
-                      {
-                        type: "button",
-                        "aria-expanded": compactPanel === "annotation",
-                        "aria-controls": "pdf-secondary-controls",
-                        onClick: () => setCompactPanel((value) => value === "annotation" ? null : "annotation"),
-                        children: tr("reader_annotate")
-                      }
-                    ),
-                    !readingOnly && /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+                    !readingOnly && /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "reader-control-cluster", children: [
                       /* @__PURE__ */ jsxRuntimeExports.jsx(
                         "button",
                         {
                           type: "button",
                           "aria-label": tr("reader_review_all"),
-                          title: tr("reader_review_all_tooltip"),
+                          title: buttonHint("review_all", tr("reader_review_all_tooltip")),
                           onClick: () => window.pycmd(`incremento_pdf_review_all:${cardIdRef.current}:${pageRef.current}`),
                           children: tr("reader_review_all")
                         }
@@ -14877,18 +16521,7 @@
                           children: "▾"
                         }
                       )
-                    ] }),
-                    /* @__PURE__ */ jsxRuntimeExports.jsx(
-                      "button",
-                      {
-                        type: "button",
-                        "aria-expanded": compactPanel === "more",
-                        "aria-controls": "pdf-secondary-controls",
-                        onClick: () => setCompactPanel((value) => value === "more" ? null : "more"),
-                        children: tr("reader_more")
-                      }
-                    ),
-                    /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", onClick: () => applyControlsCollapsed(false), "aria-expanded": "false", children: tr("reader_show_controls") })
+                    ] })
                   ] }),
                   /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "reader-control-row reader-status-row", children: [
                     /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "reader-control-cluster", children: [
@@ -14931,7 +16564,18 @@
                           children: /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { width: `${progressPct}%` } })
                         }
                       )
-                    ] })
+                    ] }),
+                    /* @__PURE__ */ jsxRuntimeExports.jsx(
+                      "button",
+                      {
+                        type: "button",
+                        "aria-expanded": compactPanel === "more",
+                        "aria-controls": "pdf-secondary-controls",
+                        onClick: () => setCompactPanel((value) => value === "more" ? null : "more"),
+                        children: tr("reader_more")
+                      }
+                    ),
+                    /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", onClick: () => applyControlsCollapsed(false), "aria-expanded": "false", children: tr("reader_show_controls") })
                   ] })
                 ] }),
                 findOpen && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { display: "flex", alignItems: "center", justifyContent: "center", gap: 8, marginBottom: 8, flexWrap: "wrap" }, children: [
@@ -14942,7 +16586,16 @@
                       ref: findInputRef,
                       type: "text",
                       value: searchQuery,
-                      onChange: (event) => setSearchQuery(event.target.value),
+                      maxLength: 200,
+                      onChange: (event) => {
+                        const value = event.target.value;
+                        suppressSearchSyncRef.current = false;
+                        searchQueryRef.current = value;
+                        setSearchQuery(value);
+                        setSearchHits([]);
+                        setActiveSearchHitIndex(-1);
+                        setSearchPending(!!value.trim());
+                      },
                       placeholder: tr("reader_search_pdf"),
                       style: {
                         width: 260,
@@ -14961,7 +16614,7 @@
                       role: "status",
                       "aria-live": "polite",
                       style: { minWidth: 64, textAlign: "center", color: "#a1a1aa", fontSize: 12 },
-                      children: searchQuery ? searchHits.length ? tr("reader_search_position", { current: Math.max(0, activeSearchHitIndex + 1), total: searchHits.length }) : tr("reader_zero_results") : ""
+                      children: searchPending ? tr("reader_reference_searching") : searchQuery.trim() ? searchHits.length ? tr("reader_search_position", { current: Math.max(0, activeSearchHitIndex + 1), total: searchHits.length }) : tr("reader_zero_results") : ""
                     }
                   ),
                   /* @__PURE__ */ jsxRuntimeExports.jsx(
@@ -14997,7 +16650,12 @@
                       type: "button",
                       onClick: () => {
                         setFindOpen(false);
+                        suppressSearchSyncRef.current = false;
+                        searchQueryRef.current = "";
                         setSearchQuery("");
+                        setSearchHits([]);
+                        setActiveSearchHitIndex(-1);
+                        setSearchPending(false);
                         setFindStartPage(null);
                       },
                       children: tr("reader_close")
@@ -15082,8 +16740,8 @@
                       }
                     ),
                     focusButton,
-                    referenceControls == null ? void 0 : referenceControls({ ready: !error && renderInfo.cardId === cardIdRef.current && renderInfo.page === page && renderInfo.textReady === true && !busyRef.current }),
-                    /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", onClick: () => setShowControlChooser(true), children: tr("reader_customize_controls") }),
+                    referenceToolbar,
+                    editButton,
                     /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", onClick: limitAwareMarkReadAnchor, title: tr("reader_place_exact_marker"), children: tr("reader_exact_read_marker") }),
                     !readingOnly && /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
                       /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", onClick: () => window.pycmd(`incremento_pdf_limit_settings:${cardIdRef.current}`), children: tr("reader_reading_limit") }),
@@ -15091,19 +16749,10 @@
                     ] })
                   ] }),
                   !controlsCollapsed && /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
-                    /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { display: "flex", justifyContent: "flex-end", flexWrap: "wrap", gap: 6, marginBottom: 4 }, children: [
+                    !toolbarEdit && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { display: "flex", justifyContent: "flex-end", flexWrap: "wrap", gap: 6, marginBottom: 4 }, children: [
                       focusButton,
-                      referenceControls == null ? void 0 : referenceControls({ ready: !error && renderInfo.cardId === cardIdRef.current && renderInfo.page === page && renderInfo.textReady === true && !busyRef.current }),
-                      /* @__PURE__ */ jsxRuntimeExports.jsx(
-                        "button",
-                        {
-                          type: "button",
-                          onClick: () => setShowControlChooser(true),
-                          title: tr("reader_choose_controls"),
-                          style: { padding: "2px 9px", fontSize: 11 },
-                          children: tr("reader_customize_controls")
-                        }
-                      ),
+                      referenceToolbar,
+                      editButton,
                       /* @__PURE__ */ jsxRuntimeExports.jsx(
                         "button",
                         {
@@ -15122,248 +16771,48 @@
                         }
                       )
                     ] }),
+                    (toolbarEdit || personal) && /* @__PURE__ */ jsxRuntimeExports.jsx(
+                      PdfToolbarEditor,
+                      {
+                        tools: toolbarTools,
+                        tr,
+                        layout,
+                        edit: toolbarEdit,
+                        setEdit: setToolbarEdit,
+                        groups: CONTROL_GROUPS.filter(([key]) => pdfReaderGroups(readingOnly).includes(key)),
+                        allowCustom,
+                        onSave: saveToolbar
+                      }
+                    ),
                     /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "reader-expanded-rows", style: { marginBottom: 6 }, children: [
-                      controlVisibility.navigation && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "reader-expanded-group", role: "group", "aria-label": tr("reader_navigation"), style: TOOLBAR_GROUP_STYLE, children: [
+                      !personal && shown.navigation && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "reader-expanded-group", role: "group", "aria-label": tr("reader_navigation"), style: TOOLBAR_GROUP_STYLE, children: [
                         /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "reader-expanded-heading", children: tr("reader_navigation") }),
                         /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "reader-expanded-body", children: [
                           /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: TOOLBAR_STACK_STYLE, children: /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { style: { display: "inline-flex", alignItems: "center", gap: 8 }, children: [
-                            /* @__PURE__ */ jsxRuntimeExports.jsx(
-                              "button",
-                              {
-                                type: "button",
-                                disabled: !contentsReady,
-                                onClick: openContents,
-                                title: tr("reader_contents_hint"),
-                                "aria-haspopup": "dialog",
-                                children: tr("reader_contents")
-                              }
-                            ),
-                            /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", onClick: openFind, children: tr("reader_search") }),
-                            /* @__PURE__ */ jsxRuntimeExports.jsxs(
-                              "button",
-                              {
-                                "aria-label": tr("reader_previous_pdf_page"),
-                                onClick: () => limitAwareNav(-1),
-                                children: [
-                                  "← ",
-                                  tr("reader_prev_short")
-                                ]
-                              }
-                            ),
-                            pageJumpEditing ? /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { style: { minWidth: 170, display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 6, fontSize: 15, fontWeight: 700 }, children: [
-                              /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: tr("reader_pdf_page") }),
-                              /* @__PURE__ */ jsxRuntimeExports.jsx(
-                                "input",
-                                {
-                                  ref: pageJumpInputRef,
-                                  "aria-label": tr("reader_pdf_page_number"),
-                                  type: "number",
-                                  min: "1",
-                                  max: totalPages || void 0,
-                                  value: pageJumpValue,
-                                  onChange: (event) => setPageJumpValue(event.target.value),
-                                  onBlur: commitPageJump,
-                                  onKeyDown: (event) => {
-                                    if (event.key === "Enter") {
-                                      event.preventDefault();
-                                      commitPageJump();
-                                    } else if (event.key === "Escape") {
-                                      event.preventDefault();
-                                      cancelPageJump();
-                                    }
-                                  },
-                                  style: {
-                                    width: 64,
-                                    height: 30,
-                                    boxSizing: "border-box",
-                                    textAlign: "center",
-                                    fontSize: 15,
-                                    fontWeight: 700,
-                                    color: "#f4f4f5",
-                                    background: "rgba(255,255,255,0.08)",
-                                    border: "1px solid rgba(180,180,180,0.46)",
-                                    borderRadius: 8,
-                                    outline: "none"
-                                  }
-                                }
-                              ),
-                              /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { children: [
-                                "/ ",
-                                totalPages
-                              ] })
-                            ] }) : /* @__PURE__ */ jsxRuntimeExports.jsx(
-                              "button",
-                              {
-                                type: "button",
-                                onClick: openPageJump,
-                                title: totalPages > 0 ? pageLocationTitle : void 0,
-                                style: {
-                                  minWidth: 170,
-                                  height: 32,
-                                  padding: "0 8px",
-                                  textAlign: "center",
-                                  fontSize: 15,
-                                  fontWeight: 700,
-                                  color: "inherit",
-                                  background: "transparent",
-                                  border: "1px solid transparent",
-                                  borderRadius: 8,
-                                  cursor: totalPages > 0 ? "pointer" : "default"
-                                },
-                                children: pageLocationText
-                              }
-                            ),
-                            /* @__PURE__ */ jsxRuntimeExports.jsxs(
-                              "button",
-                              {
-                                "aria-label": tr("reader_next_pdf_page"),
-                                onClick: () => limitAwareNav(1),
-                                children: [
-                                  tr("reader_next_short"),
-                                  " →"
-                                ]
-                              }
-                            )
+                            toolbarTools.contents,
+                            toolbarTools.search,
+                            toolbarTools.page
                           ] }) }),
                           /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: TOOLBAR_SEPARATOR_STYLE }),
                           /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: TOOLBAR_STACK_STYLE, children: [
                             /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: TOOLBAR_LABEL_STYLE, children: tr("reader_zoom") }),
                             /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { style: { display: "inline-flex", alignItems: "center", gap: 8 }, children: [
-                              /* @__PURE__ */ jsxRuntimeExports.jsx("button", { "aria-label": tr("reader_zoom_out"), onClick: () => adjustZoom(-1), children: "−" }),
-                              /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { style: { minWidth: 54, textAlign: "center", fontSize: 15, fontWeight: 700 }, children: [
-                                Math.round(zoom * 100),
-                                "%"
-                              ] }),
-                              /* @__PURE__ */ jsxRuntimeExports.jsx("button", { "aria-label": tr("reader_zoom_in"), onClick: () => adjustZoom(1), children: "+" }),
-                              /* @__PURE__ */ jsxRuntimeExports.jsx(
-                                "button",
-                                {
-                                  type: "button",
-                                  "aria-label": tr("reader_fit_width"),
-                                  title: tr("reader_fit_width_hint"),
-                                  disabled: !totalPages,
-                                  onClick: fitWidth,
-                                  children: tr("reader_fit_width")
-                                }
-                              )
+                              toolbarTools.zoom,
+                              toolbarTools.fit_width
                             ] })
                           ] }),
                           /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: TOOLBAR_SEPARATOR_STYLE }),
-                          /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: TOOLBAR_STACK_STYLE, children: [
-                            /* @__PURE__ */ jsxRuntimeExports.jsx("label", { htmlFor: "pdf-appearance-mode", style: TOOLBAR_LABEL_STYLE, children: tr("reader_pdf_appearance") }),
-                            /* @__PURE__ */ jsxRuntimeExports.jsx(
-                              "select",
-                              {
-                                id: "pdf-appearance-mode",
-                                "aria-label": tr("reader_pdf_appearance"),
-                                title: tr("reader_pdf_appearance_hint"),
-                                value: appearanceMode,
-                                onChange: (event) => applyAppearanceMode(event.target.value),
-                                style: {
-                                  ...PDF_APPEARANCE_SELECT_STYLE,
-                                  height: 32,
-                                  minWidth: 104
-                                },
-                                children: PDF_APPEARANCE_MODES.map((mode) => /* @__PURE__ */ jsxRuntimeExports.jsx("option", { value: mode, style: PDF_APPEARANCE_OPTION_STYLE, children: tr(`reader_pdf_appearance_${mode}`) }, mode))
-                              }
-                            )
-                          ] })
+                          /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: TOOLBAR_STACK_STYLE, children: toolbarTools.pdf_appearance })
                         ] })
                       ] }),
-                      controlVisibility.reading && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "reader-expanded-group", role: "group", "aria-label": tr("reader_reading"), style: TOOLBAR_GROUP_STYLE, children: [
+                      !personal && shown.reading && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "reader-expanded-group", role: "group", "aria-label": tr("reader_reading"), style: TOOLBAR_GROUP_STYLE, children: [
                         /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "reader-expanded-heading", children: tr("reader_reading") }),
                         /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "reader-expanded-body", children: [
                           /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: TOOLBAR_STACK_STYLE, children: /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { style: { display: "inline-flex", alignItems: "center", gap: 8, flexWrap: "wrap" }, children: [
-                            /* @__PURE__ */ jsxRuntimeExports.jsxs(
-                              "button",
-                              {
-                                title: readPage > 0 ? tr("reader_read_to_page", { page: readPage }) : tr("reader_mark_read_to_here"),
-                                style: {
-                                  background: readPage > 0 && page <= readPage ? "rgba(34,197,94,0.3)" : "transparent",
-                                  border: "1px solid rgba(34,197,94,0.6)",
-                                  borderRadius: 8,
-                                  color: readPage > 0 && page <= readPage ? "#9ce7b7" : "inherit",
-                                  cursor: "pointer",
-                                  padding: "4px 10px",
-                                  fontSize: 12,
-                                  fontWeight: readPage > 0 && page <= readPage ? "bold" : "normal"
-                                },
-                                onClick: limitAwareMarkRead,
-                                children: [
-                                  "✓ ",
-                                  tr("reader_read_to_here")
-                                ]
-                              }
-                            ),
-                            /* @__PURE__ */ jsxRuntimeExports.jsx(
-                              "button",
-                              {
-                                title: showReadMarker ? tr("reader_move_exact_marker") : tr("reader_place_exact_marker"),
-                                "aria-label": tr("reader_set_exact_marker"),
-                                style: {
-                                  display: "inline-flex",
-                                  alignItems: "center",
-                                  justifyContent: "center",
-                                  minWidth: 34,
-                                  minHeight: 30,
-                                  padding: "4px 10px",
-                                  fontSize: 12,
-                                  fontWeight: 400,
-                                  borderRadius: 8,
-                                  cursor: "pointer",
-                                  background: showReadMarker ? "rgba(14,165,233,0.22)" : "rgba(255,255,255,0.03)",
-                                  color: showReadMarker ? "rgb(125,211,252)" : "inherit",
-                                  border: showReadMarker ? "1px solid rgba(14,165,233,0.75)" : "1px solid rgba(180,180,180,0.32)",
-                                  boxShadow: showReadMarker ? "0 0 0 1px rgba(14,165,233,0.12) inset" : "none"
-                                },
-                                onClick: limitAwareMarkReadAnchor,
-                                children: tr("reader_exact_read_marker")
-                              }
-                            ),
-                            /* @__PURE__ */ jsxRuntimeExports.jsx(
-                              "button",
-                              {
-                                type: "button",
-                                "aria-pressed": clickableLinks,
-                                title: clickableLinks ? tr("reader_links_disable") : tr("reader_links_enable"),
-                                onClick: () => setClickableLinks((value) => !value),
-                                style: {
-                                  background: clickableLinks ? "rgba(59,130,246,0.22)" : "rgba(255,255,255,0.03)",
-                                  border: clickableLinks ? "1px solid rgba(96,165,250,0.78)" : "1px solid rgba(180,180,180,0.32)",
-                                  borderRadius: 8,
-                                  color: clickableLinks ? "rgb(147,197,253)" : "inherit",
-                                  cursor: "pointer",
-                                  padding: "4px 10px",
-                                  fontSize: 12,
-                                  fontWeight: clickableLinks ? 700 : 400
-                                },
-                                children: tr("reader_links_state", { state: clickableLinks ? tr("reader_on") : tr("reader_off") })
-                              }
-                            ),
-                            /* @__PURE__ */ jsxRuntimeExports.jsxs(
-                              "button",
-                              {
-                                type: "button",
-                                disabled: linkBackHistory.length === 0 && !documentBackAvailable,
-                                onClick: jumpBackFromPdfLink,
-                                title: linkBackHistory.length > 0 ? tr("reader_jump_back_page", { page: linkBackHistory.at(-1).page }) : tr("reader_jump_back_hint"),
-                                style: {
-                                  background: "rgba(255,255,255,0.03)",
-                                  border: "1px solid rgba(180,180,180,0.32)",
-                                  borderRadius: 8,
-                                  color: "inherit",
-                                  cursor: linkBackHistory.length > 0 || documentBackAvailable ? "pointer" : "default",
-                                  opacity: linkBackHistory.length > 0 || documentBackAvailable ? 1 : 0.48,
-                                  padding: "4px 10px",
-                                  fontSize: 12
-                                },
-                                children: [
-                                  "↩ ",
-                                  tr("reader_jump_back")
-                                ]
-                              }
-                            ),
-                            /* @__PURE__ */ jsxRuntimeExports.jsx(PdfPageLinks, { linksState: pageLinksState, tr }),
+                            toolbarTools.read_to_here,
+                            toolbarTools.exact_read_marker,
+                            toolbarTools.links_back,
+                            toolbarTools.page_links,
                             readPage > 0 && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: {
                               fontSize: 11,
                               color: "rgb(22,163,74)",
@@ -15375,343 +16824,59 @@
                             }, children: tr("reader_read_range", { page: readPage }) })
                           ] }) }),
                           /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: TOOLBAR_SEPARATOR_STYLE }),
-                          /* @__PURE__ */ jsxRuntimeExports.jsxs(
-                            "span",
-                            {
-                              title: totalPages > 0 ? tr("reader_read_progress_pages", { read: readPage, total: totalPages }) : tr("reader_read_progress"),
-                              style: {
-                                display: "inline-flex",
-                                alignItems: "center",
-                                gap: 8,
-                                padding: "6px 8px",
-                                borderRadius: 10,
-                                background: "rgba(20,20,20,0.45)",
-                                border: "1px solid rgba(120,120,120,0.35)"
-                              },
-                              children: [
-                                /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { style: { minWidth: 36, textAlign: "right", fontWeight: "bold", fontSize: 12 }, children: [
-                                  progressPct,
-                                  "%"
-                                ] }),
-                                /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { display: "inline-flex", alignItems: "center", gap: 3 }, children: Array.from({ length: progressSegments }).map((_, idx) => /* @__PURE__ */ jsxRuntimeExports.jsx(
-                                  "span",
-                                  {
-                                    style: {
-                                      width: 14,
-                                      height: 20,
-                                      borderRadius: 4,
-                                      background: idx < filledSegments ? "rgba(14,165,233,0.85)" : "rgba(80,80,80,0.28)",
-                                      border: idx < filledSegments ? "1px solid rgba(14,165,233,0.95)" : "1px solid rgba(130,130,130,0.55)",
-                                      boxSizing: "border-box"
-                                    }
-                                  },
-                                  idx
-                                )) })
-                              ]
-                            }
-                          )
+                          toolbarTools.read_progress
                         ] })
                       ] })
                     ] })
                   ] }),
                   /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "reader-expanded-rows", children: [
-                    hasPdfCard && (controlsCollapsed ? compactPanel === "annotation" : controlVisibility.annotation) && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "reader-expanded-group", role: "group", "aria-label": tr("reader_annotation_capture"), style: TOOLBAR_GROUP_STYLE, children: [
+                    hasPdfCard && (controlsCollapsed ? compactPanel === "annotation" : !personal && shown.annotation) && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "reader-expanded-group", role: "group", "aria-label": tr("reader_annotation_capture"), style: TOOLBAR_GROUP_STYLE, children: [
                       /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "reader-expanded-heading", children: tr("reader_annotation_capture") }),
                       /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "reader-expanded-body", children: [
                         /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: TOOLBAR_STACK_STYLE, children: /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { style: { display: "inline-flex", alignItems: "center", gap: 8, flexWrap: "wrap" }, children: [
-                          /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { style: { display: "inline-flex", alignItems: "center", gap: 6 }, children: [
-                            tr("reader_annotation_style"),
-                            /* @__PURE__ */ jsxRuntimeExports.jsx(
-                              "select",
-                              {
-                                "aria-label": tr("reader_annotation_style"),
-                                value: markStyle,
-                                title: tr("reader_annotation_style_help"),
-                                onChange: (event) => {
-                                  markStyleRef.current = event.target.value;
-                                  setMarkStyle(event.target.value);
-                                },
-                                children: ANNOTATION_STYLES.map((style) => /* @__PURE__ */ jsxRuntimeExports.jsx("option", { value: style, children: tr(`reader_style_${style}`) }, style))
-                              }
-                            )
-                          ] }),
-                          /* @__PURE__ */ jsxRuntimeExports.jsx(
-                            "button",
-                            {
-                              type: "button",
-                              onMouseDown: (event) => event.preventDefault(),
-                              title: tr("reader_annotation_style_help"),
-                              onClick: () => makeHighlight(window.getSelection(), hlColorRef.current),
-                              children: tr("reader_mark_selection")
-                            }
-                          ),
-                          /* @__PURE__ */ jsxRuntimeExports.jsxs(
-                            "button",
-                            {
-                              "aria-label": tr("reader_default_annotation_color"),
-                              title: tr("reader_default_annotation_color_help"),
-                              onMouseDown: (e) => e.preventDefault(),
-                              onClick: () => openHighlightColorPicker(null, true),
-                              style: {
-                                background: "transparent",
-                                border: "1px solid rgba(138,138,138,0.4)",
-                                color: "#ddd",
-                                borderRadius: 6,
-                                padding: "5px 8px",
-                                cursor: "pointer"
-                              },
-                              children: [
-                                /* @__PURE__ */ jsxRuntimeExports.jsx("span", { "aria-hidden": "true", style: {
-                                  display: "inline-block",
-                                  width: 12,
-                                  height: 12,
-                                  background: highlightSolidColor(defaultHighlightColor),
-                                  borderRadius: 3,
-                                  marginRight: 6
-                                } }),
-                                tr("reader_default_annotation_color")
-                              ]
-                            }
-                          ),
-                          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { display: "inline-flex", alignItems: "center", gap: 8, padding: "2px 4px" }, children: Object.keys(HL_COLORS).map((c) => /* @__PURE__ */ jsxRuntimeExports.jsx(
-                            "button",
-                            {
-                              "aria-label": tr("reader_use_highlight_color", { color: tr(`reader_color_${c}`) }),
-                              "aria-pressed": hlColor === c,
-                              title: tr("reader_highlight_color", { color: tr(`reader_color_${c}`) }),
-                              onMouseDown: (e) => {
-                                e.preventDefault();
-                              },
-                              onClick: () => pickHighlightColor(c, true),
-                              style: {
-                                background: HL_SOLID[c],
-                                border: hlColor === c ? "2px solid white" : "2px solid transparent",
-                                width: 22,
-                                height: 22,
-                                minHeight: 22,
-                                borderRadius: 6,
-                                padding: 0,
-                                cursor: "pointer",
-                                boxShadow: hlColor === c ? "0 0 0 2px rgba(255,255,255,0.12)" : "none"
-                              }
-                            },
-                            c
-                          )) }),
-                          /* @__PURE__ */ jsxRuntimeExports.jsxs(
-                            "button",
-                            {
-                              title: `${tr("reader_choose_annotation_color")} (${highlightSolidColor(hlColor)})`,
-                              onMouseDown: (e) => e.preventDefault(),
-                              onClick: () => openHighlightColorPicker(),
-                              style: {
-                                background: "transparent",
-                                border: "1px solid rgba(138,138,138,0.4)",
-                                color: "#ddd",
-                                borderRadius: 6,
-                                padding: "5px 8px",
-                                cursor: "pointer"
-                              },
-                              children: [
-                                /* @__PURE__ */ jsxRuntimeExports.jsx("span", { "aria-hidden": "true", style: {
-                                  display: "inline-block",
-                                  width: 12,
-                                  height: 12,
-                                  background: highlightSolidColor(hlColor),
-                                  borderRadius: 3,
-                                  marginRight: 6
-                                } }),
-                                tr("reader_more_colors")
-                              ]
-                            }
-                          ),
-                          /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { style: {
-                            fontSize: 12,
-                            cursor: "pointer",
-                            display: "flex",
-                            alignItems: "center",
-                            gap: 6,
-                            padding: "6px 10px",
-                            borderRadius: 999,
-                            background: "rgba(255,255,255,0.04)",
-                            border: "1px solid rgba(255,255,255,0.08)"
-                          }, children: [
-                            /* @__PURE__ */ jsxRuntimeExports.jsx(
-                              "input",
-                              {
-                                type: "checkbox",
-                                checked: autoHighlight,
-                                onChange: (e) => applyAutoHighlightSetting(e.target.checked)
-                              }
-                            ),
-                            tr("reader_highlight_when_extracting")
-                          ] })
+                          toolbarTools.annotation_style,
+                          toolbarTools.mark_selection,
+                          toolbarTools.default_annotation_color,
+                          toolbarTools.palette,
+                          toolbarTools.more_colors,
+                          toolbarTools.highlight_when_extracting
                         ] }) }),
                         /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: TOOLBAR_SEPARATOR_STYLE }),
                         /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: TOOLBAR_STACK_STYLE, children: [
                           /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: TOOLBAR_LABEL_STYLE, children: tr("reader_capture") }),
                           /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { style: { display: "inline-flex", alignItems: "center", gap: 8, flexWrap: "wrap" }, children: [
-                            /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", onMouseDown: (event) => event.preventDefault(), onClick: () => {
-                              var _a;
-                              return (_a = window.incrementoHandleExtractShortcut) == null ? void 0 : _a.call(window, 0);
-                            }, children: tr("reader_extract") }),
-                            /* @__PURE__ */ jsxRuntimeExports.jsx(PdfSnapshotButton, { mode: snapshotMode, tr, onToggle: () => {
-                              paintPdfSnapshotPreview(snapPreviewRef.current, null);
-                              snapStartRef.current = null;
-                            } }),
-                            /* @__PURE__ */ jsxRuntimeExports.jsxs(
-                              "button",
-                              {
-                                title: tr("reader_show_highlights"),
-                                style: {
-                                  background: showHighlightsPanel ? "rgba(56,189,248,0.2)" : "transparent",
-                                  border: showHighlightsPanel ? "1px solid rgba(56,189,248,0.55)" : "1px solid #555",
-                                  borderRadius: 8,
-                                  color: showHighlightsPanel ? "rgb(56,189,248)" : "inherit",
-                                  cursor: "pointer",
-                                  padding: "4px 10px",
-                                  fontSize: 12,
-                                  fontWeight: showHighlightsPanel ? "bold" : "normal"
-                                },
-                                onClick: () => {
-                                  setHighlightsScope("all");
-                                  setShowHighlightsPanel((o) => !o);
-                                },
-                                children: [
-                                  "📑 ",
-                                  tr("reader_highlights_count", { count: highlights.length })
-                                ]
-                              }
-                            ),
-                            /* @__PURE__ */ jsxRuntimeExports.jsxs(
-                              "button",
-                              {
-                                title: tr("reader_bookmark_current"),
-                                onClick: addBookmark,
-                                children: [
-                                  "★ ",
-                                  tr("reader_bookmark")
-                                ]
-                              }
-                            ),
-                            /* @__PURE__ */ jsxRuntimeExports.jsx(
-                              "button",
-                              {
-                                title: tr("reader_show_bookmarks"),
-                                style: {
-                                  background: showBookmarksPanel ? "rgba(250,204,21,0.18)" : "transparent",
-                                  border: showBookmarksPanel ? "1px solid rgba(250,204,21,0.55)" : "1px solid #555",
-                                  borderRadius: 8,
-                                  color: showBookmarksPanel ? "rgb(234,179,8)" : "inherit",
-                                  cursor: "pointer",
-                                  padding: "4px 10px",
-                                  fontSize: 12,
-                                  fontWeight: showBookmarksPanel ? "bold" : "normal"
-                                },
-                                onClick: () => {
-                                  refreshBookmarks();
-                                  setShowBookmarksPanel((o) => !o);
-                                },
-                                children: tr("reader_bookmarks_count", { count: bookmarks.length })
-                              }
-                            )
+                            toolbarTools.extract,
+                            toolbarTools.snapshot,
+                            toolbarTools.show_highlights,
+                            toolbarTools.bookmark,
+                            toolbarTools.show_bookmarks
                           ] })
                         ] })
                       ] })
                     ] }),
-                    !readingOnly && (controlsCollapsed ? compactPanel === "review" : controlVisibility.review) && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "reader-expanded-group", role: "group", "aria-label": tr("reader_review_cards"), style: TOOLBAR_GROUP_STYLE, children: [
+                    !readingOnly && (controlsCollapsed ? compactPanel === "review" : !personal && shown.review) && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "reader-expanded-group", role: "group", "aria-label": tr("reader_review_cards"), style: TOOLBAR_GROUP_STYLE, children: [
                       /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "reader-expanded-heading", children: tr("reader_review_cards") }),
                       /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "reader-expanded-body", children: [
                         hasPdfCard && /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
                           /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: TOOLBAR_STACK_STYLE, children: /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { style: { display: "inline-flex", alignItems: "center", gap: 8, flexWrap: "wrap" }, children: [
-                            /* @__PURE__ */ jsxRuntimeExports.jsxs("button", { onClick: () => window.pycmd(`incremento_pdf_due_review:${cardIdRef.current}:${pageRef.current}`), children: [
-                              "🧠 ",
-                              tr("reader_review_due")
-                            ] }),
-                            /* @__PURE__ */ jsxRuntimeExports.jsxs(
-                              "button",
-                              {
-                                title: tr("reader_review_all_tooltip"),
-                                onClick: () => window.pycmd(`incremento_pdf_review_all:${cardIdRef.current}:${pageRef.current}`),
-                                children: [
-                                  "▶ ",
-                                  tr("reader_review_all")
-                                ]
-                              }
-                            ),
-                            /* @__PURE__ */ jsxRuntimeExports.jsxs("button", { onClick: () => window.pycmd(`incremento_pdf_limit_settings:${cardIdRef.current}`), children: [
-                              "📖 ",
-                              tr("reader_reading_limit")
-                            ] }),
-                            /* @__PURE__ */ jsxRuntimeExports.jsx("button", { onClick: () => window.pycmd(`incremento_pdf_regenerate_cover:${cardIdRef.current}`), children: tr("reader_regenerate_cover") })
+                            toolbarTools.review_due,
+                            toolbarTools.review_all,
+                            toolbarTools.reading_limit,
+                            toolbarTools.regenerate_cover
                           ] }) }),
                           /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: TOOLBAR_SEPARATOR_STYLE }),
                           /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: TOOLBAR_STACK_STYLE, children: [
                             /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: TOOLBAR_LABEL_STYLE, children: tr("reader_cards") }),
                             /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { style: { display: "inline-flex", alignItems: "center", gap: 8, flexWrap: "wrap" }, children: [
-                              /* @__PURE__ */ jsxRuntimeExports.jsx(
-                                "button",
-                                {
-                                  title: tr("reader_open_all_cards"),
-                                  onClick: () => window.pycmd("incremento_open_all_pdf_cards:" + cardIdRef.current),
-                                  children: tr("reader_open_all_in_browser")
-                                }
-                              ),
-                              pageCards.length > 0 && /* @__PURE__ */ jsxRuntimeExports.jsxs(
-                                "button",
-                                {
-                                  title: plural("reader_page_cards_tooltip", pageCards.length),
-                                  onClick: () => window.pycmd("incremento_open_page_cards:" + JSON.stringify(
-                                    pageCards.map((card) => Number(card.note_id || 0)).filter((noteId) => Number.isInteger(noteId) && noteId > 0)
-                                  )),
-                                  style: {
-                                    background: "rgba(74,144,217,0.12)",
-                                    border: "1px solid rgba(74,144,217,0.6)",
-                                    borderRadius: 8,
-                                    color: "rgb(74,144,217)",
-                                    cursor: "pointer",
-                                    padding: "4px 10px",
-                                    fontSize: 12,
-                                    fontWeight: "bold"
-                                  },
-                                  children: [
-                                    "📄 ",
-                                    tr("reader_page_cards_count", { count: pageCards.length })
-                                  ]
-                                }
-                              ),
-                              /* @__PURE__ */ jsxRuntimeExports.jsxs("button", { onClick: () => window.pycmd("incremento_open_add_card"), children: [
-                                "+ ",
-                                tr("reader_add_card")
-                              ] })
+                              toolbarTools.open_all_in_browser,
+                              toolbarTools.page_cards,
+                              toolbarTools.add_card
                             ] })
                           ] }),
                           /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: TOOLBAR_SEPARATOR_STYLE }),
                           /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: TOOLBAR_STACK_STYLE, children: [
                             /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: TOOLBAR_LABEL_STYLE, children: tr("reader_status") }),
-                            /* @__PURE__ */ jsxRuntimeExports.jsxs(
-                              "button",
-                              {
-                                title: tr("reader_finished_tooltip"),
-                                style: {
-                                  background: "transparent",
-                                  border: "1px solid rgba(220,50,50,0.45)",
-                                  borderRadius: 8,
-                                  color: "rgba(220,70,70,0.9)",
-                                  cursor: "pointer",
-                                  padding: "4px 10px",
-                                  fontSize: 12
-                                },
-                                onClick: () => {
-                                  if (window.confirm(tr("reader_finished_confirm"))) {
-                                    window.pycmd("incremento_pdf_finished:" + cardIdRef.current);
-                                  }
-                                },
-                                children: [
-                                  "✓ ",
-                                  tr("reader_finished_reading")
-                                ]
-                              }
-                            )
+                            toolbarTools.finished_reading
                           ] })
                         ] }),
                         !hasPdfCard && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: TOOLBAR_STACK_STYLE, children: [
@@ -15728,87 +16893,7 @@
               ]
             }
           ),
-          showControlChooser && /* @__PURE__ */ jsxRuntimeExports.jsx(
-            "div",
-            {
-              role: "dialog",
-              "aria-modal": "true",
-              "aria-label": tr("reader_customize_pdf_controls"),
-              onClick: () => setShowControlChooser(false),
-              style: {
-                position: "fixed",
-                inset: 0,
-                zIndex: 100,
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                padding: 20,
-                background: "rgba(0,0,0,0.48)"
-              },
-              children: /* @__PURE__ */ jsxRuntimeExports.jsxs(
-                "div",
-                {
-                  onClick: (event) => event.stopPropagation(),
-                  style: {
-                    width: "min(380px, calc(100vw - 40px))",
-                    padding: 18,
-                    borderRadius: 14,
-                    background: "linear-gradient(180deg, rgba(48,48,48,0.99), rgba(27,27,27,0.99))",
-                    border: "1px solid rgba(170,170,170,0.32)",
-                    boxShadow: "0 18px 50px rgba(0,0,0,0.5)",
-                    color: "#f4f4f5"
-                  },
-                  children: [
-                    /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, marginBottom: 14 }, children: [
-                      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { children: [
-                        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { fontSize: 16, fontWeight: 700 }, children: [
-                          " ",
-                          tr("reader_customize_controls")
-                        ] }),
-                        /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: { marginTop: 4, fontSize: 12, color: "rgba(220,220,220,0.68)" }, children: tr("reader_customize_intro") })
-                      ] }),
-                      /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", onClick: () => setShowControlChooser(false), "aria-label": tr("reader_close"), children: "×" })
-                    ] }),
-                    /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: { display: "flex", flexDirection: "column", gap: 8 }, children: CONTROL_GROUPS.filter(([key]) => pdfReaderGroups(readingOnly).includes(key)).map(([key, labelId]) => /* @__PURE__ */ jsxRuntimeExports.jsxs(
-                      "label",
-                      {
-                        style: {
-                          display: "flex",
-                          alignItems: "center",
-                          gap: 10,
-                          padding: "10px 12px",
-                          borderRadius: 9,
-                          background: "rgba(255,255,255,0.05)",
-                          border: "1px solid rgba(255,255,255,0.09)",
-                          cursor: "pointer"
-                        },
-                        children: [
-                          /* @__PURE__ */ jsxRuntimeExports.jsx(
-                            "input",
-                            {
-                              type: "checkbox",
-                              checked: !!controlVisibility[key],
-                              onChange: (event) => setControlVisibility((current) => ({
-                                ...current,
-                                [key]: event.target.checked
-                              }))
-                            }
-                          ),
-                          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: tr(labelId) })
-                        ]
-                      },
-                      key
-                    )) }),
-                    /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 16 }, children: [
-                      /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", onClick: () => setControlVisibility(DEFAULT_CONTROL_VISIBILITY), children: tr("reader_show_all") }),
-                      /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", onClick: () => setShowControlChooser(false), style: { fontWeight: 700 }, children: tr("reader_done") })
-                    ] })
-                  ]
-                }
-              )
-            }
-          ),
-          hasPdfCard && (controlsCollapsed || controlVisibility.annotation) && showBookmarksPanel && /* @__PURE__ */ jsxRuntimeExports.jsxs(
+          hasPdfCard && (controlsCollapsed || personal || shown.annotation) && showBookmarksPanel && /* @__PURE__ */ jsxRuntimeExports.jsxs(
             "div",
             {
               style: {
@@ -15891,338 +16976,266 @@
               ]
             }
           ),
-          hasPdfCard && (controlsCollapsed || controlVisibility.annotation) && showHighlightsPanel && /* @__PURE__ */ jsxRuntimeExports.jsxs(
+          hasPdfCard && (controlsCollapsed || personal || shown.annotation) && showHighlightsPanel && /* @__PURE__ */ jsxRuntimeExports.jsxs(
             "div",
             {
+              className: "pdf-highlights",
+              role: "region",
+              "aria-label": tr("reader_pdf_highlights"),
+              onKeyDown: (event) => {
+                var _a, _b;
+                if (event.key !== "Escape") return;
+                event.preventDefault();
+                event.stopPropagation();
+                if (confirmDeleteId != null) {
+                  (_b = (_a = highlightList.current) == null ? void 0 : _a.querySelector(".remove[aria-expanded=true]")) == null ? void 0 : _b.focus({ preventScroll: true });
+                  setConfirmDeleteId(null);
+                } else closeHighlightPanel();
+              },
               style: {
                 position: "fixed",
                 top: 8,
                 right: 12,
+                zIndex: 60,
                 width: "min(520px, calc(100vw - 24px))",
                 maxHeight: "calc(100vh - var(--pdf-controls-height, 58px) - 24px)",
-                boxSizing: "border-box",
                 overflowY: "auto",
-                background: "rgba(25,25,25,0.97)",
-                border: "1px solid rgba(120,120,120,0.45)",
-                borderRadius: 8,
-                boxShadow: "0 8px 20px rgba(0,0,0,0.35)",
-                padding: 10,
-                zIndex: 60
+                display: "flex",
+                flexDirection: "column",
+                boxSizing: "border-box",
+                background: "#202124",
+                color: "#edf0f4",
+                border: "1px solid #494b50",
+                borderRadius: 10,
+                boxShadow: "0 8px 24px #0006"
               },
               children: [
-                /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }, children: [
-                  /* @__PURE__ */ jsxRuntimeExports.jsx("strong", { style: { fontSize: 13 }, children: tr("reader_pdf_highlights") }),
-                  /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { style: { display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap", justifyContent: "flex-end" }, children: [
+                /* @__PURE__ */ jsxRuntimeExports.jsx("style", { children: `
+            .pdf-highlights { font-size: 13px; overflow-wrap: anywhere; overscroll-behavior: contain; }
+            .pdf-highlights header { padding: 10px 12px; border-bottom: 1px solid #45474d; flex: none; }
+            .pdf-highlights .line { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+            .pdf-highlights button, .pdf-highlights summary {
+              background: transparent; border: 1px solid transparent; border-radius: 6px;
+              color: #cbd1db; font-size: 12px; padding: 5px 7px; cursor: pointer; min-height: 28px;
+              box-sizing: border-box; max-width: 100%;
+            }
+            .pdf-highlights button:hover, .pdf-highlights summary:hover { background: #41444a; color: white; }
+            .pdf-highlights :focus-visible { outline: 2px solid #ffca69; outline-offset: 1px; }
+            .pdf-highlights button:disabled { opacity: .5; cursor: default; }
+            .pdf-highlights button[aria-pressed] { border-color: #50535a; }
+            .pdf-highlights button[aria-pressed=true], .pdf-highlights button.card-action {
+              background: #243f5c; border-color: #4376a8; color: #cce6ff;
+            }
+            .pdf-highlights button[aria-pressed=true]:hover, .pdf-highlights button.card-action:hover { background: #315377; }
+            .pdf-highlights button.link { color: #a4d2ff; }
+            .pdf-highlights button.remove { margin-inline-start: auto; }
+            .pdf-highlights button.remove:hover, .pdf-highlights button.danger { color: #ffb8b8; background: #592e35; }
+            .pdf-highlights article { background: #292b2f; border: 1px solid #404247; border-radius: 8px; padding: 9px 12px; }
+            .pdf-highlights article + article { margin-top: 8px; }
+            .pdf-highlights article[aria-current=true] { border-color: #81bfff; background: #233344; }
+            .pdf-highlights .passage { line-height: 1.55; margin: 6px 0 10px; user-select: text; }
+            .pdf-highlights .annotation { border-inline-start: 2px solid #8bb9e7; color: #bedcff; padding-inline-start: 10px; margin: 8px 0; }
+            .pdf-highlights .entries { padding: 10px; overflow-y: auto; min-height: 90px; overscroll-behavior: contain; }
+            @media (max-height: 560px) {
+              .pdf-highlights .entries { overflow-y: visible; flex: none; }
+            }
+          ` }),
+                /* @__PURE__ */ jsxRuntimeExports.jsxs("header", { children: [
+                  /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "line", children: [
+                    /* @__PURE__ */ jsxRuntimeExports.jsx("strong", { style: { fontSize: 15, marginInlineEnd: "auto" }, children: tr("reader_pdf_highlights") }),
                     /* @__PURE__ */ jsxRuntimeExports.jsx(
                       "button",
                       {
-                        onClick: () => {
-                          var _a;
-                          return (_a = window.pycmd) == null ? void 0 : _a.call(window, "incremento_pdf_annotations");
-                        },
-                        style: { fontSize: 12, padding: "1px 8px" },
-                        children: tr("reader_pdf_sync_title")
-                      }
-                    ),
-                    /* @__PURE__ */ jsxRuntimeExports.jsx(
-                      "button",
-                      {
+                        title: tr("reader_previous_highlight"),
+                        "aria-label": tr("reader_previous_highlight"),
+                        disabled: !highlightsForPanel.length,
                         onClick: () => moveHighlightCursor(-1),
-                        disabled: sortedHighlights.length === 0,
-                        style: { fontSize: 12, padding: "1px 8px" },
-                        children: tr("reader_previous_highlight")
+                        children: "↑"
                       }
                     ),
+                    /* @__PURE__ */ jsxRuntimeExports.jsx("span", { role: "status", "aria-live": "polite", style: { fontVariantNumeric: "tabular-nums" }, children: currentHighlightIndex < 0 ? String(highlightsForPanel.length) : `${currentHighlightIndex + 1} / ${highlightsForPanel.length}` }),
                     /* @__PURE__ */ jsxRuntimeExports.jsx(
                       "button",
                       {
+                        title: tr("reader_next_highlight"),
+                        "aria-label": tr("reader_next_highlight"),
+                        disabled: !highlightsForPanel.length,
                         onClick: () => moveHighlightCursor(1),
-                        disabled: sortedHighlights.length === 0,
-                        style: { fontSize: 12, padding: "1px 8px" },
-                        children: tr("reader_next_highlight")
+                        children: "↓"
                       }
                     ),
-                    /* @__PURE__ */ jsxRuntimeExports.jsx(
-                      "button",
-                      {
-                        onClick: () => setHighlightsScope("all"),
-                        style: {
-                          border: "1px solid rgba(59,130,246,0.55)",
-                          borderRadius: 4,
-                          background: highlightsScope === "all" ? "rgba(59,130,246,0.2)" : "transparent",
-                          color: highlightsScope === "all" ? "rgb(96,165,250)" : "inherit",
-                          cursor: "pointer",
-                          fontSize: 12,
-                          padding: "1px 8px"
-                        },
-                        children: tr("reader_whole_pdf")
-                      }
-                    ),
-                    /* @__PURE__ */ jsxRuntimeExports.jsx(
-                      "button",
-                      {
-                        onClick: () => setHighlightsScope("page"),
-                        style: {
-                          border: "1px solid rgba(59,130,246,0.55)",
-                          borderRadius: 4,
-                          background: highlightsScope === "page" ? "rgba(59,130,246,0.2)" : "transparent",
-                          color: highlightsScope === "page" ? "rgb(96,165,250)" : "inherit",
-                          cursor: "pointer",
-                          fontSize: 12,
-                          padding: "1px 8px"
-                        },
-                        children: tr("reader_this_page")
-                      }
-                    ),
+                    /* @__PURE__ */ jsxRuntimeExports.jsx("button", { ref: closeHighlightsButton, autoFocus: true, "aria-keyshortcuts": "Escape", onClick: closeHighlightPanel, children: tr("reader_close") })
+                  ] }),
+                  /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "line", style: { marginTop: 7 }, children: [
+                    /* @__PURE__ */ jsxRuntimeExports.jsx("button", { "aria-pressed": highlightsScope === "all", onClick: () => setHighlightsScope("all"), children: tr("reader_whole_pdf") }),
+                    /* @__PURE__ */ jsxRuntimeExports.jsx("button", { "aria-pressed": highlightsScope === "page", onClick: () => setHighlightsScope("page"), children: tr("reader_this_page") }),
+                    /* @__PURE__ */ jsxRuntimeExports.jsx("button", { "aria-pressed": highlightsNotesOnly, onClick: () => setHighlightsNotesOnly((value) => !value), children: tr("reader_notes_only") })
+                  ] }),
+                  /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "line", style: { marginTop: 4 }, children: [
                     !readingOnly && /* @__PURE__ */ jsxRuntimeExports.jsx(
                       "button",
                       {
+                        className: "link",
                         onClick: () => window.pycmd("incremento_pdf_hl_bulk_cards"),
-                        disabled: missingCardHighlightCount === 0,
-                        style: {
-                          border: "1px solid rgba(59,130,246,0.55)",
-                          borderRadius: 4,
-                          background: missingCardHighlightCount > 0 ? "rgba(59,130,246,0.2)" : "transparent",
-                          color: missingCardHighlightCount > 0 ? "rgb(96,165,250)" : "rgba(229,231,235,0.45)",
-                          cursor: missingCardHighlightCount > 0 ? "pointer" : "default",
-                          fontSize: 12,
-                          padding: "1px 8px"
-                        },
-                        title: missingCardHighlightCount > 0 ? plural("reader_create_missing_tooltip", missingCardHighlightCount) : tr("reader_no_unlinked_highlights"),
+                        disabled: !missingCardHighlightCount,
+                        title: missingCardHighlightCount ? plural("reader_create_missing_tooltip", missingCardHighlightCount) : tr("reader_no_unlinked_highlights"),
                         children: tr("reader_create_missing_cards", { count: missingCardHighlightCount })
                       }
                     ),
-                    /* @__PURE__ */ jsxRuntimeExports.jsx(
-                      "button",
-                      {
-                        onClick: () => setHighlightsNotesOnly((value) => !value),
-                        style: {
-                          border: "1px solid rgba(59,130,246,0.55)",
-                          borderRadius: 4,
-                          background: highlightsNotesOnly ? "rgba(59,130,246,0.2)" : "transparent",
-                          color: highlightsNotesOnly ? "rgb(96,165,250)" : "inherit",
-                          cursor: "pointer",
-                          fontSize: 12,
-                          padding: "1px 8px"
-                        },
-                        children: tr("reader_notes_only")
-                      }
-                    ),
-                    /* @__PURE__ */ jsxRuntimeExports.jsx(
-                      "button",
-                      {
-                        onClick: () => setShowHighlightsPanel(false),
-                        style: {
-                          border: "1px solid rgba(140,140,140,0.5)",
-                          borderRadius: 4,
-                          background: "transparent",
-                          color: "inherit",
-                          cursor: "pointer",
-                          fontSize: 12,
-                          padding: "1px 8px"
-                        },
-                        children: tr("reader_close")
-                      }
-                    )
-                  ] })
-                ] }),
-                /* @__PURE__ */ jsxRuntimeExports.jsx(
-                  "button",
-                  {
-                    type: "button",
-                    className: "incremento-pdf-highlight-controls-toggle",
-                    title: tr("reader_highlight_controls_hint"),
-                    onClick: () => {
-                      setShowHighlightControls((value) => !value);
-                      deactivateHighlightResize();
-                      setHighlightColorPopover(null);
-                      hideHighlightNote();
-                      setFocusedHighlightId(null);
-                      setShowHighlightsPanel(false);
-                    },
-                    style: { fontSize: 12, padding: "4px 8px", marginBottom: 8 },
-                    children: tr(showHighlightControls ? "reader_hide_highlight_controls" : "reader_show_highlight_controls")
-                  }
-                ),
-                highlightsForPanel.length > 50 && /* @__PURE__ */ jsxRuntimeExports.jsxs("nav", { style: { display: "flex", gap: 12, marginBottom: 8 }, children: [
-                  /* @__PURE__ */ jsxRuntimeExports.jsx(
-                    "button",
-                    {
-                      type: "button",
-                      disabled: highlightPanelPage.start === 0,
-                      onClick: () => setHighlightPanelOffset(highlightPanelPage.previous),
-                      children: tr("reader_previous_page")
-                    }
-                  ),
-                  /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { role: "status", "aria-live": "polite", children: [
-                    highlightPanelPage.start + 1,
-                    "–",
-                    highlightPanelPage.end,
-                    " / ",
-                    highlightsForPanel.length
-                  ] }),
-                  /* @__PURE__ */ jsxRuntimeExports.jsx(
-                    "button",
-                    {
-                      type: "button",
-                      disabled: highlightPanelPage.end === highlightsForPanel.length,
-                      onClick: () => setHighlightPanelOffset(highlightPanelPage.next),
-                      children: tr("reader_next_page")
-                    }
-                  )
-                ] }),
-                highlightsForPanel.length === 0 ? /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: { fontSize: 12, opacity: 0.75 }, children: highlightsNotesOnly ? highlightsScope === "page" ? tr("reader_no_highlight_notes_page") : tr("reader_no_highlight_notes") : tr("reader_no_highlights") }) : /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: { display: "flex", flexDirection: "column", gap: 6 }, children: highlightsForPanel.slice(highlightPanelPage.start, highlightPanelPage.end).map((hl) => {
-                  const note = String(hl.note || "").trim();
-                  const hasNote = hasAnnotationNote(hl);
-                  const excerpt = String(hl.text || tr("reader_no_text")).trim();
-                  const linkedNoteId = Number(hl.linked_note_id || 0);
-                  const hasLinkedCard = Number.isInteger(linkedNoteId) && linkedNoteId > 0;
-                  const isActive = String(hl.id || "") === String(activeHighlightId || "");
-                  return /* @__PURE__ */ jsxRuntimeExports.jsxs(
-                    "button",
-                    {
-                      onClick: () => jumpToHighlight(hl, { closePanel: true }),
-                      style: {
-                        textAlign: "left",
-                        border: isActive ? "1px solid rgba(96,165,250,0.75)" : "1px solid rgba(90,90,90,0.55)",
-                        borderRadius: 6,
-                        background: isActive ? "rgba(30,58,138,0.32)" : "rgba(35,35,35,0.75)",
-                        color: "inherit",
-                        cursor: "pointer",
-                        padding: "8px 10px"
-                      },
-                      title: tr("reader_go_to_page", { page: hl.page || 1 }),
-                      children: [
-                        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 3 }, children: [
-                          /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { style: { display: "inline-flex", alignItems: "center", gap: 6, fontSize: 11, opacity: 0.9 }, children: [
-                            /* @__PURE__ */ jsxRuntimeExports.jsx(
-                              "span",
-                              {
-                                style: {
-                                  width: 10,
-                                  height: 10,
-                                  borderRadius: 999,
-                                  background: highlightSolidColor(hl.color),
-                                  border: "1px solid rgba(255,255,255,0.35)",
-                                  display: "inline-block",
-                                  flexShrink: 0
-                                }
-                              }
-                            ),
-                            /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: tr("reader_page_number", { page: hl.page || 1 }) })
-                          ] }),
-                          !readingOnly && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { display: "inline-flex", alignItems: "center", gap: 6, marginLeft: "auto", fontSize: 11 }, children: /* @__PURE__ */ jsxRuntimeExports.jsx(
-                            "span",
-                            {
-                              style: {
-                                color: hasLinkedCard ? "rgb(147,197,253)" : "rgba(229,231,235,0.72)",
-                                fontWeight: 700
-                              },
-                              children: hasLinkedCard ? tr("reader_preview_card") : tr("reader_create_card")
-                            }
-                          ) })
-                        ] }),
-                        hl.color !== "snapshot" && /* @__PURE__ */ jsxRuntimeExports.jsx(
+                    /* @__PURE__ */ jsxRuntimeExports.jsxs("details", { style: { marginInlineStart: "auto" }, children: [
+                      /* @__PURE__ */ jsxRuntimeExports.jsx("summary", { children: tr("reader_pdf_tools") }),
+                      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "line", children: [
+                        /* @__PURE__ */ jsxRuntimeExports.jsx("button", { onClick: () => {
+                          var _a;
+                          return (_a = window.pycmd) == null ? void 0 : _a.call(window, "incremento_pdf_annotations");
+                        }, children: tr("reader_pdf_sync_title") }),
+                        /* @__PURE__ */ jsxRuntimeExports.jsx(
                           "button",
                           {
-                            type: "button",
-                            title: tr("reader_choose_annotation_color"),
-                            "aria-label": tr("reader_choose_annotation_color"),
-                            onClick: (e) => {
-                              e.stopPropagation();
-                              openHighlightColorPicker(hl);
+                            className: "incremento-pdf-highlight-controls-toggle",
+                            title: tr("reader_highlight_controls_hint"),
+                            onClick: () => {
+                              setShowHighlightControls((value) => !value);
+                              deactivateHighlightResize();
+                              setHighlightColorPopover(null);
+                              hideHighlightNote();
+                              setFocusedHighlightId(null);
+                              closeHighlightPanel();
                             },
-                            children: tr("reader_choose_annotation_color")
+                            children: tr(showHighlightControls ? "reader_hide_highlight_controls" : "reader_show_highlight_controls")
                           }
-                        ),
-                        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 6 }, children: [
-                          !readingOnly && /* @__PURE__ */ jsxRuntimeExports.jsx(
+                        )
+                      ] })
+                    ] })
+                  ] }),
+                  highlightsForPanel.length > 50 && /* @__PURE__ */ jsxRuntimeExports.jsxs("nav", { className: "line", style: { justifyContent: "space-between" }, children: [
+                    /* @__PURE__ */ jsxRuntimeExports.jsx("button", { disabled: !highlightPanelPage.start, onClick: () => setHighlightPanelOffset(highlightPanelPage.previous), children: tr("reader_previous_page") }),
+                    /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { children: [
+                      highlightPanelPage.start + 1,
+                      "–",
+                      highlightPanelPage.end,
+                      " / ",
+                      highlightsForPanel.length
+                    ] }),
+                    /* @__PURE__ */ jsxRuntimeExports.jsx("button", { disabled: highlightPanelPage.end === highlightsForPanel.length, onClick: () => setHighlightPanelOffset(highlightPanelPage.next), children: tr("reader_next_page") })
+                  ] })
+                ] }),
+                /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "entries", ref: highlightList, children: [
+                  !highlightsForPanel.length && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { role: "status", style: { padding: 10 }, children: [
+                    highlightsNotesOnly ? highlightsScope === "page" ? tr("reader_no_highlight_notes_page") : tr("reader_no_highlight_notes") : tr(highlightsScope === "page" ? "reader_empty_highlight_page" : "reader_no_highlights"),
+                    sortedHighlights.length > 0 && /* @__PURE__ */ jsxRuntimeExports.jsx("div", { children: /* @__PURE__ */ jsxRuntimeExports.jsx("button", { className: "link", onClick: () => {
+                      setHighlightsScope("all");
+                      setHighlightsNotesOnly(false);
+                    }, children: tr("reader_reset_filters") }) })
+                  ] }),
+                  highlightsForPanel.slice(highlightPanelPage.start, highlightPanelPage.end).map((hl) => {
+                    var _a;
+                    const note = String(hl.note || "").trim();
+                    const hasNote = hasAnnotationNote(hl);
+                    const excerpt = String(hl.text || tr("reader_no_text")).trim();
+                    const linkedNoteId = Number(hl.linked_note_id || 0);
+                    const hasLinkedCard = Number.isInteger(linkedNoteId) && linkedNoteId > 0;
+                    const isActive = String(hl.id || "") === String(activeHighlightId || "");
+                    const preview = hl.color === "snapshot" && (previewMaxPage != null && hl.page > previewMaxPage ? tr("reader_link_preview_limit") : pdfDocRef.current && renderInfo.cardId === cardIdRef.current ? /* @__PURE__ */ jsxRuntimeExports.jsx(
+                      PdfSnapshotPreview,
+                      {
+                        doc: pdfDocRef.current,
+                        page: hl.page,
+                        rect: (_a = hl.rects) == null ? void 0 : _a[0],
+                        tr
+                      },
+                      contentsGenerationRef.current
+                    ) : tr("reader_link_preview_loading"));
+                    const expanded = expandedExcerpts.has(hl.id);
+                    const long = excerpt.length > 360;
+                    const annotation = hasNote && /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "annotation", children: /* @__PURE__ */ jsxRuntimeExports.jsx(AnnotationNote, { note, html: hl.note_html, onOpenLink: (url) => window.pycmd(
+                      "incremento_pdf_open_link:" + JSON.stringify({ cardId: cardIdRef.current, url })
+                    ) }) });
+                    return /* @__PURE__ */ jsxRuntimeExports.jsxs("article", { "aria-current": isActive ? "true" : void 0, children: [
+                      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "line", children: [
+                        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: {
+                          width: 10,
+                          height: 10,
+                          borderRadius: "50%",
+                          background: highlightSolidColor(hl.color),
+                          border: "1px solid #ffffff55"
+                        } }),
+                        /* @__PURE__ */ jsxRuntimeExports.jsx("button", { className: "link", onClick: () => jumpToHighlight(hl, { closePanel: true }), children: tr("reader_go_to_page", { page: hl.page || 1 }) }),
+                        hl.color === "snapshot" && typeof preview !== "string" && /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { children: [
+                          tr("reader_snapshot"),
+                          " · ",
+                          tr("reader_zoom_in")
+                        ] })
+                      ] }),
+                      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "passage", children: [
+                        highlightsNotesOnly && annotation,
+                        preview || /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+                          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { dir: "auto", children: long && !expanded ? excerpt.slice(0, 360).replace(/[\uD800-\uDBFF]$/, "").trimEnd() + "…" : excerpt }),
+                          long && /* @__PURE__ */ jsxRuntimeExports.jsx(
                             "button",
                             {
-                              title: hasLinkedCard ? tr("reader_preview_linked_card") : tr("reader_prefill_card"),
-                              onClick: (e) => {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                if (hasLinkedCard) {
-                                  window.pycmd(`incremento_open_card:${linkedNoteId}`);
-                                  return;
-                                }
-                                window.pycmd("incremento_pdf_hl_card:" + JSON.stringify({ id: hl.id }));
-                              },
-                              style: {
-                                border: "1px solid rgba(74,144,217,0.55)",
-                                borderRadius: 4,
-                                background: "rgba(74,144,217,0.12)",
-                                color: "rgba(147,197,253,0.95)",
-                                cursor: "pointer",
-                                fontSize: 11,
-                                padding: "1px 7px",
-                                flexShrink: 0
-                              },
-                              children: hasLinkedCard ? tr("reader_preview_card") : tr("reader_create_card")
-                            }
-                          ),
-                          /* @__PURE__ */ jsxRuntimeExports.jsx(
-                            "button",
-                            {
-                              title: hasNote ? tr("reader_edit_note_tooltip") : tr("reader_add_note_tooltip"),
-                              onClick: (e) => {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                editHighlightNote(hl.id);
-                              },
-                              style: {
-                                border: "1px solid rgba(74,144,217,0.55)",
-                                borderRadius: 4,
-                                background: "rgba(74,144,217,0.12)",
-                                color: "rgba(147,197,253,0.95)",
-                                cursor: "pointer",
-                                fontSize: 11,
-                                padding: "1px 7px",
-                                flexShrink: 0
-                              },
-                              children: hasNote ? tr("reader_edit_note") : tr("reader_add_note")
-                            }
-                          ),
-                          /* @__PURE__ */ jsxRuntimeExports.jsx(
-                            "button",
-                            {
-                              title: tr("reader_delete_highlight"),
-                              onClick: (e) => {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                deleteHighlight(hl.id);
-                              },
-                              style: {
-                                border: "1px solid rgba(220,70,70,0.55)",
-                                borderRadius: 4,
-                                background: "rgba(220,70,70,0.12)",
-                                color: "rgba(248,113,113,0.95)",
-                                cursor: "pointer",
-                                fontSize: 11,
-                                padding: "1px 7px",
-                                flexShrink: 0
-                              },
-                              children: tr("reader_delete")
+                              className: "link",
+                              "aria-expanded": expanded,
+                              onClick: () => setExpandedExcerpts((previous) => {
+                                const next = new Set(previous);
+                                if (next.has(hl.id)) next.delete(hl.id);
+                                else next.add(hl.id);
+                                return next;
+                              }),
+                              children: tr(expanded ? "reader_show_less" : "reader_show_more")
                             }
                           )
                         ] }),
-                        hasNote && highlightsNotesOnly ? /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
-                          /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: { fontSize: 12, lineHeight: 1.35, color: "rgb(191,219,254)" }, children: /* @__PURE__ */ jsxRuntimeExports.jsx(AnnotationNote, { note, html: hl.note_html, onOpenLink: (url) => window.pycmd(
-                            "incremento_pdf_open_link:" + JSON.stringify({ cardId: cardIdRef.current, url })
-                          ) }) }),
-                          /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: { fontSize: 11, lineHeight: 1.35, color: "rgba(229,231,235,0.72)", marginTop: 6 }, children: tr("reader_highlight_excerpt", { excerpt }) })
-                        ] }) : /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
-                          /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: { fontSize: 12, lineHeight: 1.35 }, children: excerpt }),
-                          hasNote && /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: { fontSize: 12, lineHeight: 1.35, color: "rgb(147,197,253)", marginTop: 6 }, children: /* @__PURE__ */ jsxRuntimeExports.jsx(AnnotationNote, { note, html: hl.note_html, onOpenLink: (url) => window.pycmd(
-                            "incremento_pdf_open_link:" + JSON.stringify({ cardId: cardIdRef.current, url })
-                          ) }) })
-                        ] })
-                      ]
-                    },
-                    hl.id
-                  );
-                }) })
+                        !highlightsNotesOnly && annotation
+                      ] }),
+                      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "line", children: [
+                        !readingOnly && /* @__PURE__ */ jsxRuntimeExports.jsx(
+                          "button",
+                          {
+                            className: "card-action",
+                            title: tr(hasLinkedCard ? "reader_preview_linked_card" : "reader_prefill_card"),
+                            onClick: () => window.pycmd(hasLinkedCard ? `incremento_open_card:${linkedNoteId}` : "incremento_pdf_hl_card:" + JSON.stringify({ id: hl.id })),
+                            children: tr(hasLinkedCard ? "reader_preview_card" : "reader_create_card")
+                          }
+                        ),
+                        /* @__PURE__ */ jsxRuntimeExports.jsx(
+                          "button",
+                          {
+                            title: tr(hasNote ? "reader_edit_note_tooltip" : "reader_add_note_tooltip"),
+                            onClick: () => editHighlightNote(hl.id),
+                            children: tr(hasNote ? "reader_edit_note" : "reader_add_note")
+                          }
+                        ),
+                        hl.color !== "snapshot" && /* @__PURE__ */ jsxRuntimeExports.jsx(
+                          "button",
+                          {
+                            title: tr("reader_choose_annotation_color"),
+                            "aria-label": tr("reader_choose_annotation_color"),
+                            onClick: () => openHighlightColorPicker(hl),
+                            children: tr("reader_color")
+                          }
+                        ),
+                        /* @__PURE__ */ jsxRuntimeExports.jsx(
+                          "button",
+                          {
+                            className: "remove",
+                            "aria-expanded": confirmDeleteId === hl.id,
+                            onClick: () => setConfirmDeleteId(confirmDeleteId === hl.id ? null : hl.id),
+                            children: tr(confirmDeleteId === hl.id ? "reader_cancel" : "reader_delete")
+                          }
+                        )
+                      ] }),
+                      confirmDeleteId === hl.id && /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "line", style: { marginTop: 6, justifyContent: "flex-end" }, children: /* @__PURE__ */ jsxRuntimeExports.jsx("button", { className: "danger", onClick: (event) => {
+                        var _a2;
+                        const row = event == null ? void 0 : event.currentTarget.closest("article");
+                        const neighbor = (row == null ? void 0 : row.nextElementSibling) || (row == null ? void 0 : row.previousElementSibling);
+                        (_a2 = (neighbor == null ? void 0 : neighbor.querySelector("button")) || closeHighlightsButton.current) == null ? void 0 : _a2.focus({ preventScroll: true });
+                        setConfirmDeleteId(null);
+                        deleteHighlight(hl.id);
+                      }, children: tr("reader_delete_highlight") }) })
+                    ] }, hl.id);
+                  })
+                ] })
               ]
             }
           ),
@@ -16381,7 +17394,7 @@
               documentToken: contentsGenerationRef.current,
               snapshotMode,
               disabled: !!resizingHighlightId,
-              maxPage: limitEnabled && limitMode !== "warning" && !overrideEnabled && allowedMaxPage != null ? Math.max(page, allowedMaxPage) : null,
+              maxPage: previewMaxPage,
               pageLabels,
               appearance: pageAppearance,
               tr,
@@ -16546,7 +17559,10 @@
                       language,
                       textLayerRef,
                       renderInfo,
-                      onTextClick: activateHighlightAtClientPoint
+                      onTextClick: activateHighlightAtClientPoint,
+                      controlsRef,
+                      markColor: hlColor,
+                      onMarkSelection: showHighlightControls ? () => makeHighlight(window.getSelection(), hlColor) : null
                     }
                   ),
                   /* @__PURE__ */ jsxRuntimeExports.jsx(
@@ -16739,7 +17755,7 @@
             disableStream: true
           } : { url },
           isEvalSupported: false,
-          canvasMaxAreaInBytes: 32 * 1024 * 1024
+          canvasMaxAreaInBytes: PDF_IMAGE_CANVAS_BYTES
         });
         try {
           const loaded = await task.promise;
@@ -17128,11 +18144,16 @@
     const [config, setConfig] = reactExports.useState(null);
     const [generation, setGeneration] = reactExports.useState(0);
     reactExports.useEffect(() => {
-      const start = (data) => {
-        const { pending, highlights } = sharedPdfReaderStartup(data);
+      let current;
+      const setSource = (data) => {
         window._pdfWorkerSrc = data.worker;
         window._pdfFileUrl = data.url;
         window._incPdfByteRange = data.byte_range || null;
+      };
+      const start = (data) => {
+        const { pending, highlights } = sharedPdfReaderStartup(data);
+        current = data;
+        setSource(data);
         window._incPdfHighlights = highlights;
         window._pdfNativeHighlightsVisible = data.native_highlights_visible === true;
         window._incPdfPending = pending;
@@ -17141,6 +18162,23 @@
       };
       window.incrementoReferenceStart = start;
       window.incrementoReferenceReload = start;
+      window.incrementoReferenceRefresh = (data) => {
+        var _a, _b;
+        if (!current) {
+          start(data);
+          return;
+        }
+        if (data.card_id !== current.card_id || data.filename !== current.filename) return;
+        const highlights = data.highlights || [];
+        const nativeHighlightsVisible = data.native_highlights_visible === true;
+        setSource(data);
+        if (((_a = window._incPdfPending) == null ? void 0 : _a.cardId) === data.card_id) {
+          window._incPdfHighlights = highlights;
+          window._pdfNativeHighlightsVisible = nativeHighlightsVisible;
+        } else if (!((_b = window.incrementoPdfRefresh) == null ? void 0 : _b.call(window, { cardId: data.card_id, highlights, nativeHighlightsVisible }))) {
+          start(data);
+        }
+      };
       if (window._incReferencePending) {
         start(window._incReferencePending);
         window._incReferencePending = null;
@@ -17148,21 +18186,25 @@
       return () => {
         delete window.incrementoReferenceStart;
         delete window.incrementoReferenceReload;
+        delete window.incrementoReferenceRefresh;
       };
     }, []);
     if (!config) return null;
     const tr = createReaderLanguage(config.locale, config.custom_language).tr;
-    const send = (action) => {
+    const send = (action, location) => {
       var _a;
-      return (_a = window.incrementoReferenceCommand) == null ? void 0 : _a.call(window, { action });
+      return (_a = window.incrementoReferenceCommand) == null ? void 0 : _a.call(window, { action, ...location });
     };
-    return /* @__PURE__ */ jsxRuntimeExports.jsx(PdfViewer, { readingOnly: true, referenceControls: ({ ready }) => /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+    return /* @__PURE__ */ jsxRuntimeExports.jsx(PdfViewer, { readingOnly: true, referenceControls: ({ ready, copyLocation }) => /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
       /* @__PURE__ */ jsxRuntimeExports.jsx(
         "button",
         {
           disabled: !ready,
           onMouseDown: (event) => event.preventDefault(),
-          onClick: () => send("copy"),
+          onClick: () => {
+            const location = copyLocation();
+            if (location) send("copy", location);
+          },
           children: tr("reader_copy_link_to_place")
         }
       ),
@@ -17171,8 +18213,34 @@
       /* @__PURE__ */ jsxRuntimeExports.jsx("button", { onClick: () => send("close"), children: tr("reader_close") })
     ] }) }, generation);
   }
+  const CONTROL = 'button, [role="button"], [role="menuitem"], [role="tab"], input[type="button"], input[type="submit"]';
+  function installButtonHoverHelp(root, { enabled, formatShortcut = (description, shortcut) => `${description} (${shortcut})` }) {
+    const titles = /* @__PURE__ */ new WeakMap();
+    const updateTitle = (event) => {
+      var _a, _b;
+      const control = (_b = (_a = event.target).closest) == null ? void 0 : _b.call(_a, CONTROL);
+      if (!control || !root.contains(control)) return;
+      const currentTitle = control.getAttribute("title");
+      const previous = titles.get(control);
+      const authoredTitle = (previous == null ? void 0 : previous.generated) === currentTitle ? previous.authored : currentTitle;
+      const description = (control.getAttribute("data-hover-description") || authoredTitle || control.getAttribute("aria-description") || control.getAttribute("aria-label") || control.tagName === "INPUT" && control.value || control.textContent || "").trim();
+      const shortcut = control.getAttribute("data-hover-shortcut") || control.getAttribute("aria-keyshortcuts");
+      const generated = !enabled() ? "" : shortcut && description ? formatShortcut(description, shortcut) : description;
+      if (generated !== currentTitle) {
+        control.setAttribute("title", generated);
+        titles.set(control, { authored: authoredTitle, generated });
+      }
+    };
+    root.addEventListener("pointerover", updateTitle, true);
+    root.addEventListener("focusin", updateTitle, true);
+    return () => {
+      root.removeEventListener("pointerover", updateTitle, true);
+      root.removeEventListener("focusin", updateTitle, true);
+    };
+  }
   const container = document.getElementById("pdf-react-root");
   if (container) {
+    installButtonHoverHelp(container, { enabled: () => window._incButtonHoverHelpEnabled !== false });
     const reference = new URLSearchParams(window.location.search).get("reference");
     clientExports.createRoot(container).render(reference === "reader" ? /* @__PURE__ */ jsxRuntimeExports.jsx(SharedReferencePdfViewer, {}) : reference === "1" ? /* @__PURE__ */ jsxRuntimeExports.jsx(ReferencePdfViewer, {}) : /* @__PURE__ */ jsxRuntimeExports.jsx(PdfViewer, {}));
   }

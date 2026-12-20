@@ -12,7 +12,7 @@ try:
     from .mcp_content_operations import McpContentOperations
     from .mcp_anki import AnkiToolError
     from .mcp_undo import atomic_bytes, encoded
-    from .export_bundle import should_skip_user_file, snapshot_database
+    from .export_bundle import should_skip_user_file, snapshot_profile_database
 except ImportError:
     import db
     import paths
@@ -20,7 +20,7 @@ except ImportError:
     from mcp_content_operations import McpContentOperations
     from mcp_anki import AnkiToolError
     from mcp_undo import atomic_bytes, encoded
-    from export_bundle import should_skip_user_file, snapshot_database
+    from export_bundle import should_skip_user_file, snapshot_profile_database
 
 
 def backup_operations(schema, text, patch):
@@ -125,6 +125,7 @@ class McpBackupOperations(McpContentOperations):
 
         root = paths.get_user_files_dir(self.addon_dir, self.profile)
         db.get_connection(self.addon_dir, self.profile)
+        stats_path = paths.get_stats_path(self.addon_dir, self.profile)
         selected = []
         total = 0
         for source in root.rglob("*"):
@@ -135,7 +136,10 @@ class McpBackupOperations(McpContentOperations):
                 or str(relative) in {"incremento.db", "incremento.db-wal", "incremento.db-shm"}
             ):
                 continue
-            raw = self._bounded_bytes(checkpoint.checked_path(source), checkpoint.MAX_FILE)
+            source = checkpoint.checked_path(source)
+            if source == stats_path:
+                continue
+            raw = self._bounded_bytes(source, checkpoint.MAX_FILE)
             total += len(raw)
             selected.append((source, relative))
             if total > checkpoint.MAX_TOTAL or len(selected) > checkpoint.MAX_FILES:
@@ -152,7 +156,19 @@ class McpBackupOperations(McpContentOperations):
                 ),
                 limit=ExportLimit(whole_collection={}),
             )
-            database = snapshot_database(paths.get_db_path(self.addon_dir, self.profile), temporary / "incremento.db")
+            staged_stats = temporary / stats_path.name
+
+            def copy_stats(source, destination):
+                if len(selected) >= checkpoint.MAX_FILES:
+                    raise AnkiToolError("Full backup exceeds the bounded export budget.")
+                limit = min(checkpoint.MAX_FILE, checkpoint.MAX_TOTAL - total)
+                destination.write_bytes(self._bounded_bytes(checkpoint.checked_path(source), limit))
+
+            database = snapshot_profile_database(
+                self.addon_dir, self.profile, temporary / "incremento.db", staged_stats, copy_stats=copy_stats,
+            )
+            if staged_stats.is_file():
+                selected.append((staged_stats, stats_path.relative_to(root)))
             output = temporary / "backup.zip"
             with ZipFile(output, "w", ZIP_DEFLATED) as archive:
                 archive.write(package, "anki/all_decks.apkg")

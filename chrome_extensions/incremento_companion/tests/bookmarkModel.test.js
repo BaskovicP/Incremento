@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import {
   DEFAULT_PRIORITY,
+  bookmarkImportItem,
   buildBookmarkItems,
   buildBookmarkTreeIndex,
   bookmarkSelectionPrefix,
@@ -185,6 +186,26 @@ test("updateBookmarkItem applies targeted updates", () => {
   assert.equal(updated["12"].title, "Updated PDF");
   assert.equal(updated["12"].tagsText, "anki pdf");
   assert.equal(items["12"].title, "Spec PDF");
+});
+
+test("import snapshots use the active unblurred title and preserve every other import field", () => {
+  const item = {...buildBookmarkItems(makeTree())["12"], priority: 17.1234, tagsText: "math, notes"};
+  const expected = {id: "12", url: item.url, kind: "pdf", priority: 17.1234, tags: ["math", "notes"]};
+  for (const [draft, title] of [
+    [{id: "12", value: "  Zebra notes  "}, "Zebra notes"],
+    [{id: "12", value: " "}, "Untitled bookmark"],
+    [{id: "21", value: "Other title"}, item.title],
+    [null, item.title],
+  ]) {
+    assert.deepEqual(bookmarkImportItem(item, draft), {...expected, title});
+  }
+});
+
+test("the selected import list follows the chosen locale's collation", () => {
+  const nodes = ["čaj", "cesta", "ćuk"].map(title => ({id: title, title, url: "https://example.test"}));
+  const items = setSelectedForIds(buildBookmarkItems(nodes), nodes.map(node => node.id), true);
+  assert.deepEqual(getSelectedItems(items, "hr").map(item => item.title), ["cesta", "čaj", "ćuk"]);
+  assert.deepEqual(getSelectedItems(items, "en").map(item => item.title), ["čaj", "cesta", "ćuk"]);
 });
 
 test("parseTags normalizes whitespace, commas, and duplicates", () => {

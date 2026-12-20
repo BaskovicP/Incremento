@@ -2457,3 +2457,6 @@ msgstr "打开写作…"
 #. Writing tabs
 msgid "writing_tab_limit"
 msgstr "最多可同时打开 {count} 个写作标签页。请先关闭一个标签页再打开其他草稿。"
+
+msgid "hover_remove_tag_group"
+msgstr "移除此标签组"

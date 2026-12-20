@@ -917,7 +917,7 @@ def _restore_editor_progress(progress: dict) -> None:
     editor.setTextCursor(cursor)
 
     max_block = max(0, int(document.blockCount()) - 1)
-    bookmark_block = int(progress.get("bookmark_block_number", -1) or -1)
+    bookmark_block = int(progress.get("bookmark_block_number", -1))
     if not configured_writing_restore_bookmark():
         bookmark_block = -1
     if bookmark_block > max_block:
@@ -1349,8 +1349,11 @@ def _refresh_writing_preview_snapshot() -> None:
 
 
 def _on_editor_text_changed() -> None:
+    global _writing_save_serial
     if _writing_dock is None or _loading_editor or not _current_writing_relpath:
         return
+    # A completed worker save may be waiting in the UI queue while the user types.
+    _writing_save_serial += 1
     _writing_dock._workspace_dirty = True
     _writing_dock._preview_timer.start()
     _set_status(t("writing_saving"))
@@ -1571,24 +1574,38 @@ def _style_writing_workspace(root) -> None:
     """)
 
 
+_WRITING_SHORTCUTS = {
+    "writing_heading_one": "Alt+1",
+    "writing_bold": "Ctrl+B",
+    "writing_italic": "Ctrl+I",
+    "writing_wrap": "Alt+L",
+    "writing_set_marker": "Alt+M",
+    "writing_jump": "Alt+J",
+    "writing_clear": "Alt+Shift+M",
+    "writing_insert_link": "Ctrl+K",
+    "writing_smaller_text": "Ctrl+-",
+    "writing_larger_text": "Ctrl+=",
+}
+
+
 def _add_editor_shortcuts(dock) -> None:
     shortcuts = [
-        ("Ctrl+=", lambda: _adjust_font_scale(0.1)),
-        ("Ctrl+-", lambda: _adjust_font_scale(-0.1)),
+        (_WRITING_SHORTCUTS["writing_larger_text"], lambda: _adjust_font_scale(0.1)),
+        (_WRITING_SHORTCUTS["writing_smaller_text"], lambda: _adjust_font_scale(-0.1)),
         ("Meta+=", lambda: _adjust_font_scale(0.1)),
         ("Meta+-", lambda: _adjust_font_scale(-0.1)),
-        ("Alt+1", lambda: _apply_markdown_transform("h1")),
+        (_WRITING_SHORTCUTS["writing_heading_one"], lambda: _apply_markdown_transform("h1")),
         ("Alt+B", lambda: _apply_markdown_transform("bold")),
         ("Alt+I", lambda: _apply_markdown_transform("italic")),
-        ("Alt+L", _toggle_wrap),
-        ("Alt+M", _move_marker_to_cursor),
-        ("Alt+J", _jump_to_marker),
-        ("Alt+Shift+M", _clear_marker),
-        ("Ctrl+B", lambda: _apply_markdown_transform("bold")),
+        (_WRITING_SHORTCUTS["writing_wrap"], _toggle_wrap),
+        (_WRITING_SHORTCUTS["writing_set_marker"], _move_marker_to_cursor),
+        (_WRITING_SHORTCUTS["writing_jump"], _jump_to_marker),
+        (_WRITING_SHORTCUTS["writing_clear"], _clear_marker),
+        (_WRITING_SHORTCUTS["writing_bold"], lambda: _apply_markdown_transform("bold")),
         ("Meta+B", lambda: _apply_markdown_transform("bold")),
-        ("Ctrl+I", lambda: _apply_markdown_transform("italic")),
+        (_WRITING_SHORTCUTS["writing_italic"], lambda: _apply_markdown_transform("italic")),
         ("Meta+I", lambda: _apply_markdown_transform("italic")),
-        ("Ctrl+K", _insert_writing_reference),
+        (_WRITING_SHORTCUTS["writing_insert_link"], _insert_writing_reference),
         ("Meta+K", _insert_writing_reference),
         ("Ctrl+J", lambda: dock._source_margin.preview_at_cursor()),
         ("Meta+J", lambda: dock._source_margin.preview_at_cursor()),
@@ -1707,6 +1724,8 @@ def _build_writing_dock():
 
     def menu_action(menu, key, callback, *, checkable=False):
         action = menu.addAction(t(key))
+        if key in _WRITING_SHORTCUTS:
+            action.setProperty("incrementoHoverShortcut", _WRITING_SHORTCUTS[key])
         action.setCheckable(checkable)
         qconnect(action.triggered, lambda *_args: callback())
         return action
@@ -1760,6 +1779,8 @@ def _build_writing_dock():
     for label, kind, key in (("B", "bold", "writing_bold"), ("I", "italic", "writing_italic"),
                              ("S", "strike", "writing_strike")):
         button = _build_button(label, lambda kind=kind: _apply_markdown_transform(kind), tooltip_text=t(key))
+        if key in _WRITING_SHORTCUTS:
+            button.setProperty("incrementoHoverShortcut", _WRITING_SHORTCUTS[key])
         button.setObjectName(f"writing_{kind}")
         font = button.font()
         font.setBold(kind == "bold")
@@ -1768,7 +1789,9 @@ def _build_writing_dock():
         button.setFont(font)
         toolbar.addWidget(button)
     toolbar_separator()
-    toolbar.addWidget(_build_button(t("writing_insert_link"), _insert_writing_reference))
+    link_btn = _build_button(t("writing_insert_link"), _insert_writing_reference)
+    link_btn.setProperty("incrementoHoverShortcut", _WRITING_SHORTCUTS["writing_insert_link"])
+    toolbar.addWidget(link_btn)
     insert_btn, insert_menu = menu_button("writing_insert", "writing_insert")
     menu_action(insert_menu, "writing_insert_image", lambda: _insert_writing_reference(image=True))
     for key, kind in (("writing_bullet_list", "bullet"), ("writing_numbered_list", "number"),

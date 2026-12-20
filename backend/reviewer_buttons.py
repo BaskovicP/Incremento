@@ -58,7 +58,7 @@ def item_pass_ease_for_card(card, button_count: int) -> int:
     return remap_item_fail_pass_ease(card, 2)
 
 
-def item_fail_pass_buttons(button_count: int, card=None) -> tuple[tuple[int, str], ...]:
+def item_fail_pass_buttons(button_count: int | None = None, card=None) -> tuple[tuple[int, str], ...]:
     del button_count, card
     return (
         (1, t("backend_item_fail")),

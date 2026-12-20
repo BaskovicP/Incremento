@@ -2,9 +2,11 @@ from aqt.qt import (
     QButtonGroup,
     QCheckBox,
     QComboBox,
+    QCompleter,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
+    QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
@@ -22,8 +24,10 @@ from aqt.qt import (
     QToolButton,
     QTime,
     QTimeEdit,
+    QTimer,
     QVBoxLayout,
     QWidget,
+    Qt,
 )
 
 try:
@@ -33,6 +37,7 @@ try:
         DEFAULT_TOPIC_DONE_TAG, DEFAULT_LEARNING_LEECH_TAG, configured_learning_leech,
         normalize_learning_leech_tag, configured_reviewer_button_visibility,
         configured_reviewer_button_group_visible,
+        configured_reviewer_parent_context_enabled,
         configured_study_workspace_enabled,
         configured_pdf_citation_page_numbering,
         normalize_pdf_link_preview_zoom,
@@ -57,6 +62,7 @@ except ImportError:
         DEFAULT_TOPIC_DONE_TAG, DEFAULT_LEARNING_LEECH_TAG, configured_learning_leech,
         normalize_learning_leech_tag, configured_reviewer_button_visibility,
         configured_reviewer_button_group_visible,
+        configured_reviewer_parent_context_enabled,
         configured_study_workspace_enabled,
         configured_pdf_citation_page_numbering,
         normalize_pdf_link_preview_zoom,
@@ -426,6 +432,45 @@ class BookshelfDisplayOptions(QWidget):
         return [field for field, checkbox in self._checkboxes.items() if checkbox.isChecked()]
 
 
+def _settings_search_targets(layout, section="", field_label=""):
+    """Read the displayed labels and their controls in layout order."""
+    for index in range(layout.count()):
+        item = layout.itemAt(index)
+        widget = item.widget()
+        if isinstance(widget, QLabel):
+            heading = widget.property("settingsSearchHeading")
+            if heading:
+                section = heading
+                yield (section,), widget
+            continue
+
+        label = field_label
+        if isinstance(layout, QFormLayout):
+            row, role = layout.getItemPosition(index)
+            if role == QFormLayout.ItemRole.LabelRole:
+                continue
+            label_item = layout.itemAt(row, QFormLayout.ItemRole.LabelRole)
+            if label_item is not None:
+                label_widget = label_item.widget()
+                if not isinstance(label_widget, QLabel):
+                    label_widget = label_widget.findChild(QLabel)
+                if label_widget is not None:
+                    label = label_widget.text().rstrip(":")
+
+        if isinstance(widget, (QCheckBox, QRadioButton, QPushButton)):
+            if not widget.property("settingsSearchExcluded"):
+                yield (section, label, widget.text()), widget
+        elif isinstance(widget, (QComboBox, QLineEdit, QKeySequenceEdit, QPlainTextEdit,
+                                 QSpinBox, QDoubleSpinBox, QTimeEdit)):
+            name = label or widget.accessibleName()
+            if name:
+                yield (section, name), widget
+        else:
+            nested = widget.layout() if widget is not None else item.layout()
+            if nested is not None:
+                yield from _settings_search_targets(nested, section, label)
+
+
 class IncrementoSettingsDialog(QDialog):
     def __init__(
         self,
@@ -449,6 +494,8 @@ class IncrementoSettingsDialog(QDialog):
         current_reviewer_priority_badge_card_types: dict[str, bool] | None = None,
         current_reviewer_button_visibility: dict[str, bool] | None = None,
         current_reviewer_button_group_visible: bool = True,
+        current_button_hover_help: bool = True,
+        current_reviewer_parent_context_enabled: bool = True,
         current_show_incremento_fields: bool = False,
         current_remember_browser_card_scroll: bool = True,
         current_pdf_scroll_to_top_on_page_change: bool = True,
@@ -567,12 +614,10 @@ class IncrementoSettingsDialog(QDialog):
         def _section_title(text: str) -> QLabel:
             lbl = QLabel(f"<b>{text}</b>")
             lbl.setWordWrap(True)
+            lbl.setProperty("settingsSearchHeading", text)
             return lbl
 
-        def _subsection_title(text: str) -> QLabel:
-            lbl = QLabel(f"<b>{text}</b>")
-            lbl.setWordWrap(True)
-            return lbl
+        _subsection_title = _section_title
 
         def _section_form() -> QFormLayout:
             form = QFormLayout()
@@ -1023,10 +1068,12 @@ class IncrementoSettingsDialog(QDialog):
         review_buttons_layout.setContentsMargins(0, 0, 0, 0)
         self._reviewer_done_button_cb = QCheckBox(t('settings_done'))
         self._reviewer_postpone_button_cb = QCheckBox(t('settings_postpone'))
+        self._reviewer_skip_button_cb = QCheckBox(t('root_reviewer_skip'))
         self._reviewer_extract_button_cb = QCheckBox(t('settings_extract'))
         for key, checkbox in (
             ("done", self._reviewer_done_button_cb),
             ("postpone", self._reviewer_postpone_button_cb),
+            ("skip", self._reviewer_skip_button_cb),
             ("extract", self._reviewer_extract_button_cb),
         ):
             checkbox.setChecked(button_visibility[key])
@@ -1046,6 +1093,19 @@ class IncrementoSettingsDialog(QDialog):
         )
         availability_hint.setWordWrap(True)
         reviewer_controls_layout.addWidget(availability_hint)
+
+        self._button_hover_help_cb = QCheckBox(t('settings_button_hover_help'))
+        self._button_hover_help_cb.setChecked(current_button_hover_help)
+        reviewer_controls_layout.addWidget(self._button_hover_help_cb)
+
+        self._reviewer_parent_context_cb = QCheckBox(t('settings_show_parent_context_icon'))
+        self._reviewer_parent_context_cb.setChecked(
+            configured_reviewer_parent_context_enabled(
+                {"reviewer_parent_context_enabled": current_reviewer_parent_context_enabled}
+            )
+        )
+        self._reviewer_parent_context_cb.setToolTip(t('settings_show_parent_context_icon_hint'))
+        reviewer_controls_layout.addWidget(self._reviewer_parent_context_cb)
 
         self._remember_browser_card_scroll_cb = QCheckBox(
             t('settings_remember_scrolling_position_in_browser_cards')
@@ -1078,6 +1138,7 @@ class IncrementoSettingsDialog(QDialog):
         pdf_appearance_layout.setContentsMargins(0, 0, 0, 0)
         pdf_appearance_layout.addWidget(QLabel(t("settings_pdf_appearance_default")))
         self._pdf_default_appearance_combo = QComboBox()
+        self._pdf_default_appearance_combo.setAccessibleName(t("settings_pdf_appearance_default"))
         for mode, label_key in (
             ("original", "settings_pdf_appearance_original"),
             ("dark", "settings_pdf_appearance_dark"),
@@ -1216,6 +1277,7 @@ class IncrementoSettingsDialog(QDialog):
         item_skip_row.addWidget(QLabel(t('settings_skip_duration')))
 
         self._item_skip_minutes_spin = QSpinBox()
+        self._item_skip_minutes_spin.setAccessibleName(t("settings_skip_duration"))
         self._item_skip_minutes_spin.setRange(1, 1440)
         try:
             item_skip_minutes = int(current_item_skip_minutes)
@@ -1992,6 +2054,7 @@ class IncrementoSettingsDialog(QDialog):
             row_layout.addWidget(editor)
 
             clear_btn = QPushButton(t('settings_clear'))
+            clear_btn.setProperty("settingsSearchExcluded", True)
             clear_btn.setMaximumWidth(64)
             clear_btn.clicked.connect(lambda _, e=editor: e.clear())
             row_layout.addWidget(clear_btn)
@@ -2017,6 +2080,9 @@ class IncrementoSettingsDialog(QDialog):
 
         tabs.addTab(_scrollable_tab(shortcuts_tab), t('settings_shortcuts'))
 
+        self._settings_search = self._make_settings_search()
+        language_layout.insertWidget(0, self._settings_search)
+
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
@@ -2025,6 +2091,70 @@ class IncrementoSettingsDialog(QDialog):
         buttons.button(QDialogButtonBox.StandardButton.Ok).setText(t("common_ok"))
         buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(t("common_cancel"))
         root.addWidget(buttons)
+
+    def _make_settings_search(self) -> QComboBox:
+        search = QComboBox()
+        search.setEditable(True)
+        search.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        search.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        search_label = t("settings_search_placeholder")
+        search.setAccessibleName(search_label)
+        edit = search.lineEdit()
+        edit.setAccessibleName(search_label)
+        edit.setPlaceholderText(search_label)
+        edit.setClearButtonEnabled(True)
+
+        for index in range(self._tabs.count()):
+            tab = self._tabs.widget(index)
+            tab_name = self._tabs.tabText(index)
+            for path, widget in _settings_search_targets(tab.widget().layout()):
+                search.addItem(" › ".join(filter(None, (tab_name, *path))), (tab, widget))
+
+        completer = search.completer()
+        completer.setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
+        completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        completer.setFilterMode(Qt.MatchFlag.MatchContains)
+        search.setCurrentIndex(-1)
+        search.activated.connect(self._go_to_setting, Qt.ConnectionType.QueuedConnection)
+
+        highlight = QFrame(self)
+        highlight.setObjectName("settingsSearchHighlight")
+        highlight.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        highlight.setStyleSheet(
+            "QFrame#settingsSearchHighlight {"
+            "background: transparent; border: 2px solid palette(highlight); border-radius: 4px; }"
+        )
+        highlight.hide()
+        self._settings_search_highlight = highlight
+        self._settings_search_highlight_timer = QTimer(self)
+        self._settings_search_highlight_timer.setSingleShot(True)
+        self._settings_search_highlight_timer.timeout.connect(highlight.hide)
+        return search
+
+    def _go_to_setting(self, index: int) -> None:
+        tab, widget = self._settings_search.itemData(index)
+        self._settings_search.setCurrentIndex(-1)
+        self._tabs.setCurrentWidget(tab)
+        if widget.isEnabled() and widget.focusPolicy() != Qt.FocusPolicy.NoFocus:
+            widget.setFocus()
+        tab.ensureWidgetVisible(widget)
+
+        content = tab.widget()
+        highlight = self._settings_search_highlight
+        highlight.setParent(content)
+        bounds = widget.rect()
+        bounds.moveTopLeft(widget.mapTo(content, bounds.topLeft()))
+        highlight.setGeometry(bounds.adjusted(-3, -3, 3, 3))
+        highlight.raise_()
+        highlight.show()
+        self._settings_search_highlight_timer.start(3000)
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self._settings_search.hasFocus():
+            # Enter without a selected result must not accept the Settings dialog.
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def _restore_defaults(self) -> None:
         for action_id, editor in self._editors.items():
@@ -2189,12 +2319,21 @@ class IncrementoSettingsDialog(QDialog):
         return {
             "done": bool(self._reviewer_done_button_cb.isChecked()),
             "postpone": bool(self._reviewer_postpone_button_cb.isChecked()),
+            "skip": bool(self._reviewer_skip_button_cb.isChecked()),
             "extract": bool(self._reviewer_extract_button_cb.isChecked()),
         }
 
     @property
     def reviewer_button_group_visible(self) -> bool:
         return bool(self._reviewer_button_group_cb.isChecked())
+
+    @property
+    def button_hover_help(self) -> bool:
+        return self._button_hover_help_cb.isChecked()
+
+    @property
+    def reviewer_parent_context_enabled(self) -> bool:
+        return bool(self._reviewer_parent_context_cb.isChecked())
 
     @property
     def study_workspace_enabled(self) -> bool:

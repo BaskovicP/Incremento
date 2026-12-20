@@ -1,4 +1,4 @@
-def _apportion_counts(total: int, shares: dict[str, float]) -> dict[str, int]:
+def apportion_counts(total: int, shares: dict[str, float]) -> dict[str, int]:
     """Map fractional shares to integer counts that sum to total."""
     if total <= 0:
         return {k: 0 for k in shares}
@@ -22,8 +22,8 @@ def _apportion_counts(total: int, shares: dict[str, float]) -> dict[str, int]:
 
 def compute_content_counts(total: int, topics_rate: float, document_rate: float) -> dict[str, int]:
     """Round the Topic/Item split first, then divide only the Topic allocation."""
-    parent = _apportion_counts(total, {"topics": topics_rate, "items": 1.0 - topics_rate})
-    children = _apportion_counts(parent["topics"], {"pdf": document_rate, "topics": 1.0 - document_rate})
+    parent = apportion_counts(total, {"topics": topics_rate, "items": 1.0 - topics_rate})
+    children = apportion_counts(parent["topics"], {"pdf": document_rate, "topics": 1.0 - document_rate})
     return {**children, "items": parent["items"]}
 
 
@@ -52,5 +52,5 @@ def compute_expected_mix(
         "content_shares": content_shares,
         "content_counts": compute_content_counts(session_card_count, topics_rate, pdf_rate),
         "mode_shares": mode_shares,
-        "mode_counts": _apportion_counts(session_card_count, mode_shares),
+        "mode_counts": apportion_counts(session_card_count, mode_shares),
     }

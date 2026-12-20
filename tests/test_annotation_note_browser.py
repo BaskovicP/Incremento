@@ -10,6 +10,8 @@ import pytest
 def test_saved_rich_note_renders_updates_and_opens_links_through_the_reader_bridge():
     from webpage_browser import browser_runtime, _runtime_dir
 
+    from webpage_math import annotation_math_script
+
     runtime = browser_runtime()
     if runtime is None:
         pytest.skip('Optional webpage browser component has not been explicitly installed')
@@ -112,8 +114,47 @@ def test_saved_rich_note_renders_updates_and_opens_links_through_the_reader_brid
             page.evaluate("window.incrementoUpdatePdfHighlightNote('rich','Literal text','<img src=https://example.com/unwanted onerror=bad()>')")
             expect(page.get_by_text('Literal text', exact=True)).to_be_visible()
             assert page.locator('img').count() == 0
+            page.evaluate(sys.stdin.read())
+            formula = r'\(\frac{1}{2}\)'
+            page.evaluate("data => window.incrementoUpdatePdfHighlightNote('rich', data.note, data.html)",
+                          {'note': formula, 'html': f'<span style="color:#cc3344">{formula}</span>'})
+            expect(page.locator('math mfrac')).to_be_visible()
+            expect(page.locator('math')).to_have_css('color', 'rgb(204, 51, 68)')
+            bad = r'\(\href{https://example.com}{x}\)'
+            page.evaluate("note => window.incrementoUpdatePdfHighlightNote('rich', note, '')", bad)
+            expect(page.get_by_text(bad, exact=True)).to_be_visible()
+            expect(page.locator('math')).to_have_count(0)
             browser.close()
     ''')
     result = subprocess.run([runtime[0], '-I', '-c', script, str(_runtime_dir()/'packages'), runtime[1]],
-        cwd=Path(__file__).resolve().parents[1], env=dict(os.environ), capture_output=True, text=True, timeout=30)
+        cwd=Path(__file__).resolve().parents[1], env=dict(os.environ), input=annotation_math_script(), capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_pdf_compiler_produces_offline_mathml_without_exposing_a_global_mathjax():
+    import shutil
+    from webpage_math import annotation_math_script
+
+    if not shutil.which('node'):
+        pytest.skip('Node is needed for the isolated reader runtime')
+    # Capture the compiler's output at the browser XML parser boundary.
+    script = r"""
+        const assert = require('node:assert/strict');
+        const xml = [];
+        const context = {window: {}, setTimeout, clearTimeout, DOMParser: class {
+            parseFromString(value) { xml.push(value); return {documentElement: {}}; }
+        }};
+        require('node:vm').runInNewContext(require('node:fs').readFileSync(0, 'utf8'), context);
+        const compile = context.window.incrementoAnnotationMath;
+        compile('\\frac{1}{2}', false);
+        compile('x^2', true);
+        assert.match(xml[0], /<mfrac>\s*<mn>1<\/mn>\s*<mn>2<\/mn>/);
+        assert.match(xml[1], /display="block">\s*<msup>/);
+        assert.throws(() => compile('\\href{https://example.com}{x}', false));
+        assert.equal(compile('x'.repeat(4097), false), null);
+        assert.equal(xml.length, 2);
+        assert.equal(context.window.MathJax, undefined);
+    """
+    result = subprocess.run(['node', '-e', script], input=annotation_math_script(), capture_output=True,
+                            text=True, timeout=15)
+    assert result.returncode == 0, result.stderr[-1500:]

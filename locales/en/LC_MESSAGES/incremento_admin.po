@@ -825,3 +825,6 @@ msgstr "Preparation stage"
 
 msgid "admin_startup_elapsed"
 msgstr "Elapsed: {seconds} seconds"
+
+msgid "hover_timer_preset"
+msgstr "Set the focus timer to {minutes} min"

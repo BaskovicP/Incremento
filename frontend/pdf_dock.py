@@ -12,14 +12,18 @@ time so there is no practical issue.
 import json
 try:
     from ..backend.document_passages import normalize_passage
+    from ..backend.pdf_reader_state import maximum_reference_page
 except ImportError:
     from backend.document_passages import normalize_passage
+    from backend.pdf_reader_state import maximum_reference_page
 import os
 import re
 import secrets
+import sqlite3
 import time
 from html import escape, unescape
 from pathlib import Path
+from unicodedata import normalize
 
 from aqt import mw
 from aqt.qt import (
@@ -86,11 +90,18 @@ except ImportError:
 
 try:
     from ..backend.paths import get_active_profile as _active_profile, get_pdf_annotation_reader_path
+    from ..backend.reading_queue import reading_queue_candidates
+    from ..backend.epub_manager import EPUB_NOTE_TYPE
+    from ..backend.local_file_manager import LOCAL_FILE_NOTE_TYPE
+    from ..backend.video_manager import VIDEO_NOTE_TYPE
+    from ..backend.web_manager import WEB_NOTE_TYPE
+    from ..backend.writing_manager import WRITING_NOTE_TYPE
     from ..backend.content_safety import external_plain_text_to_anki_html
     from ..backend.config_service import (
         configured_reader_default_highlight_color,
         save_reader_default_highlight_color,
         configured_pdf_default_appearance as _configured_pdf_default_appearance,
+        normalize_pdf_toolbar,
         configured_pdf_controls_collapsed as _configured_pdf_controls_collapsed,
         configured_pdf_link_preview_zoom as _configured_pdf_link_preview_zoom,
         normalize_pdf_link_preview_zoom,
@@ -115,11 +126,18 @@ try:
     from ..backend.anki_compat import show_reviewer_question
 except ImportError:
     from paths import get_active_profile as _active_profile, get_pdf_annotation_reader_path
+    from reading_queue import reading_queue_candidates
+    from epub_manager import EPUB_NOTE_TYPE
+    from local_file_manager import LOCAL_FILE_NOTE_TYPE
+    from video_manager import VIDEO_NOTE_TYPE
+    from web_manager import WEB_NOTE_TYPE
+    from writing_manager import WRITING_NOTE_TYPE
     from content_safety import external_plain_text_to_anki_html  # type: ignore
     from config_service import (  # type: ignore
         configured_reader_default_highlight_color,
         save_reader_default_highlight_color,
         configured_pdf_default_appearance as _configured_pdf_default_appearance,
+        normalize_pdf_toolbar,
         configured_pdf_controls_collapsed as _configured_pdf_controls_collapsed,
         configured_pdf_link_preview_zoom as _configured_pdf_link_preview_zoom,
         normalize_pdf_link_preview_zoom,
@@ -347,19 +365,41 @@ def _pdf_annotation_context_matches(profile, card_id, filename, dock, generation
 
 
 def _reload_current_pdf_annotations(result):
-    cid = current_pdf_card_id()
-    if cid is None:
+    cid, dock = current_pdf_card_id(), _pdf_dock
+    if cid is None or dock is None or _pdf_showing_missing_screen:
         return
-    profile = _active_profile()
-    location = _live_pdf_location(cid)
-    page = location['page'] if location else get_page(_ADDON_DIR, profile, cid)
-    zoom = location['zoom'] if location else get_zoom(_ADDON_DIR, profile, cid)
-    show_pdf_in_dock(cid, _current_pdf_filename, page, zoom, preserve_history=True, via_link=_pdf_via_link,
-                     scroll_ratio_override=location['scroll_ratio'] if location else None,
-                     page_y_override=location.get('page_y') if location else None,
-                     search_query=_current_pdf_search_query, search_hits=list(_current_pdf_search_hits),
-                     active_search_hit_index=_current_pdf_search_hit_index,
-                     offer_due_review_prompt=False, _annotation_result=result)
+
+    pending = getattr(dock, '_pdf_pending_host_start', None)
+    if pending is not None and pending['context'] == (
+        _active_profile(), cid, _current_pdf_filename, _pdf_annotation_generation
+    ):
+        pending['annotations'] = result
+        return
+
+    path = result.get('reader_path')
+    if not path or not os.path.exists(path):
+        return
+    try:
+        page = dock._view.page()
+        prepare_document_load = getattr(page, 'prepare_document_load', None)
+        if callable(prepare_document_load):
+            prepare_document_load(path, cid)
+        payload = json.dumps({
+            'cardId': cid,
+            'highlights': _pdf_highlights_payload(cid),
+            'nativeHighlightsVisible': bool(result.get('native_highlights_visible')),
+        })
+        _refresh_pdf_bridge(page)
+        page.runJavaScript(
+            _pdf_source_js(page, path)
+            + f"{{const refresh = {payload};"
+            "if (window._incPdfPending?.cardId === refresh.cardId) {"
+            "window._incPdfHighlights = refresh.highlights;"
+            "window._pdfNativeHighlightsVisible = refresh.nativeHighlightsVisible;"
+            "} else {window.incrementoPdfRefresh?.(refresh);}}"
+        )
+    except (AttributeError, OSError, RuntimeError, ValueError):
+        return
     if result.get('reader_changed'):
         _refresh_reference_pdf_state(cid, 'highlights', annotation_result=result)
 
@@ -381,6 +421,54 @@ def _track_pdf_location(card_id, **values):
     if page is not None and (type(page) is not int or not 1 <= page <= 1_000_000):
         return
     location.update(values)
+
+
+def capture_current_pdf_scroll(on_ready=None):
+    """Capture the visible page's last user scroll before its view is retired."""
+    dock, cid = _pdf_dock, current_pdf_card_id()
+    location = _live_pdf_location(cid)
+    if location is None:
+        if on_ready is not None:
+            on_ready(None)
+        return
+    profile, collection = location['profile'], getattr(mw, 'col', None)
+    save_progress = not (_pdf_preserve_history or _pdf_via_link)
+    pending = getattr(dock, '_pending_pdf_scroll_captures', None)
+    if pending is None:
+        pending = dock._pending_pdf_scroll_captures = {}
+    key = id(location)
+    if key in pending:
+        if on_ready is not None:
+            pending[key].append(on_ready)
+        return
+    pending[key] = [] if on_ready is None else [on_ready]
+    original_ratio = location['scroll_ratio']
+
+    def captured(payload):
+        callbacks = pending.pop(key, None)
+        if callbacks is None:
+            return
+        live = _live_pdf_location(cid)
+        same_context = (dock is _pdf_dock and profile == _active_profile()
+                        and collection is getattr(mw, 'col', None))
+        ratio = normalize_reader_anchor_scroll_ratio(payload.get('scrollRatio')) if isinstance(payload, dict) else None
+        if (same_context and ratio is not None and type(payload.get('cardId')) is int
+                and payload['cardId'] == cid and type(payload.get('page')) is int
+                and payload['page'] == location['page'] and location['scroll_ratio'] == original_ratio):
+            location.update(scroll_ratio=ratio, page_y=None)
+            if save_progress and not location.get('find_transient') and (live is None or live is location):
+                try:
+                    if get_page(_ADDON_DIR, profile, cid) == location['page']:
+                        set_scroll_ratio(_ADDON_DIR, profile, cid, ratio)
+                except (OSError, sqlite3.Error):
+                    pass
+        for callback in callbacks:
+            callback(location if same_context else None)
+
+    try:
+        dock._view.page().runJavaScript('window.incrementoPdfCaptureResumePosition?.() ?? null', captured)
+    except (AttributeError, RuntimeError, TypeError):
+        captured(None)
 
 
 def _initial_pdf_annotation_result(profile, card_id, managed_path):
@@ -419,16 +507,16 @@ def _schedule_pdf_annotation_sync(*, source_path=None, callback=None, refresh=Fa
             tooltip(sync_error_text(error))
         else:
             try:
-                dock._view.page().runJavaScript('window.incrementoReceivePdfHighlights && '
-                    f'window.incrementoReceivePdfHighlights({json.dumps(_pdf_highlights_payload(cid))});')
                 if refresh or result.get('reader_changed') or result.get('appearance_changed'):
                     _reload_current_pdf_annotations(result)
+                    if not result.get('reader_changed'):
+                        _refresh_reference_pdf_state(cid, 'highlights')
+                else:
+                    _push_pdf_highlights(cid)
                 if result.get('conflicts'):
                     tooltip(t('reader_pdf_sync_conflicts'))
             except RuntimeError:
                 return
-        if not error:
-            _refresh_reference_pdf_state(cid, 'highlights')
         if callback:
             callback(result, error)
     _annotation_queue.request(_ADDON_DIR, profile, cid, filename, source_path=source_path, callback=done, immediate=immediate,
@@ -477,6 +565,18 @@ def _config(config: dict | None = None) -> dict:
 def configured_highlight_when_extracting(config: dict | None = None) -> bool:
     cfg = _config(config)
     return bool(cfg.get("highlight_when_extracting", True))
+
+
+def apply_pdf_button_hints(config: dict | None = None, *, view=None) -> None:
+    if view is None:
+        if _pdf_dock is None:
+            return
+        view = _pdf_dock._view
+    try:
+        from .button_hints import pdf_button_hints_js
+    except ImportError:
+        from button_hints import pdf_button_hints_js
+    view.page().runJavaScript(pdf_button_hints_js(_config(config)))
 
 
 def configured_pdf_show_highlight_delete_buttons(config: dict | None = None) -> bool:
@@ -707,6 +807,7 @@ def _clear_current_pdf_context() -> int | None:
 
 
 def _stop_current_pdf_view() -> None:
+    capture_current_pdf_scroll()
     focus_mode = getattr(_pdf_dock, '_pdf_focus_mode', None)
     if focus_mode is not None:
         focus_mode.stop()
@@ -1114,6 +1215,7 @@ def show_pdf_page_card_preview(note_id: int) -> bool:
         return False
 
     dlg = QDialog(mw)
+    dlg.setProperty("incrementoButtonHints", True)
     dlg.setWindowTitle(t("reader_pdf_page_card_preview"))
     dlg.resize(780, 560)
     layout = QVBoxLayout(dlg)
@@ -1329,6 +1431,7 @@ _cb_get_add_card_dock = None  # () -> QDockWidget | None
 _cb_pdf_view_started = None  # (card_id: int) -> None
 _cb_pdf_view_stopped = None  # (card_id: int | None) -> None
 _cb_open_current_document_search_results = None  # () -> bool
+_cb_reading_queue_next = None
 
 
 def register_add_card_callbacks(open_fn, fill_fn, get_dock_fn) -> None:
@@ -1353,6 +1456,28 @@ def register_pdf_view_callbacks(start_fn, stop_fn) -> None:
 def register_current_document_search_results_callback(open_fn) -> None:
     global _cb_open_current_document_search_results
     _cb_open_current_document_search_results = open_fn
+
+
+def register_reading_queue_next_callback(open_fn) -> None:
+    global _cb_reading_queue_next
+    _cb_reading_queue_next = open_fn
+
+
+def _pdf_reading_queue_js(card_id: int) -> str:
+    candidates = reading_queue_candidates(_config(), _active_profile(), card_id)
+    state = {"cardId": card_id, "label": t("reader_bookshelf_queue_next") if candidates else ""}
+    return (f"window._incPdfReadingQueueNext = {json.dumps(state)};"
+            "window.incrementoSetPdfReadingQueueNext?.(window._incPdfReadingQueueNext);")
+
+
+def refresh_pdf_reading_queue() -> None:
+    card_id = current_pdf_card_id()
+    if _pdf_dock is None or card_id is None or _pdf_showing_missing_screen:
+        return
+    try:
+        _pdf_dock._view.page().runJavaScript(_pdf_reading_queue_js(card_id))
+    except (AttributeError, RuntimeError):
+        pass
 
 
 def _add_card_source_for_new_note() -> str:
@@ -1407,22 +1532,8 @@ def _normalize_pdf_reference_excerpt(
     return raw[:max_chars].strip()
 
 
-def _pdf_search_snippet(text: str, query: str, max_len: int = 180) -> str:
-    plain = " ".join(str(text or "").split())
-    if not plain:
-        return ""
-    lowered = plain.lower()
-    needle = str(query or "").strip().lower()
-    idx = lowered.find(needle) if needle else -1
-    if idx < 0:
-        tokens = [tok for tok in re.findall(r"\w+", needle) if len(tok) >= 2]
-        for token in tokens:
-            idx = lowered.find(token)
-            if idx >= 0:
-                break
-    if idx < 0:
-        return plain[:max_len]
-    start = max(0, idx - (max_len // 3))
+def _pdf_search_snippet(plain: str, offset: int, max_len: int = 180) -> str:
+    start = max(0, offset - (max_len // 3))
     end = min(len(plain), start + max_len)
     snippet = plain[start:end]
     if start > 0:
@@ -1432,13 +1543,14 @@ def _pdf_search_snippet(text: str, query: str, max_len: int = 180) -> str:
     return snippet
 
 
-def current_card_pdf_search_hits(card_id: int, query: str, *, limit: int = 250, profile: str | None = None, cancel=None) -> list[dict]:
+def current_card_pdf_search_hits(card_id: int, query: str, *, limit: int = 250, profile: str | None = None,
+                                 cancel=None, max_page: int = 1_000_000) -> list[dict]:
     try:
         normalized_card_id = int(card_id or 0)
     except Exception:
         normalized_card_id = 0
-    normalized_query = str(query or "").strip()
-    if normalized_card_id <= 0 or not normalized_query:
+    normalized_query = " ".join(normalize("NFKC", str(query or "")[:200]).split())
+    if normalized_card_id <= 0 or not normalized_query or limit <= 0:
         return []
     if cancel is not None:
         try:
@@ -1451,16 +1563,22 @@ def current_card_pdf_search_hits(card_id: int, query: str, *, limit: int = 250, 
         profile or _active_profile(),
         normalized_card_id,
         normalized_query,
-        limit=limit,
+        limit=limit, max_page=max_page,
     )
-    return [
-        {
-            "page": int(page),
-            "snippet": _pdf_search_snippet(text or "", normalized_query),
-            "excerpt": _pdf_search_snippet(text or "", normalized_query, max_len=260),
-        }
-        for page, text in rows
-    ]
+    pattern = re.compile(re.escape(normalized_query.lower()))
+    hits = []
+    for page, text in sorted(rows):
+        if cancel is not None and cancel.is_set():
+            break
+        plain = " ".join(normalize("NFKC", text).split())
+        for occurrence, match in enumerate(pattern.finditer(plain.lower())):
+            offset = match.start()
+            hits.append({"page": page, "occurrence": occurrence,
+                         "snippet": _pdf_search_snippet(plain, offset),
+                         "excerpt": _pdf_search_snippet(plain, offset, max_len=260)})
+            if len(hits) >= limit:
+                return hits
+    return hits
 
 
 def current_pdf_search_context() -> dict | None:
@@ -1494,13 +1612,16 @@ def _sync_pdf_search_state(
         _current_pdf_search_hit_index = -1
 
 
-def _emit_pdf_search_state() -> None:
+def _emit_pdf_search_state(*, jump=False, pending=False, replace_query=False) -> None:
     if _pdf_dock is None:
         return
     payload = {
         "query": _current_pdf_search_query,
         "hits": _current_pdf_search_hits,
         "activeIndex": _current_pdf_search_hit_index,
+        "jump": jump,
+        "pending": pending,
+        "replaceQuery": replace_query,
     }
     js = (
         "window.incrementoReceivePdfSearchState && "
@@ -1948,6 +2069,7 @@ _MSG_FIND = "incremento_pdf_find:"
 _MSG_FIND_NAV = "incremento_pdf_find_nav:"
 _MSG_OPEN_FIND_DIALOG = "incremento_pdf_open_find_dialog"
 _MSG_OPEN_LINK = "incremento_pdf_open_link:"
+_MSG_READ_NEXT = "incremento_pdf_read_next:"
 
 
 def _refresh_pdf_bridge(page) -> None:
@@ -1963,6 +2085,15 @@ def _refresh_pdf_bridge(page) -> None:
         "window.pycmd = function(msg) {"
         f"console.log({json.dumps(bridge_prefix)} + String(msg));"
         "};"
+    )
+
+
+def _pdf_source_js(page, path) -> str:
+    file_url = QUrl.fromLocalFile(path).toString() + '?incremento=' + secrets.token_hex(8)
+    return (
+        f"window._pdfWorkerSrc    = {json.dumps(_WORKER_URL)};"
+        f"window._pdfFileUrl      = {json.dumps(file_url)};"
+        f"window._incPdfByteRange = {json.dumps(getattr(page, 'byte_range_descriptor', None))};"
     )
 
 
@@ -2079,6 +2210,7 @@ def _show_missing_pdf_screen(filename: str) -> None:
         return
     expected_path = _pdf_storage_path(filename)
     _pdf_showing_missing_screen = True
+    _pdf_dock._pdf_pending_host_start = None
     _pdf_dock._view.setHtml(_missing_pdf_html(filename, expected_path), QUrl(_DOCK_HTML))
 
 
@@ -2677,32 +2809,26 @@ def _update_pdf_search(query: str, *, active_index: int = 0) -> None:
         from document_query import DocumentQuery
     card_id, input_query = current_pdf_card_id(), str(query or "")
     if _pdf_find_jobs is not None:
-        _pdf_find_jobs._queries.invalidate()
+        _pdf_find_jobs.cancel()
     _sync_pdf_search_state(input_query if card_id is not None else "", [], -1)
-    _emit_pdf_search_state()
+    _emit_pdf_search_state(pending=card_id is not None and bool(input_query.strip()))
     if card_id is None or not input_query.strip():
         return
+    maximum = maximum_reference_page(_current_pdf_limit_status(card_id))
     if _pdf_find_jobs is None:
         def read(profile, cid, text, cancel):
             return current_card_pdf_search_hits(cid, text.strip(), profile=profile, cancel=cancel)
         def publish(request, hits):
+            hits = [hit for hit in hits if hit["page"] <= request["max_page"]]
             index = max(0, min(request["active_index"], len(hits) - 1)) if hits else -1
             _sync_pdf_search_state(request["query"], hits, index)
-            _emit_pdf_search_state()
+            _emit_pdf_search_state(jump=index >= 0)
         _pdf_find_jobs = DocumentQuery(mw, read=read, publish=publish,
             current=lambda request: (_pdf_dock is not None and current_pdf_card_id() == request["card_id"]
-                and _active_profile() == request["profile"] and _current_pdf_search_query == request["query"]))
-    _pdf_find_jobs.submit(_active_profile(), card_id, input_query, active_index=int(active_index))
-
-
-def _jump_to_first_pdf_search_hit(query: str) -> None:
-    card_id = current_pdf_card_id()
-    normalized_query = str(query or "").strip()
-    if card_id is None or not normalized_query:
-        return
-    if not _current_pdf_search_hits:
-        return
-    _open_pdf_search_hit(0)
+                and _active_profile() == request["profile"] and _current_pdf_search_query == request["query"]
+                and _pdf_annotation_generation == request["generation"]))
+    _pdf_find_jobs.submit(_active_profile(), card_id, input_query, active_index=int(active_index),
+                          generation=_pdf_annotation_generation, max_page=maximum)
 
 
 def _open_pdf_search_hit(hit_index: int) -> None:
@@ -2710,21 +2836,8 @@ def _open_pdf_search_hit(hit_index: int) -> None:
     if card_id is None or not _current_pdf_search_hits:
         return
     resolved_index = max(0, min(int(hit_index), len(_current_pdf_search_hits) - 1))
-    hit = _current_pdf_search_hits[resolved_index]
     _sync_pdf_search_state(_current_pdf_search_query, _current_pdf_search_hits, resolved_index)
-    show_pdf_in_dock(
-        int(card_id),
-        str(_current_pdf_filename or ""),
-        int(hit.get("page", 1) or 1),
-        get_zoom(_ADDON_DIR, _active_profile(), int(card_id)),
-        read_page=get_read_page(_ADDON_DIR, _active_profile(), int(card_id)),
-        search_query=_current_pdf_search_query,
-        jump_excerpt=str(hit.get("excerpt") or hit.get("snippet") or ""),
-        search_hits=_current_pdf_search_hits,
-        active_search_hit_index=resolved_index,
-        preserve_history=True,
-        offer_due_review_prompt=False,
-    )
+    _emit_pdf_search_state(jump=True)
 
 
 def _add_pdf_bookmark(card_id: int, page: int) -> None:
@@ -3090,7 +3203,7 @@ def _return_pdf_passage():
 
 def _handle_pdf_js_message(msg: str) -> None:
     if msg.startswith('incremento_pdf_controls:'):
-        if len(msg) > 512:
+        if len(msg) > 4096:
             return
         try:
             payload = json.loads(msg.split(':', 1)[1])
@@ -3099,8 +3212,19 @@ def _handle_pdf_js_message(msg: str) -> None:
         if not isinstance(payload, dict):
             return
         cid, collapsed = payload.get('cardId'), payload.get('collapsed')
-        if (type(cid) is int and cid > 0 and cid == current_pdf_card_id()
-                and type(collapsed) is bool):
+        if type(cid) is not int or cid <= 0 or cid != current_pdf_card_id():
+            return
+        if 'toolbar' in payload:
+            toolbar = normalize_pdf_toolbar(payload['toolbar'])
+            profile = _active_profile()
+            if toolbar and profile:
+                try:
+                    cfg = load_addon_config(mw.addonManager, _ADDON_PKG)
+                    cfg['pdf_toolbar_by_profile'][profile] = toolbar
+                    save_addon_config(mw.addonManager, _ADDON_PKG, cfg)
+                except Exception:
+                    tooltip(t('settings_save_failed'))
+        elif type(collapsed) is bool:
             save_pdf_controls_collapsed(collapsed)
     elif msg.startswith('incremento_pdf_focus:'):
         if len(msg) > 512:
@@ -3154,7 +3278,7 @@ def _handle_pdf_js_message(msg: str) -> None:
         _return_pdf_passage()
     elif msg.startswith(_MSG_NAV):
         parts = msg.split(":")
-        if len(parts) == 3:
+        if len(parts) == 3 or (len(parts) == 4 and parts[3] == "find"):
             try:
                 cid = int(parts[1])
                 pg = int(parts[2])
@@ -3174,8 +3298,9 @@ def _handle_pdf_js_message(msg: str) -> None:
                         _push_pdf_limit_status(status_before)
                         return
                     _close_pdf_page_links()
-                    _track_pdf_location(cid, page=pg, scroll_ratio=0, page_y=None)
-                    if not _pdf_via_link and not _pdf_preserve_history:
+                    _track_pdf_location(cid, page=pg, scroll_ratio=0, page_y=None,
+                                        find_transient=len(parts) == 4 and pg != current_pg)
+                    if len(parts) == 3 and not _pdf_via_link and not _pdf_preserve_history:
                         set_page(_ADDON_DIR, _active_profile(), cid, pg)
                     _timer_mod.record_pdf_page_read(cid, pg)
                     _push_pdf_limit_status(_current_pdf_limit_status(cid, current_page=pg))
@@ -3197,15 +3322,15 @@ def _handle_pdf_js_message(msg: str) -> None:
             payload = json.loads(msg[len(_MSG_SCROLL) :])
             cid = int(payload.get("cardId", 0) or 0)
             ratio = normalize_reader_anchor_scroll_ratio(payload.get('scrollRatio'))
-            if ratio is not None:
-                _track_pdf_location(cid, scroll_ratio=ratio, page_y=None)
-            if cid > 0 and not _pdf_preserve_history and not _pdf_via_link:
-                set_scroll_ratio(
-                    _ADDON_DIR,
-                    _active_profile(),
-                    cid,
-                    float(payload.get("scrollRatio", 0.0) or 0.0),
-                )
+            location = _live_pdf_location(cid)
+            if 'page' in payload and (type(payload['page']) is not int
+                                      or location is None or payload['page'] != location['page']):
+                return
+            if ratio is None:
+                return
+            _track_pdf_location(cid, scroll_ratio=ratio, page_y=None)
+            if cid > 0 and not _pdf_preserve_history and not _pdf_via_link and not (location or {}).get('find_transient'):
+                set_scroll_ratio(_ADDON_DIR, _active_profile(), cid, ratio)
         except Exception:
             pass
     elif msg.startswith(_MSG_LINK_PREVIEW_SIZE):
@@ -3470,10 +3595,8 @@ def _handle_pdf_js_message(msg: str) -> None:
     elif msg.startswith(_MSG_FIND):
         try:
             payload = json.loads(msg[len(_MSG_FIND) :])
-            query = str(payload.get("query") or "")
+            query = str(payload.get("query") or "")[:200]
             _update_pdf_search(query)
-            if query.strip():
-                _jump_to_first_pdf_search_hit(query)
         except Exception:
             pass
     elif msg.startswith(_MSG_FIND_NAV):
@@ -3618,6 +3741,17 @@ def _dispatch_pdf_bridge_message(page, message: str) -> None:
     ):
         return
     command = message[len(expected_prefix):]
+    if command.startswith(_MSG_READ_NEXT):
+        dock = _pdf_dock
+
+        def current():
+            return (dock is not None and _pdf_dock is dock and current_pdf_card_id() == active_card_id
+                    and _pdf_reader_is_visible() and dock._view.page() is page
+                    and page._bridge_nonce and expected_prefix == f"{_PYCMD_BRIDGE}{page._bridge_nonce}:")
+
+        if active_card_id > 0 and command == f"{_MSG_READ_NEXT}{active_card_id}" and _cb_reading_queue_next and current():
+            _cb_reading_queue_next(active_card_id, is_current=current)
+        return
     ranges = getattr(page, '_range_bridge', None)
     if ranges is not None and ranges.handle(command):
         return
@@ -3812,6 +3946,7 @@ def _show_pdf_snapshot_field_picker(
     preview_pixmap,
 ) -> tuple[int, bool]:
     picker = QDialog(mw)
+    picker.setProperty("incrementoButtonHints", True)
     picker.setWindowTitle(t("reader_insert_snapshot_title"))
     picker.setFixedWidth(340)
     layout = QVBoxLayout(picker)
@@ -3976,17 +4111,29 @@ def _build_pdf_dock():
             position,
         ),
     )
+
+    def _on_visibility_changed(visible: bool = False) -> None:
+        global _pdf_find_jobs
+        if visible or not dock.isHidden():
+            # Qt emits False for an inactive tab; the document is still open.
+            return
+        if _pdf_find_jobs is not None and not _pdf_reader_is_visible():
+            _pdf_find_jobs.close()
+            _pdf_find_jobs = None
+        _stop_current_pdf_view()
+
     try:
         from .pdf_focus_mode import PdfFocusMode
     except ImportError:
         from pdf_focus_mode import PdfFocusMode
     dock._pdf_focus_mode = PdfFocusMode(
         mw, dock, view, enabled=configured_pdf_focus_mode(), save_preference=save_pdf_focus_mode,
-        state_changed=_push_pdf_focus_state,
+        state_changed=_push_pdf_focus_state, on_close=_on_visibility_changed,
     )
     dock._pdf_profile = profile
     dock._pdf_request_interceptor = interceptor
     dock._view = view
+    dock._capture_pdf_scroll = capture_current_pdf_scroll
 
     if _pdf_key_filter is None:
         _pdf_key_filter = _PdfShortcutFilter(mw)
@@ -3999,23 +4146,19 @@ def _build_pdf_dock():
     page.installEventFilter(_pdf_key_filter)
 
     mw.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
-
-    def _on_visibility_changed(visible: bool) -> None:
-        global _pdf_find_jobs
-        if visible or not dock.isHidden():
-            # Qt emits False for an inactive tab; the document is still open.
-            return
-        if _pdf_find_jobs is not None and not _pdf_reader_is_visible():
-            _pdf_find_jobs.close()
-            _pdf_find_jobs = None
-        _stop_current_pdf_view()
-
     dock.visibilityChanged.connect(_on_visibility_changed)
 
     # Inject the nonce-bound bridge after every local viewer load.
     def _on_load_finished(ok):
         if ok:
             _refresh_pdf_bridge(view.page())
+            if view.url().toString() == _DOCK_HTML:
+                apply_pdf_button_hints(view=view)
+                try:
+                    from ..backend.webpage_math import annotation_math_script
+                except ImportError:
+                    from backend.webpage_math import annotation_math_script
+                view.page().runJavaScript(annotation_math_script())
             view.page().runJavaScript(
                 # Cache selection on change so the keydown handler can read it.
                 "document.addEventListener('selectionchange', function() {"
@@ -4126,41 +4269,15 @@ def open_current_document_search_results() -> bool:
         return False
 
 
-def open_current_pdf_search_hit(hit: dict, index: int, query: str) -> bool:
-    card_id = current_pdf_card_id()
-    if card_id is None:
+def open_current_pdf_search_hit(hit: dict, index: int, query: str, *, hits: list[dict]) -> bool:
+    if current_pdf_card_id() is None:
         return False
-    page = int(hit.get("page", 1) or 1)
-    hits = current_card_pdf_search_hits(int(card_id), query) if str(query or "").strip() else []
-    resolved_index = int(index)
-    if hits:
-        matched = next(
-            (
-                idx
-                for idx, candidate in enumerate(hits)
-                if int(candidate.get("page", 0) or 0) == page
-                and str(candidate.get("excerpt") or candidate.get("snippet") or "")
-                == str(hit.get("excerpt") or hit.get("snippet") or "")
-            ),
-            -1,
-        )
-        if matched >= 0:
-            resolved_index = matched
-        elif resolved_index < 0 or resolved_index >= len(hits):
-            resolved_index = 0
-    show_pdf_in_dock(
-        int(card_id),
-        str(_current_pdf_filename or ""),
-        page,
-        get_zoom(_ADDON_DIR, _active_profile(), int(card_id)),
-        read_page=get_read_page(_ADDON_DIR, _active_profile(), int(card_id)),
-        search_query=str(query or ""),
-        jump_excerpt=str(hit.get("excerpt") or hit.get("snippet") or ""),
-        search_hits=hits,
-        active_search_hit_index=resolved_index,
-        preserve_history=True,
-        offer_due_review_prompt=False,
-    )
+    if not 0 <= index < len(hits) or hits[index] != hit:
+        return False
+    if _pdf_find_jobs is not None:
+        _pdf_find_jobs.cancel()
+    _sync_pdf_search_state(query, hits, index)
+    _emit_pdf_search_state(jump=True, replace_query=True)
     return True
 
 
@@ -4189,6 +4306,7 @@ def show_pdf_in_dock(
     _annotation_result: dict | None = None,
     page_y_override: float | None = None,
     jump_passage: dict | None = None,
+    _resume_captured: bool = False,
 ) -> None:
     global _pdf_dock, _current_pdf_card_id, _current_pdf_filename, _pdf_via_link, _pdf_preserve_history
     global _pdf_showing_missing_screen
@@ -4238,6 +4356,29 @@ def show_pdf_in_dock(
         if repaired_filename:
             resolved_filename = repaired_filename
 
+    if _annotation_result is None and not _resume_captured:
+        dock, profile, generation = _pdf_dock, _active_profile(), _pdf_annotation_generation
+        previous = getattr(dock, '_reader_location', None)
+        if (previous and previous['profile'] == profile and previous['card_id'] == normalized_card_id
+                and previous['filename'] == resolved_filename):
+            pending = getattr(dock, '_pending_pdf_scroll_captures', {}).get(id(previous))
+            still_open = _live_pdf_location(normalized_card_id) is previous
+            if still_open or pending is not None:
+                def reopen_after_capture(location):
+                    if (dock is _pdf_dock and profile == _active_profile()
+                            and generation == _pdf_annotation_generation and location is previous):
+                        show_pdf_in_dock(
+                            card_id, resolved_filename, page, zoom, via_link, read_page, search_query,
+                            jump_excerpt, jump_highlight_id, search_hits, active_search_hit_index,
+                            preserve_history, offer_due_review_prompt, scroll_ratio_override,
+                            page_y_override=page_y_override, jump_passage=jump_passage, _resume_captured=True,
+                        )
+                if still_open:
+                    capture_current_pdf_scroll(reopen_after_capture)
+                else:
+                    pending.append(reopen_after_capture)
+                return
+        capture_current_pdf_scroll()
     _current_pdf_card_id = normalized_card_id if normalized_card_id > 0 else 0
     _current_pdf_filename = resolved_filename
     _current_pdf_page_labels = ()
@@ -4272,9 +4413,12 @@ def show_pdf_in_dock(
                 tooltip(sync_error_text(error))
                 return
             if (result.get('reader_path') != initial_result.get('reader_path')
-                    or result.get('reader_changed') or result.get('changed') or result.get('imported')
-                    or result.get('appearance_changed') or result.get('conflicts')):
+                    or result.get('reader_changed') or result.get('appearance_changed')
+                    or bool(result.get('native_highlights_visible')) != bool(initial_result.get('native_highlights_visible'))):
                 _reload_current_pdf_annotations(result)
+            elif result.get('changed') or result.get('imported') or result.get('conflicts'):
+                _push_pdf_highlights(normalized_card_id)
+                _refresh_reference_pdf_state(normalized_card_id, 'highlights')
         _annotation_queue.request(
             *key,
             callback=prepared,
@@ -4314,8 +4458,6 @@ def show_pdf_in_dock(
         _show_missing_pdf_screen(resolved_filename)
         tooltip(t("reader_pdf_file_missing_tooltip"))
         return
-
-    pdf_file_url = QUrl.fromLocalFile(secured_pdf_path).toString() + '?incremento=' + secrets.token_hex(8)
 
     resolved_read_page = int(read_page or 0)
     if normalized_card_id > 0 and resolved_read_page <= 0:
@@ -4370,6 +4512,7 @@ def show_pdf_in_dock(
         saved_appearance = None
     appearance_mode = resolve_pdf_appearance_mode(saved_appearance)
     controls_collapsed = configured_pdf_controls_collapsed()
+    toolbar = _config().get('pdf_toolbar_by_profile', {}).get(_active_profile())
 
     if search_hits is None:
         if str(search_query or "").strip():
@@ -4383,41 +4526,49 @@ def show_pdf_in_dock(
 
     js = (
         _pdf_focus_state_js() +
-        f"window._pdfWorkerSrc    = {json.dumps(_WORKER_URL)};"
-        f"window._pdfFileUrl      = {json.dumps(pdf_file_url)};"
-        f"window._incPdfByteRange = {json.dumps(getattr(secured_page, 'byte_range_descriptor', None))};"
+        _pdf_reading_queue_js(normalized_card_id) +
+        _pdf_source_js(secured_page, secured_pdf_path) +
         f"window._incPdfHighlights = {json.dumps(hls)};"
         f"window._pdfNativeHighlightsVisible = {json.dumps(bool((_annotation_result or {}).get('native_highlights_visible')))};"
         f"window._incPdfBookmarks = {json.dumps(bookmarks)};"
         f"window._incDocumentBackAvailable = {json.dumps(bool(getattr(_pdf_dock, '_passage_history', None) and _pdf_dock._passage_history.available(_active_profile())))};"
         f"window.incrementoSetDocumentBackAvailable?.(window._incDocumentBackAvailable);"
-        f"window._incPdfPending   = {{cardId: {card_id}, filename: {json.dumps(resolved_filename)}, page: {page}, zoom: {zoom}, scrollRatio: {scroll_ratio}, readPage: {resolved_read_page}, readAnchor: {json.dumps(read_anchor)}, searchQuery: {json.dumps(search_query or '')}, searchHits: {json.dumps(search_hits or [])}, activeSearchHitIndex: {int(resolved_search_index)}, jumpPassage: {json.dumps(normalized_passage)}, jumpExcerpt: {json.dumps(normalized_jump_excerpt)}, jumpHighlightId: {json.dumps(str(jump_highlight_id or ''))}, scrollToReadAnchor: {json.dumps(bool(via_link and requested_scroll_ratio is None))}, limitStatus: {json.dumps(limit_status)}, autoHighlightOnExtract: {json.dumps(configured_highlight_when_extracting())}, scrollToTopOnPageChange: {json.dumps(configured_scroll_to_top_on_page_change())}, bookmarks: {json.dumps(bookmarks)}, locale: {json.dumps(reader_locale)}, customLanguage: {json.dumps(custom_reader_language)}, appearanceMode: {json.dumps(appearance_mode)}, showHighlightDeleteButtons: {json.dumps(configured_pdf_show_highlight_delete_buttons())}, linkPreviewZoom: {json.dumps(configured_pdf_link_preview_zoom())}, pageY: {json.dumps(requested_page_y)}, controlsCollapsed: {json.dumps(controls_collapsed)}, defaultHighlightColor: {json.dumps(configured_reader_default_highlight_color(_config(), _active_profile()))}, linkPreviewSize: {json.dumps(configured_pdf_link_preview_size())} }};"
+        f"window._incPdfPending   = {{cardId: {card_id}, filename: {json.dumps(resolved_filename)}, page: {page}, zoom: {zoom}, scrollRatio: {scroll_ratio}, readPage: {resolved_read_page}, readAnchor: {json.dumps(read_anchor)}, searchQuery: {json.dumps(search_query or '')}, searchHits: {json.dumps(search_hits or [])}, activeSearchHitIndex: {int(resolved_search_index)}, jumpPassage: {json.dumps(normalized_passage)}, jumpExcerpt: {json.dumps(normalized_jump_excerpt)}, jumpHighlightId: {json.dumps(str(jump_highlight_id or ''))}, scrollToReadAnchor: {json.dumps(bool(via_link and requested_scroll_ratio is None))}, limitStatus: {json.dumps(limit_status)}, autoHighlightOnExtract: {json.dumps(configured_highlight_when_extracting())}, scrollToTopOnPageChange: {json.dumps(configured_scroll_to_top_on_page_change())}, bookmarks: {json.dumps(bookmarks)}, locale: {json.dumps(reader_locale)}, customLanguage: {json.dumps(custom_reader_language)}, appearanceMode: {json.dumps(appearance_mode)}, showHighlightDeleteButtons: {json.dumps(configured_pdf_show_highlight_delete_buttons())}, linkPreviewZoom: {json.dumps(configured_pdf_link_preview_zoom())}, pageY: {json.dumps(requested_page_y)}, toolbar: {json.dumps(toolbar)}, controlsCollapsed: {json.dumps(controls_collapsed)}, defaultHighlightColor: {json.dumps(configured_reader_default_highlight_color(_config(), _active_profile()))}, linkPreviewSize: {json.dumps(configured_pdf_link_preview_size())} }};"
         f"typeof incrementoPdfStart === 'function' && "
         f"(window._incPdfPending = null,"
-        f" incrementoPdfStart({card_id}, {json.dumps(resolved_filename)}, {page}, {zoom}, {scroll_ratio}, {resolved_read_page}, {json.dumps(read_anchor)}, {json.dumps(search_query or '')}, {json.dumps(search_hits or [])}, {int(resolved_search_index)}, {json.dumps(normalized_jump_excerpt)}, {json.dumps(str(jump_highlight_id or ''))}, {json.dumps(bool(via_link and requested_scroll_ratio is None))}, {json.dumps(limit_status)}, {json.dumps(configured_highlight_when_extracting())}, {json.dumps(configured_scroll_to_top_on_page_change())}, {json.dumps(bookmarks)}, {json.dumps(reader_locale)}, {json.dumps(custom_reader_language)}, {json.dumps(appearance_mode)}, {json.dumps(configured_pdf_show_highlight_delete_buttons())}, {json.dumps(configured_pdf_link_preview_zoom())}, {json.dumps(requested_page_y)}, {json.dumps(controls_collapsed)}, {json.dumps(configured_reader_default_highlight_color(_config(), _active_profile()))}, {json.dumps(configured_pdf_link_preview_size())}, {json.dumps(normalized_passage)}));"
+        f" incrementoPdfStart({card_id}, {json.dumps(resolved_filename)}, {page}, {zoom}, {scroll_ratio}, {resolved_read_page}, {json.dumps(read_anchor)}, {json.dumps(search_query or '')}, {json.dumps(search_hits or [])}, {int(resolved_search_index)}, {json.dumps(normalized_jump_excerpt)}, {json.dumps(str(jump_highlight_id or ''))}, {json.dumps(bool(via_link and requested_scroll_ratio is None))}, {json.dumps(limit_status)}, {json.dumps(configured_highlight_when_extracting())}, {json.dumps(configured_scroll_to_top_on_page_change())}, {json.dumps(bookmarks)}, {json.dumps(reader_locale)}, {json.dumps(custom_reader_language)}, {json.dumps(appearance_mode)}, {json.dumps(configured_pdf_show_highlight_delete_buttons())}, {json.dumps(configured_pdf_link_preview_zoom())}, {json.dumps(requested_page_y)}, {json.dumps(controls_collapsed)}, {json.dumps(configured_reader_default_highlight_color(_config(), _active_profile()))}, {json.dumps(configured_pdf_link_preview_size())}, {json.dumps(normalized_passage)}, {json.dumps(toolbar)}));"
     )
 
-    current = _pdf_dock._view.url().toString()
+    dock, view = _pdf_dock, _pdf_dock._view
     was_showing_missing_screen = _pdf_showing_missing_screen
     _pdf_showing_missing_screen = False
-    if was_showing_missing_screen or current != _DOCK_HTML:
-        loading_dock = _pdf_dock
-        loading_view, loading_generation, loading_profile = loading_dock._view, _pdf_annotation_generation, _active_profile()
+    context = (_active_profile(), normalized_card_id, resolved_filename, _pdf_annotation_generation)
+    pending = getattr(dock, '_pdf_pending_host_start', None)
+    if pending is not None:
+        # Qt can report the viewer URL before its JavaScript document is ready.
+        pending.update(context=context, script=js, annotations=None)
+    elif was_showing_missing_screen or view.url().toString() != _DOCK_HTML:
+        pending = dock._pdf_pending_host_start = dict(context=context, script=js, annotations=None)
 
         def _on_first_load(ok):
             try:
-                loading_view.loadFinished.disconnect(_on_first_load)
+                view.loadFinished.disconnect(_on_first_load)
             except RuntimeError:
                 return
-            if ok and _pdf_annotation_context_matches(loading_profile, normalized_card_id, resolved_filename,
-                                                     loading_dock, loading_generation):
-                loading_view.page().runJavaScript(js)
+            if dock._pdf_pending_host_start is not pending:
+                return
+            dock._pdf_pending_host_start = None
+            profile, cid, filename, generation = pending['context']
+            if ok and _pdf_annotation_context_matches(profile, cid, filename, dock, generation):
+                view.page().runJavaScript(pending['script'])
+                if pending['annotations'] is not None:
+                    _reload_current_pdf_annotations(pending['annotations'])
 
-        _pdf_dock._view.loadFinished.connect(_on_first_load)
-        _pdf_dock._view.load(QUrl(_DOCK_HTML))
+        view.loadFinished.connect(_on_first_load)
+        view.load(QUrl(_DOCK_HTML))
     else:
-        _refresh_pdf_bridge(_pdf_dock._view.page())
-        _pdf_dock._view.page().runJavaScript(js)
+        _refresh_pdf_bridge(view.page())
+        view.page().runJavaScript(js)
 
     if offer_due_review_prompt and not _consume_due_review_prompt_suppression(int(card_id)):
         QTimer.singleShot(
@@ -4434,7 +4585,6 @@ def show_pdf_in_dock(
 
 
 def on_pdf_question_shown(card) -> None:
-    global _pdf_dock
     try:
         if card is None:
             _hide_pdf_dock_for_inactive_context()
@@ -4445,13 +4595,35 @@ def on_pdf_question_shown(card) -> None:
         except Exception:
             _hide_pdf_dock_for_inactive_context()
             return
-        if model is None or model.get("name") != PDF_NOTE_TYPE:
+        model_name = (model or {}).get("name")
+        if model_name != PDF_NOTE_TYPE:
+            add_refresh = getattr(_pdf_dock, '_pdf_add_refresh', None)
+            if (add_refresh is not None and add_refresh[0] is mw.col
+                    and add_refresh[1:] == (_active_profile(), _pdf_annotation_generation, current_pdf_card_id())
+                    and model_name and model_name not in {
+                        EPUB_NOTE_TYPE, LOCAL_FILE_NOTE_TYPE, VIDEO_NOTE_TYPE, WEB_NOTE_TYPE, WRITING_NOTE_TYPE,
+                    }
+                    and _pdf_reader_is_visible()):
+                _pdf_dock._pdf_add_refresh = None
+                return
             _hide_pdf_dock_for_inactive_context()
             return
         try:
             filename = note["PDF_Filename"]
         except (KeyError, TypeError):
             _hide_pdf_dock_for_inactive_context()
+            return
+        location = _live_pdf_location(card.id)
+        if (location is not None and location['filename'] == str(filename or '').strip()
+                and not (_pdf_via_link or _pdf_preserve_history or _pdf_showing_missing_screen)
+                and _pdf_reader_is_visible()):
+            # Anki can redraw the current question after a collection operation.
+            # Keep the active PDF view and its position through that redraw.
+            try:
+                title = str(note['Title'] or '').strip()
+            except (KeyError, TypeError):
+                title = ''
+            _pdf_dock.setWindowTitle(title or pdf_display_label_from_filename(filename, fallback='PDF'))
             return
         page = get_page(_ADDON_DIR, _active_profile(), card.id)
         zoom = get_zoom(_ADDON_DIR, _active_profile(), card.id)
@@ -4539,33 +4711,18 @@ def on_add_cards_did_add_note(note) -> None:
     except Exception:
         pass
 
-    # Adding a note sets study_queues=True in OpChanges, which causes the reviewer
-    # to call nextCard() via op_executed. If the next card is not a PDF card,
-    # on_pdf_question_shown hides the PDF dock. Re-show it so the user can
-    # continue reading without interruption.
-    cid = tracked_pdf_card_id
-    restore_filename = str(_current_pdf_filename or "").strip()
+    # The Add success hook runs before Anki refreshes its study queue. Keep
+    # this reader visible through that refresh, including its Focus layout.
+    dock = _pdf_dock
+    if _pdf_reader_is_visible():
+        add_refresh = (getattr(mw, 'col', None), _active_profile(), _pdf_annotation_generation, tracked_pdf_card_id)
+        dock._pdf_add_refresh = add_refresh
 
-    def _restore_pdf_dock() -> None:
-        global _current_pdf_card_id, _current_pdf_filename
-        active_card_id = current_pdf_card_id()
-        if active_card_id is not None and active_card_id != cid:
-            return  # a different PDF card became active; don't interfere
-        try:
-            if _pdf_dock is not None and not _pdf_reader_is_visible():
-                if active_card_id is None:
-                    _current_pdf_card_id = cid
-                    _current_pdf_filename = restore_filename
-                _pdf_dock.show()
-                if _cb_pdf_view_started:
-                    try:
-                        _cb_pdf_view_started(cid)
-                    except Exception:
-                        pass
-        except RuntimeError:
-            pass
+        def expire_add_refresh():
+            if getattr(dock, '_pdf_add_refresh', None) is add_refresh:
+                dock._pdf_add_refresh = None
 
-    QTimer.singleShot(0, _restore_pdf_dock)
+        QTimer.singleShot(0, expire_add_refresh)
 
 
 def get_selected_text(callback) -> None:

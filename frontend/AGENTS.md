@@ -232,7 +232,7 @@ npm --prefix frontend test
 
 ## Database and Maintenance Dialogs
 
-- `database_entries_dialog.py` is a read-only text/search view of Incremento rows linked to an explicit Browser card selection; it must not become a generic raw-SQL path. The current lookup/format path is synchronous and has no explicit selection/result cap, so do not invoke it automatically or broaden its scope. A hardening change should add card/result budgets and move the DB scan off Qt's main thread with cancellation/stale-profile tests.
+- `database_entries_dialog.py` displays and searches one read-only page of rows linked to a Browser selection. The root action loads and formats pages through a cancellable background query with a captured profile and collection. Preserve the card, row, time, and value budgets, Unicode search offsets, and per-page navigation.
 - `sqlite_editor_dialog.py` starts read-only, explicitly checkpoints before enabling writes, validates/quotes identifiers, and restricts mutations to the chosen Incremento database. Never accept an arbitrary filesystem database path or concatenate table/column input into SQL.
 - Maintenance UI that touches Anki or profile storage must show the exact scope before mutation, run the work off the UI thread when non-trivial, and refresh only after the operation succeeds.
 

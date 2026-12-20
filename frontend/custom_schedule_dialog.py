@@ -36,7 +36,7 @@ try:
         normalize_custom_schedule_rule,
         normalize_custom_schedule_unit,
     )
-    from ..backend.db import get_custom_schedule_rules
+    from ..backend.db import get_custom_schedule_selection
     from ..backend.paths import get_active_profile as _active_profile
 except ImportError:
     from backend.custom_schedule import (  # type: ignore
@@ -53,7 +53,7 @@ except ImportError:
         normalize_custom_schedule_rule,
         normalize_custom_schedule_unit,
     )
-    from backend.db import get_custom_schedule_rules  # type: ignore
+    from backend.db import get_custom_schedule_selection  # type: ignore
     from backend.paths import get_active_profile as _active_profile  # type: ignore
 
 
@@ -63,29 +63,29 @@ class CustomScheduleDialog(QDialog):
         addon_dir: str,
         card_ids: list[int],
         *,
+        profile: str | None = None,
         config: dict | None = None,
         parent=None,
     ) -> None:
         super().__init__(parent)
         self._addon_dir = addon_dir
-        self._card_ids = [int(card_id) for card_id in card_ids]
+        selection = list(dict.fromkeys(map(int, card_ids)))
         self._config = config or {}
         self._clear_requested = False
         self.setWindowTitle(_t("admin_schedule_title"))
         self.setMinimumWidth(460)
 
-        self._existing_rules = get_custom_schedule_rules(
+        self._has_rules, self._shared_rule = get_custom_schedule_selection(
             addon_dir,
-            _active_profile(),
-            self._card_ids,
+            _active_profile() if profile is None else profile,
+            selection,
         )
-        self._shared_rule = self._resolve_shared_rule()
 
         root = QVBoxLayout(self)
         root.setSpacing(10)
 
         selection_label = QLabel(
-            _tn("admin_schedule_selection", len(self._card_ids))
+            _tn("admin_schedule_selection", len(selection))
         )
         selection_label.setWordWrap(True)
         root.addWidget(selection_label)
@@ -159,25 +159,6 @@ class CustomScheduleDialog(QDialog):
         self._load_initial_state()
         self._update_preview()
 
-    def _resolve_shared_rule(self) -> dict | None:
-        unique: set[tuple[bool, str, int, str, str]] = set()
-        candidate: dict | None = None
-        for rule in self._existing_rules.values():
-            normalized = normalize_custom_schedule_rule(rule)
-            candidate = normalized
-            unique.add(
-                (
-                    bool(normalized["enabled"]),
-                    str(normalized["mode"]),
-                    int(normalized["interval_value"]),
-                    str(normalized["interval_unit"]),
-                    str(normalized["preset_label"]),
-                )
-            )
-        if len(unique) == 1:
-            return candidate
-        return None
-
     def _load_initial_state(self) -> None:
         if self._shared_rule:
             rule = normalize_custom_schedule_rule(self._shared_rule)
@@ -192,16 +173,28 @@ class CustomScheduleDialog(QDialog):
         self._interval_spin.setValue(int(rule["interval_value"]))
         self._set_combo_data(self._unit_combo, str(rule["interval_unit"]))
         self._set_combo_data(self._mode_combo, str(rule["mode"]))
+        if rule["preset_label"]:
+            saved = {"label": rule["preset_label"], "interval_value": rule["interval_value"],
+                     "interval_unit": rule["interval_unit"]}
+            for index in range(1, self._preset_combo.count()):
+                preset = self._preset_combo.itemData(index)
+                if all(preset[key] == value for key, value in saved.items()):
+                    break
+            else:
+                # A renamed or removed preset still belongs to this saved rule.
+                index = self._preset_combo.count()
+                self._preset_combo.addItem(saved["label"], saved)
+            self._preset_combo.setCurrentIndex(index)
         self._refresh_current_rule_label()
-        self._clear_btn.setEnabled(bool(self._existing_rules))
+        self._clear_btn.setEnabled(self._has_rules)
 
     def _refresh_current_rule_label(self) -> None:
         if self._shared_rule:
-            self._current_rule_label.setText(
-                _t("admin_schedule_current", rule=escape(format_custom_schedule_rule(self._shared_rule)))
-            )
+            label = (format_custom_schedule_rule(self._shared_rule)
+                     if self._shared_rule["enabled"] else _t("common_off"))
+            self._current_rule_label.setText(_t("admin_schedule_current", rule=escape(label)))
             return
-        if self._existing_rules:
+        if self._has_rules:
             self._current_rule_label.setText(_t("admin_schedule_mixed"))
             return
         self._current_rule_label.setText(_t("admin_schedule_none"))

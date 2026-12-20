@@ -1408,6 +1408,7 @@ def show_reader_anchor_context_menu(
                 if menu.actions():
                     menu.addSeparator()
                 action = menu.addAction(str(action_label))
+                action.setObjectName("incremento_copy_reader_link")
                 captured_payload = dict(payload)
 
                 def _copy(_checked=False) -> None:

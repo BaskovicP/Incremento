@@ -1344,8 +1344,16 @@ msgid "reviewer_visibility_show_postpone"
 msgstr "Prikaži gumb Odgodi"
 
 #. Reviewer menu and overlay
+msgid "reviewer_visibility_show_skip"
+msgstr "Prikaži gumb Preskoči"
+
+#. Reviewer menu and overlay
 msgid "reviewer_visibility_show_extract"
 msgstr "Prikaži gumb Izdvoji"
+
+#. Reviewer menu and overlay
+msgid "reviewer_visibility_card_type_hint"
+msgstr "{label} ({card_type})"
 
 #. Reviewer menu and overlay
 msgid "reviewer_visibility_extract_label"
@@ -1477,6 +1485,16 @@ msgstr "Izgled za ispis (Wikipedia PDF)"
 #. Webpage PDF export options
 msgid "imports_webpage_dynamic"
 msgstr "Učitaj sadržaj dodan JavaScriptom"
+
+#. Webpage PDF page-load time limit
+msgid "imports_webpage_load_limit"
+msgstr "Rok za učitavanje (sekunde)"
+
+msgid "imports_webpage_load_limit_auto"
+msgstr "Automatski"
+
+msgid "imports_webpage_load_limit_help"
+msgstr "Najdulje vrijeme učitavanja stranice i slika. Automatska postavka dopušta 45 sekundi za izvanmrežno snimanje i 90 sekundi uz JavaScript. Izvoz počinje čim je stranica spremna."
 
 #. Webpage PDF export options
 msgid "imports_webpage_browser_setup"
@@ -1706,3 +1724,27 @@ msgstr "Uklonjeno: {count}"
 #: frontend/webpage_snapshot_preview.py frontend/webpage_document_dialog.py
 msgid "imports_webpage_preview_failed"
 msgstr "Nije moguće pročitati pregled. Ponovno snimi stranicu."
+
+msgid "reviewer_hover_postpone"
+msgstr "Privremeno sakrij ovu temu bez ocjenjivanja."
+
+msgid "reviewer_hover_skip"
+msgstr "Privremeno sakrij ovu karticu kako bi se poslije ponovno pojavila."
+
+msgid "reviewer_hover_more"
+msgstr "Zatraži češće prikazivanje ove teme"
+
+msgid "reviewer_hover_same"
+msgstr "Zadrži trenutačnu učestalost ponavljanja ove teme"
+
+msgid "reviewer_hover_less"
+msgstr "Zatraži rjeđe prikazivanje ove teme"
+
+msgid "reviewer_hover_fail"
+msgstr "Zabilježi Ponovno i prepusti Anki-ju ponovno zakazivanje kartice"
+
+msgid "reviewer_hover_pass"
+msgstr "Zabilježi Dobro i prepusti Anki-ju zakazivanje sljedećeg ponavljanja"
+
+msgid "hover_quick_tags"
+msgstr "Primijeni spremljeni skup oznaka na odabrane bilješke"

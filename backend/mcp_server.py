@@ -215,13 +215,23 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _send(self, status, value=None):
         raw = b"" if value is None else json.dumps(value, ensure_ascii=False).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(raw)))
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.end_headers()
-        self.wfile.write(raw)
+        if len(raw) > MAX_REPLY:
+            raw = json.dumps({
+                "jsonrpc": "2.0", "id": value["id"],
+                "error": {"code": -32603, "message":
+                          "Response is too large. For a read, request fewer items or a smaller content chunk. "
+                          "For a write, check the current state before retrying with the same request_id."},
+            }, ensure_ascii=False).encode("utf-8")
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(raw)
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+            self.close_connection = True
 
     def _authorized(self):
         owner = self.server.owner

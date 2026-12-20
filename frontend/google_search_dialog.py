@@ -1,7 +1,7 @@
 """Selected-text web search, with optional isolated persistent website storage."""
 
 from aqt.qt import (
-    QDockWidget, QHBoxLayout, QKeySequence, QLabel, QMainWindow, QPushButton,
+    QDockWidget, QEvent, QHBoxLayout, QKeySequence, QLabel, QLineEdit, QMainWindow, QMenu, QPushButton,
     QShortcut, QVBoxLayout, Qt, QUrl, QWidget, pyqtSignal,
 )
 from PyQt6.QtWebEngineCore import (
@@ -12,15 +12,20 @@ from PyQt6.QtWebEngineWidgets import QWebEngineView
 try:
     from ..backend.content_safety import normalize_external_http_url
     from ..backend.i18n import t
+    from ..backend.search_bookmarks import MAX_SEARCH_BOOKMARKS, read_search_bookmarks, save_search_bookmarks
 except ImportError:
     from backend.content_safety import normalize_external_http_url
     from backend.i18n import t
+    from backend.search_bookmarks import MAX_SEARCH_BOOKMARKS, read_search_bookmarks, save_search_bookmarks
 
 from .file_shell import open_companion_url
 from .browser_profiles import create_browser_profile, destroy_browser
+from .selection_search import browser_address_url
 
 
 def _http_url(url) -> bool:
+    if not url.isValid():
+        return False
     try:
         # The default display form decodes %20 into spaces, causing valid
         # search-result requests and links to fail the whitespace check.
@@ -50,6 +55,19 @@ class _SearchPage(QWebEnginePage):
         return []
 
 
+class _SearchAddressEdit(QLineEdit):
+    def event(self, event):
+        # Anki binds both keys at window scope. Let QLineEdit emit returnPressed.
+        if (
+            event.type() == QEvent.Type.ShortcutOverride
+            and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+            and event.modifiers() in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.KeypadModifier)
+        ):
+            event.accept()
+            return True
+        return super().event(event)
+
+
 class GoogleSearchDialog(QDockWidget):
     """Legacy entry-point name; the live browser can float, split, or join tabs."""
 
@@ -67,6 +85,9 @@ class GoogleSearchDialog(QDockWidget):
         super().__init__(parent)
         self.setObjectName('incremento_search_dock')
         self.anki_profile = anki_profile
+        self._addon_dir = addon_dir
+        self._requested_url = QUrl()
+        self._workspace_failed = False
         # Keep a remembered browser alive when hidden so rapidly reopening it
         # cannot create two profiles writing to the same Chromium database.
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, not remember_logins)
@@ -80,9 +101,20 @@ class GoogleSearchDialog(QDockWidget):
         toolbar = QHBoxLayout()
         self._back = QPushButton(t("reader_back"))
         toolbar.addWidget(self._back)
+        self._address = _SearchAddressEdit()
+        address_label = t("selection_search_address")
+        self._address.setAccessibleName(address_label)
+        self._address.setPlaceholderText(address_label)
+        self._address.returnPressed.connect(self._submit_address)
+        toolbar.addWidget(self._address, 1)
+        bookmarks = QPushButton(t("selection_search_bookmarks"))
+        self._bookmarks_menu = QMenu(bookmarks)
+        self._bookmarks_menu.aboutToShow.connect(self._populate_bookmarks)
+        bookmarks.setMenu(self._bookmarks_menu)
+        bookmarks.setEnabled(addon_dir is not None)
+        toolbar.addWidget(bookmarks)
         external = QPushButton(t("reader_open_in_browser"))
         toolbar.addWidget(external)
-        toolbar.addStretch(1)
         close = QPushButton(t("common_close"))
         toolbar.addWidget(close)
         layout.addLayout(toolbar)
@@ -130,28 +162,96 @@ class GoogleSearchDialog(QDockWidget):
         layout.addWidget(self._status)
         self._view.loadStarted.connect(self._loading)
         self._view.loadFinished.connect(self._loaded)
-        self._view.urlChanged.connect(self._update_back)
+        self._view.urlChanged.connect(self._url_changed)
         self._view.titleChanged.connect(self._page_title)
         self._back.clicked.connect(self._view.back)
         self._back.setEnabled(False)
         external.clicked.connect(self._open_browser)
         close.clicked.connect(self.close)
         # Prevent Enter in the web view from activating a dialog button.
-        for button in (self._back, external, close):
+        for button in (self._back, bookmarks, external, close):
             button.setAutoDefault(False)
         self._escape = QShortcut(QKeySequence(QKeySequence.StandardKey.Cancel), self)
         self._escape.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self._escape.activated.connect(self.close)
+        self._address_shortcut = QShortcut(QKeySequence("Ctrl+L"), self)
+        self._address_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self._address_shortcut.activated.connect(self._focus_address)
         if isinstance(parent, QMainWindow):
             parent.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self)
         self.setFloating(True)
         self.resize(760, 560)
 
-    def search(self, url: str) -> None:
-        if _http_url(QUrl(url)):
-            self._workspace_url = url
-            self.setWindowTitle(QUrl(url).host() or t('selection_search_title'))
-            self._view.load(QUrl(url))
+    def search(self, url: str) -> bool:
+        target = QUrl(url)
+        if not _http_url(target):
+            return False
+        self._requested_url = target
+        self._workspace_url = target.toString(QUrl.ComponentFormattingOption.FullyEncoded)
+        self._address.setText(self._workspace_url)
+        self.setWindowTitle(target.host() or t('selection_search_title'))
+        self._view.load(target)
+        return True
+
+    def _focus_address(self) -> None:
+        self._address.setFocus()
+        self._address.selectAll()
+
+    def _submit_address(self) -> None:
+        try:
+            url = browser_address_url(self._address.text())
+        except ValueError:
+            url = ""
+        if url is not None and not (url and self.search(url)):
+            self._status.setText(t("selection_search_invalid_address"))
+
+    def _populate_bookmarks(self) -> None:
+        menu = self._bookmarks_menu
+        menu.clear()
+        try:
+            bookmarks = read_search_bookmarks(self._addon_dir, self.anki_profile)
+        except (OSError, ValueError) as error:
+            self._status.setText(t("reader_web_bookmark_save_failed", error=error))
+            menu.addAction(t("reader_no_bookmarks")).setEnabled(False)
+            return
+        current = self._view.url()
+        address = (normalize_external_http_url(current.toString(QUrl.ComponentFormattingOption.FullyEncoded))
+                   if _http_url(current) else "")
+        add = menu.addAction(t("reader_bookmark"))
+        add.setEnabled(bool(address) and address not in bookmarks and len(bookmarks) < MAX_SEARCH_BOOKMARKS)
+        title = self._view.title()
+        add.triggered.connect(lambda _checked=False, url=address, name=title: self._edit_bookmark(url, name))
+        menu.addSeparator()
+        if not bookmarks:
+            menu.addAction(t("reader_no_bookmarks")).setEnabled(False)
+            return
+        for address, title in bookmarks.items():
+            label = (title or QUrl(address).host()).replace("&", "&&")
+            menu.addAction(label).triggered.connect(lambda _checked=False, url=address: self.search(url))
+        menu.addSeparator()
+        remove = menu.addMenu(t("common_remove"))
+        for address, title in bookmarks.items():
+            label = (title or QUrl(address).host()).replace("&", "&&")
+            remove.addAction(label).triggered.connect(lambda _checked=False, url=address: self._edit_bookmark(url, None))
+
+    def _edit_bookmark(self, address: str, title: str | None) -> None:
+        try:
+            bookmarks = read_search_bookmarks(self._addon_dir, self.anki_profile)
+            if title is None:
+                bookmarks.pop(address, None)
+            elif len(bookmarks) < MAX_SEARCH_BOOKMARKS:
+                bookmarks.setdefault(address, title)
+            save_search_bookmarks(self._addon_dir, self.anki_profile, bookmarks)
+        except (OSError, ValueError) as error:
+            message = "reader_web_bookmark_delete_failed" if title is None else "reader_web_bookmark_save_failed"
+            self._status.setText(t(message, error=error))
+
+    def _url_changed(self, url) -> None:
+        if _http_url(url):
+            self._workspace_url = url.toString(QUrl.ComponentFormattingOption.FullyEncoded)
+            if not self._address.isModified():
+                self._address.setText(self._workspace_url)
+        self._update_back()
 
     def _page_title(self, title):
         title = ' '.join(str(title).split())[:160]
@@ -173,6 +273,12 @@ class GoogleSearchDialog(QDockWidget):
 
     def _open_browser(self) -> None:
         url = self._view.url()
+        if self._workspace_failed:
+            requested = self._page.requestedUrl()
+            if _http_url(requested):
+                url = requested
+            elif _http_url(self._requested_url):
+                url = self._requested_url
         if _http_url(url):
             open_companion_url(url.toString(QUrl.ComponentFormattingOption.FullyEncoded))
 

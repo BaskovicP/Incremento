@@ -7,9 +7,11 @@ from dataclasses import dataclass
 import os
 
 try:
-    from .db import get_connection, search_text_match_score, split_search_terms, _search_request, _bounded_search_rows, _BoundedSearchRanking
+    from .db import get_connection, search_text_match_score, _search_request, _bounded_search_rows, _BoundedSearchRanking
+    from .annotation_notes import MAX_NOTE_HTML_CHARS
 except ImportError:
-    from db import get_connection, search_text_match_score, split_search_terms, _search_request, _bounded_search_rows, _BoundedSearchRanking  # type: ignore
+    from db import get_connection, search_text_match_score, _search_request, _bounded_search_rows, _BoundedSearchRanking  # type: ignore
+    from annotation_notes import MAX_NOTE_HTML_CHARS
 
 
 _SEARCH_SPECS = {
@@ -136,20 +138,25 @@ def search_excerpt_rows(
     query: str,
     *,
     limit: int = 120,
+    defer_annotation_markup: bool = False,
 ) -> list[tuple]:
-    """Return a ranked, bounded set of highlight/source rows."""
+    """Return ranked highlight/source rows, optionally referring to markup by ID."""
     spec = _SEARCH_SPECS.get(str(kind or ""))
     terms = query.terms
     if spec is None or not terms:
         return []
     table, columns, text_column = spec
+    if defer_annotation_markup and text_column == "note":
+        # Images are embedded in note_html. The results only need a reference
+        # to rich notes until the user actually hovers over one of them.
+        columns = (*columns[:-1], "CASE WHEN note_html <> '' THEN id ELSE '' END")
     candidate_limit = max(500, max(1, int(limit)) * 25)
     conn = get_connection(addon_dir, profile)
     rows = conn.execute(
         f"SELECT {', '.join(columns)} FROM {table} "
-        f"WHERE lower({text_column}) LIKE lower(?) "
+        f"WHERE incremento_contains_terms({text_column}, ?) "
         f"ORDER BY {columns[0]}, {columns[1]} LIMIT ?",
-        (f"%{terms[0]}%", candidate_limit),
+        (query.candidate_terms, candidate_limit),
     )
     ranked = _BoundedSearchRanking(limit, key=lambda item: (item[0], item[1][0], item[1][1]))
     for row in _bounded_search_rows(rows, query):
@@ -158,6 +165,18 @@ def search_excerpt_rows(
         if score is not None:
             ranked.append((score, normalized))
     return [row for _, row in ranked[: max(1, int(limit))]]
+
+
+def annotation_preview_markup(addon_dir, profile, media, card_id, highlight_id, note) -> str:
+    table = {"pdf": "pdf_highlights", "epub": "epub_highlights"}.get(media)
+    if not table or not highlight_id:
+        return ""
+    row = get_connection(addon_dir, profile).execute(
+        f"SELECT note_html FROM {table} WHERE id=? AND card_id=? AND note=? "
+        "AND length(note_html)<=?",
+        (highlight_id, card_id, note, MAX_NOTE_HTML_CHARS),
+    ).fetchone()
+    return str(row[0] or "") if row else ""
 
 
 def pdf_candidate_card_ids(addon_dir: str, profile: str) -> set[int]:

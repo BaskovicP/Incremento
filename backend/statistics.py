@@ -3,9 +3,11 @@ import io
 import json
 import math
 import os
+import shutil
 import tempfile
 import threading
 import time
+from contextlib import nullcontext
 from datetime import date, datetime, timedelta
 
 try:
@@ -615,7 +617,7 @@ def load_stats(addon_dir: str, profile: str) -> dict:
         return _load_stats_unlocked(addon_dir, profile)
 
 
-def _load_stats_unlocked(addon_dir: str, profile: str) -> dict:
+def _load_stats_unlocked(addon_dir: str, profile: str, *, require_fallback: bool = False, connection=None) -> dict:
     path = str(_get_stats_path(addon_dir, profile))
     if os.path.exists(path):
         try:
@@ -629,20 +631,21 @@ def _load_stats_unlocked(addon_dir: str, profile: str) -> dict:
             # filesystem write does not erase every visible statistic.
             pass
 
-    return _load_stats_from_db(addon_dir, profile)
+    try:
+        return _load_stats_from_db(addon_dir, profile, connection=connection)
+    except Exception:
+        if require_fallback:
+            raise
+        return {}
 
 
-def _load_stats_from_db(addon_dir: str, profile: str) -> dict:
+def _load_stats_from_db(addon_dir: str, profile: str, *, connection=None) -> dict:
     """Load the backward-compatible aggregate mirror from SQLite."""
 
-    try:
-        rows = (
-            get_connection(addon_dir, profile)
-            .execute("SELECT scope, date, data FROM stats")
-            .fetchall()
-        )
-    except Exception:
-        return {}
+    conn = connection or get_connection(addon_dir, profile)
+    rows = conn.execute(
+        "SELECT scope, date, data FROM stats"
+    ).fetchall()
 
     result: dict = {}
     for scope, date, data in rows:
@@ -709,109 +712,56 @@ def _json_payload(value: dict) -> str:
     )
 
 
+def _write_stats_mirror(conn, stats: dict) -> None:
+    """Update the aggregates and current daily trend in the caller's transaction."""
+    for scope in ("daily", "lifetime", "time", "tag_breakdown"):
+        if scope not in stats:
+            conn.execute("DELETE FROM stats WHERE scope = ?", (scope,))
+            continue
+        value = stats[scope]
+        logical_date = None
+        if scope == "daily":
+            logical_date = value.get("date")
+            value = value["counts"]
+        conn.execute(
+            "INSERT INTO stats (scope, date, data) VALUES (?, ?, ?) "
+            "ON CONFLICT(scope) DO UPDATE SET date = excluded.date, data = excluded.data",
+            (scope, logical_date, _json_payload(value)),
+        )
+
+    daily = stats.get("daily", {})
+    daily_date = _normalize_logical_date(daily.get("date"))
+    if daily_date:
+        daily_time = stats.get("time", {}).get("daily", {})
+        seconds = (
+            _normalize_time_block(daily_time.get("seconds"))
+            if _normalize_logical_date(daily_time.get("date")) == daily_date
+            else _empty_time()
+        )
+        conn.execute(
+            "INSERT INTO stats_daily_history "
+            "(logical_date, counts_json, seconds_json, updated_at) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(logical_date) DO UPDATE SET counts_json = excluded.counts_json, "
+            "seconds_json = excluded.seconds_json, updated_at = excluded.updated_at",
+            (daily_date, _json_payload(daily["counts"]), _json_payload(seconds), int(time.time())),
+        )
+
+
 def _mirror_stats_to_db(addon_dir: str, profile: str, stats: dict) -> bool:
-    """Transactionally mirror aggregates and the current daily trend row."""
+    """Ordinary activity saves remain available when only JSON can be written."""
     try:
         conn = get_connection(addon_dir, profile)
         with conn:
-            if "daily" in stats:
-                daily = stats["daily"]
-                conn.execute(
-                    "INSERT INTO stats (scope, date, data) VALUES (?, ?, ?) "
-                    "ON CONFLICT(scope) DO UPDATE SET "
-                    "date = excluded.date, data = excluded.data",
-                    (
-                        "daily",
-                        daily.get("date"),
-                        _json_payload(daily.get("counts", _empty())),
-                    ),
-                )
-            else:
-                conn.execute("DELETE FROM stats WHERE scope = 'daily'")
-
-            if "lifetime" in stats:
-                conn.execute(
-                    "INSERT INTO stats (scope, date, data) VALUES (?, ?, ?) "
-                    "ON CONFLICT(scope) DO UPDATE SET "
-                    "date = excluded.date, data = excluded.data",
-                    ("lifetime", None, _json_payload(stats["lifetime"])),
-                )
-            else:
-                conn.execute("DELETE FROM stats WHERE scope = 'lifetime'")
-
-            if "time" in stats:
-                conn.execute(
-                    "INSERT INTO stats (scope, date, data) VALUES (?, ?, ?) "
-                    "ON CONFLICT(scope) DO UPDATE SET "
-                    "date = excluded.date, data = excluded.data",
-                    ("time", None, _json_payload(stats["time"])),
-                )
-            else:
-                conn.execute("DELETE FROM stats WHERE scope = 'time'")
-
-            if "tag_breakdown" in stats:
-                conn.execute(
-                    "INSERT INTO stats (scope, date, data) VALUES (?, ?, ?) "
-                    "ON CONFLICT(scope) DO UPDATE SET "
-                    "date = excluded.date, data = excluded.data",
-                    (
-                        "tag_breakdown",
-                        None,
-                        _json_payload(stats["tag_breakdown"]),
-                    ),
-                )
-            else:
-                conn.execute("DELETE FROM stats WHERE scope = 'tag_breakdown'")
-
-            daily = stats.get("daily")
-            daily_date = (
-                _normalize_logical_date(daily.get("date"))
-                if isinstance(daily, dict)
-                else None
-            )
-            if daily_date:
-                time_stats = stats.get("time")
-                daily_time = (
-                    time_stats.get("daily")
-                    if isinstance(time_stats, dict)
-                    and isinstance(time_stats.get("daily"), dict)
-                    else {}
-                )
-                seconds = (
-                    _normalize_time_block(daily_time.get("seconds"))
-                    if _normalize_logical_date(daily_time.get("date")) == daily_date
-                    else _empty_time()
-                )
-                conn.execute(
-                    "INSERT INTO stats_daily_history "
-                    "(logical_date, counts_json, seconds_json, updated_at) "
-                    "VALUES (?, ?, ?, ?) "
-                    "ON CONFLICT(logical_date) DO UPDATE SET "
-                    "counts_json = excluded.counts_json, "
-                    "seconds_json = excluded.seconds_json, "
-                    "updated_at = excluded.updated_at",
-                    (
-                        daily_date,
-                        _json_payload(_normalize_counts_block(daily.get("counts"))),
-                        _json_payload(seconds),
-                        int(time.time()),
-                    ),
-                )
+            _write_stats_mirror(conn, stats)
         return True
     except Exception:
-        # JSON remains canonical. Explicit rollback also repairs connections
-        # left in a transaction by driver- or trigger-level failures.
-        try:
-            conn.rollback()
-        except Exception:
-            pass
         return False
 
 
 def mutate_stats(addon_dir: str, profile: str, mutator) -> dict:
     """Atomically read, mutate and persist one profile's aggregate stats."""
     with _stats_lock(addon_dir, profile):
-        current = _load_stats_unlocked(addon_dir, profile)
+        current = _load_stats_unlocked(addon_dir, profile, require_fallback=True)
         updated = mutator(_normalize_stats(current))
         normalized = _normalize_stats(updated)
         _save_stats_unlocked(addon_dir, profile, normalized)
@@ -1000,6 +950,7 @@ def load_daily_history(
     days: int = 30,
     end_date: str | None = None,
     day_end_time: str = "04:00",
+    connection=None,
 ) -> list[dict]:
     """Return a chronological, zero-filled and bounded daily trend model."""
     day_count = _bounded_history_days(days)
@@ -1013,9 +964,9 @@ def load_daily_history(
     start_text = start.isoformat()
 
     rows_by_date: dict[str, dict] = {}
-    with _stats_lock(addon_dir, profile):
+    with nullcontext() if connection is not None else _stats_lock(addon_dir, profile):
         try:
-            conn = get_connection(addon_dir, profile)
+            conn = connection or get_connection(addon_dir, profile)
             rows = conn.execute(
                 "SELECT logical_date, counts_json, seconds_json "
                 "FROM stats_daily_history "
@@ -1053,7 +1004,7 @@ def load_daily_history(
             # a history query is unavailable during recovery.
             rows_by_date = {}
 
-        current = _load_stats_unlocked(addon_dir, profile)
+        current = _load_stats_unlocked(addon_dir, profile, connection=connection)
         daily = current.get("daily")
         if isinstance(daily, dict):
             logical_date = _normalize_logical_date(daily.get("date"))
@@ -1171,14 +1122,17 @@ def export_stats_data(
     *,
     history_days: int = _MAX_HISTORY_DAYS,
     day_end_time: str = "04:00",
+    connection=None,
 ) -> dict:
     """Return normalized aggregates plus recorded (non-empty) daily history."""
-    result = load_stats(addon_dir, profile)
+    result = (load_stats(addon_dir, profile) if connection is None
+              else _load_stats_unlocked(addon_dir, profile, connection=connection))
     history = load_daily_history(
         addon_dir,
         profile,
         days=history_days,
         day_end_time=day_end_time,
+        connection=connection,
     )
     recorded = [row for row in history if _history_row_has_activity(row)]
     if recorded:
@@ -1319,35 +1273,60 @@ def _record_persistent_delta(
     return mutate_stats(addon_dir, profile, apply_delta)
 
 
-def _delete_history_dates(addon_dir: str, profile: str, dates: set[str]) -> None:
-    clean_dates = sorted(
-        date_value
-        for date_value in (_normalize_logical_date(value) for value in dates)
-        if date_value is not None
-    )
-    if not clean_dates:
-        return
-    placeholders = ",".join("?" for _ in clean_dates)
-    try:
+def _remove_aggregate_scope(stats: dict, scope: str, logical_date: str | None) -> None:
+    for block in (stats, stats.get("time", {}), stats.get("tag_breakdown", {})):
+        if scope == "lifetime" or block.get("daily", {}).get("date") == logical_date:
+            block.pop(scope, None)
+    for key in ("time", "tag_breakdown"):
+        if not stats.get(key):
+            stats.pop(key, None)
+
+
+def _delete_stats(addon_dir: str, profile: str, scope: str, logical_date: str | None = None) -> None:
+    with _stats_lock(addon_dir, profile):
+        path = _get_stats_path(addon_dir, profile)
         conn = get_connection(addon_dir, profile)
-        with conn:
-            conn.execute(
-                f"DELETE FROM stats_daily_history WHERE logical_date IN ({placeholders})",
-                clean_dates,
-            )
-            conn.execute(
-                f"DELETE FROM reading_page_history WHERE logical_date IN ({placeholders})",
-                clean_dates,
-            )
-            conn.execute(
-                f"DELETE FROM video_watch_history WHERE logical_date IN ({placeholders})",
-                clean_dates,
-            )
-    except Exception:
+        backup_name = None
+        published = False
         try:
-            conn.rollback()
-        except Exception:
-            pass
+            with conn:
+                if scope == "all":
+                    conn.execute("DELETE FROM stats")
+                else:
+                    stats = _load_stats_unlocked(addon_dir, profile, require_fallback=True)
+                    _remove_aggregate_scope(stats, scope, logical_date)
+                    _write_stats_mirror(conn, stats)
+                if scope != "lifetime":
+                    where = " WHERE logical_date = ?" if scope == "daily" else ""
+                    params = (logical_date,) if scope == "daily" else ()
+                    for table in ("stats_daily_history", "reading_page_history", "video_watch_history"):
+                        conn.execute(f"DELETE FROM {table}" + where, params)
+
+                # Keep the exact previous JSON until SQLite commits. A deferred
+                # constraint or I/O failure can still reject the commit here.
+                if path.exists():
+                    with path.open("rb") as original, tempfile.NamedTemporaryFile(
+                        dir=path.parent, prefix=f".{path.name}.", suffix=".tmp", delete=False,
+                    ) as backup:
+                        backup_name = backup.name
+                        shutil.copyfileobj(original, backup)
+                if scope == "all":
+                    path.unlink(missing_ok=True)
+                else:
+                    _write_stats_file_atomic(addon_dir, profile, stats)
+                published = True
+        except BaseException:
+            if published:
+                if backup_name is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    # Keep the only recovery copy if restoring it also fails.
+                    original_name, backup_name = backup_name, None
+                    os.replace(original_name, path)
+            raise
+        finally:
+            if backup_name is not None:
+                os.remove(backup_name)
 
 
 def delete_daily_stats(
@@ -1355,69 +1334,18 @@ def delete_daily_stats(
     profile: str,
     day_end_time: str = "04:00",
 ) -> None:
-    """Remove the current logical day's aggregates, trend row, and pages."""
-    def remove_daily(stats: dict) -> dict:
-        stats.pop("daily", None)
-        if isinstance(stats.get("time"), dict):
-            stats["time"].pop("daily", None)
-            if not stats["time"]:
-                stats.pop("time", None)
-        if isinstance(stats.get("tag_breakdown"), dict):
-            stats["tag_breakdown"].pop("daily", None)
-            if not stats["tag_breakdown"]:
-                stats.pop("tag_breakdown", None)
-        return stats
-
-    with _stats_lock(addon_dir, profile):
-        current = _load_stats_unlocked(addon_dir, profile)
-        dates = {_effective_date(day_end_time)}
-        daily = current.get("daily")
-        if isinstance(daily, dict):
-            dates.add(str(daily.get("date") or ""))
-        time_stats = current.get("time")
-        if isinstance(time_stats, dict) and isinstance(time_stats.get("daily"), dict):
-            dates.add(str(time_stats["daily"].get("date") or ""))
-        updated = _normalize_stats(remove_daily(current))
-        _save_stats_unlocked(addon_dir, profile, updated)
-        _delete_history_dates(addon_dir, profile, dates)
+    """Remove the current logical day's aggregates, trend row, pages, and video activity."""
+    _delete_stats(addon_dir, profile, "daily", _effective_date(day_end_time))
 
 
 def delete_lifetime_stats(addon_dir: str, profile: str) -> None:
-    """Remove lifetime statistics."""
-    def remove_lifetime(stats: dict) -> dict:
-        stats.pop("lifetime", None)
-        if isinstance(stats.get("time"), dict):
-            stats["time"].pop("lifetime", None)
-            if not stats["time"]:
-                stats.pop("time", None)
-        if isinstance(stats.get("tag_breakdown"), dict):
-            stats["tag_breakdown"].pop("lifetime", None)
-            if not stats["tag_breakdown"]:
-                stats.pop("tag_breakdown", None)
-        return stats
-
-    mutate_stats(addon_dir, profile, remove_lifetime)
+    """Remove lifetime aggregates, preserving individual days."""
+    _delete_stats(addon_dir, profile, "lifetime")
 
 
 def delete_all_stats(addon_dir: str, profile: str) -> None:
-    """Delete all statistics data."""
-    with _stats_lock(addon_dir, profile):
-        path = str(_get_stats_path(addon_dir, profile))
-        if os.path.exists(path):
-            os.remove(path)
-
-        try:
-            conn = get_connection(addon_dir, profile)
-            with conn:
-                conn.execute("DELETE FROM stats")
-                conn.execute("DELETE FROM stats_daily_history")
-                conn.execute("DELETE FROM reading_page_history")
-                conn.execute("DELETE FROM video_watch_history")
-        except Exception:
-            try:
-                conn.rollback()
-            except Exception:
-                pass
+    """Delete the canonical aggregates and all statistics activity rows."""
+    _delete_stats(addon_dir, profile, "all")
 
 
 class StatsManager:
@@ -1484,9 +1412,6 @@ class StatsManager:
         # from the latest shared state under the profile stats lock.
 
         seconds = max(0.0, float(getattr(result, "review_seconds", 0.0) or 0.0))
-        if seconds > 0:
-            self._record_session_time(result, seconds)
-
         persisted = _record_persistent_delta(
             self._addon_dir,
             self._profile,
@@ -1496,6 +1421,8 @@ class StatsManager:
             seconds=seconds,
             study_kind=study_kind,
         )
+        if seconds > 0:
+            self._record_session_time(result, seconds)
         self._load_persisted_state(persisted)
 
     def _record_session_time(self, result, seconds: float) -> None:
@@ -1523,7 +1450,6 @@ class StatsManager:
         seconds = max(0.0, float(seconds or 0.0))
         if seconds <= 0:
             return
-        self._record_session_time(result, seconds)
         persisted = _record_persistent_delta(
             self._addon_dir,
             self._profile,
@@ -1533,6 +1459,7 @@ class StatsManager:
             seconds=seconds,
             study_kind=study_kind,
         )
+        self._record_session_time(result, seconds)
         self._load_persisted_state(persisted)
 
     def _save(self) -> None:

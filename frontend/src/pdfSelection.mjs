@@ -488,7 +488,7 @@ export function observePdfTextSelection(textLayer, onChange, {
         h: rect.height,
       })));
     }
-    onChange(normalizePdfHighlightRects(rects));
+    onChange(normalizePdfHighlightRects(rects), layerRect);
   };
   const schedule = () => {
     // Dragging can emit many selection changes. Read layout once per frame and
@@ -508,5 +508,22 @@ export function observePdfTextSelection(textLayer, onChange, {
     document.removeEventListener('selectionchange', schedule);
     observer.disconnect();
     if (frame !== null) window.cancelAnimationFrame(frame);
+  };
+}
+
+// Coordinates are local to the zoomed text layer. Keep the 32px button
+// clear of the 24px endpoint pins and the fixed toolbar.
+export function pdfSelectionMarkPosition(boxes, bounds, viewportWidth, toolbarTop) {
+  const first = boxes[0];
+  const last = boxes[boxes.length - 1];
+  const right = viewportWidth - bounds.left;
+  const bottom = toolbarTop - bounds.top;
+  const below = last.y + last.h + 6;
+  const above = first.y - 38;
+  const useStart = below + 32 > bottom && above + bounds.top >= 4;
+  const x = useStart ? first.x : last.x + last.w;
+  return {
+    left: Math.max(4 - bounds.left, Math.min(right - 36, x + 52 <= right ? x + 16 : x - 48)),
+    top: useStart ? above : Math.max(4 - bounds.top, Math.min(bottom - 36, below)),
   };
 }

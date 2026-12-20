@@ -9,6 +9,7 @@ except ImportError:
 
 
 import os
+from collections import deque
 from datetime import date, datetime, timedelta
 from calendar import monthrange
 
@@ -28,19 +29,20 @@ try:
     )
     from .db import (
         clear_custom_schedule_rule,
+        clear_custom_schedule_rules as _clear_rules,
         commit_custom_schedule_review,
         get_custom_schedule_rule,
-        get_topic_schedule,
+        restore_manual_topic_state,
         reconcile_custom_schedule_review_state,
-        set_custom_schedule_rule,
-        set_topic_schedule,
+        set_custom_schedule_rules as _save_rules,
+        set_manual_topic_interval,
     )
     from .paths import get_active_profile as _active_profile
     from .topic_scheduler import (
+        configured_default_topic_a_factor,
         consume_handled_topic_answer,
         effective_topic_maximum_interval_days,
         is_topic_card,
-        sync_card_review_interval,
     )
 except ImportError:
     from config_service import load_addon_config  # type: ignore
@@ -56,19 +58,20 @@ except ImportError:
     )
     from db import (  # type: ignore
         clear_custom_schedule_rule,
+        clear_custom_schedule_rules as _clear_rules,
         commit_custom_schedule_review,
         get_custom_schedule_rule,
-        get_topic_schedule,
+        restore_manual_topic_state,
         reconcile_custom_schedule_review_state,
-        set_custom_schedule_rule,
-        set_topic_schedule,
+        set_custom_schedule_rules as _save_rules,
+        set_manual_topic_interval,
     )
     from paths import get_active_profile as _active_profile  # type: ignore
     from topic_scheduler import (  # type: ignore
+        configured_default_topic_a_factor,
         consume_handled_topic_answer,
         effective_topic_maximum_interval_days,
         is_topic_card,
-        sync_card_review_interval,
     )
 
 _ADDON_DIR = os.path.normpath(
@@ -76,7 +79,31 @@ _ADDON_DIR = os.path.normpath(
 )
 _PENDING_CUSTOM_SCHEDULE_ANSWERS: dict[int, dict] = {}
 _CUSTOM_SCHEDULE_REVLOG_TRACKER = ReviewRevlogTracker()
+_MANUAL_TOPIC_REVLOG_TRACKER = ReviewRevlogTracker()
+_TopicState = tuple[float, float, int]
+_MANUAL_TOPIC_EDITS: dict[tuple[str, int, int], tuple[_TopicState | None, _TopicState]] = {}
+# Keep more than Anki's 30 native undo entries without retaining an entire bulk selection.
+_MAX_MANUAL_UNDO_EDITS = 128
 _diagnostic_event_callback = None
+
+
+class ManualScheduleBatch:
+    """Carry native changes and confirmed topic edits from Anki's worker to the UI."""
+
+    def __init__(self, config, classifier, still_current):
+        from anki.collection import OpChanges
+
+        self.config = config
+        self.classifier = classifier
+        self.still_current = still_current
+        self.changes = OpChanges()
+        self.saved = None
+        self.applied = 0
+        self.topic_edits = deque(maxlen=_MAX_MANUAL_UNDO_EDITS)
+
+    def publish_topic_edits(self):
+        for key, states in self.topic_edits:
+            _remember_manual_topic_edit(key, states)
 
 MODE_FIXED_REPEAT = "fixed_repeat"
 MODE_MINIMUM_CADENCE = "minimum_cadence"
@@ -358,14 +385,19 @@ def _current_card_interval_days(card) -> int | None:
     return None
 
 
-def apply_rule_now_to_card(card_id: int, rule: dict | None = None, *, today: date | None = None) -> bool:
+def apply_rule_now_to_card(
+    card_id: int, rule: dict | None = None, *, today: date | None = None,
+    collection=None, profile: str | None = None, batch: ManualScheduleBatch | None = None,
+) -> bool:
+    col = mw.col if collection is None else collection
+    profile = _active_profile() if profile is None else profile
     normalized = normalize_custom_schedule_rule(
-        rule or get_custom_schedule_rule(_ADDON_DIR, _active_profile(), int(card_id))
+        rule or get_custom_schedule_rule(_ADDON_DIR, profile, int(card_id))
     )
     if not normalized.get("enabled"):
         return False
     try:
-        card = mw.col.get_card(int(card_id))
+        card = col.get_card(int(card_id))
     except Exception:
         card = None
     if card is None:
@@ -374,29 +406,116 @@ def apply_rule_now_to_card(card_id: int, rule: dict | None = None, *, today: dat
     target_days = rule_days_from_today(
         int(normalized["interval_value"]),
         str(normalized["interval_unit"]),
-        today=today,
+        today=today or anki_logical_today(collection=col),
     )
     mode = str(normalized["mode"])
-    topic_card = is_topic_card(card)
+    config = batch.config if batch is not None else None
+    topic_card = is_topic_card(card, col=col, classifier=batch.classifier if batch is not None else None)
     if topic_card:
-        target_days = min(target_days, effective_topic_maximum_interval_days(card))
+        target_days = min(target_days, effective_topic_maximum_interval_days(card, config))
     if mode == MODE_MINIMUM_CADENCE:
         current_days = _current_card_interval_days(card)
         if current_days is not None and current_days <= target_days:
             return False
 
-    mw.col.sched.set_due_date([int(card_id)], str(target_days))
-    if topic_card:
-        sync_card_review_interval(int(card_id), target_days)
-    if mode == MODE_FIXED_REPEAT and topic_card:
-        try:
-            a_factor, _interval = get_topic_schedule(_ADDON_DIR, _active_profile(), int(card_id))
-            set_topic_schedule(_ADDON_DIR, _active_profile(), int(card_id), a_factor, target_days)
-        except Exception:
-            pass
+    if batch is not None and not batch.still_current():
+        return False
+    if topic_card and mode == MODE_FIXED_REPEAT:
+        changes = _apply_manual_topic_interval(
+            col, profile, int(card_id), target_days, configured_default_topic_a_factor(config), batch,
+        )
+    elif topic_card:
+        _step, changes = _set_manual_topic_due(col, int(card_id), target_days)
+    else:
+        changes = col.sched.set_due_date([int(card_id)], str(target_days))
+    if batch is not None:
+        batch.changes.MergeFrom(changes)
     if mode == MODE_ONE_TIME:
-        clear_custom_schedule_rule(_ADDON_DIR, _active_profile(), int(card_id))
+        clear_custom_schedule_rule(_ADDON_DIR, profile, int(card_id))
     return True
+
+
+def _latest_manual_revlog(col, card_id: int) -> int:
+    return int(col.db.scalar(
+        "SELECT id FROM revlog WHERE cid=? AND ease=0 AND type=4 ORDER BY id DESC LIMIT 1", card_id,
+    ) or 0)
+
+
+def _set_manual_topic_due(col, card_id: int, days: int):
+    changes = col.sched.set_due_date([card_id], str(days))
+    step = current_answer_undo_step(collection=col)
+    correction_applied = False
+    try:
+        card = col.get_card(card_id)
+        # Even "5!" may produce a different interval on cards with an FSRS memory state.
+        if card.ivl != days:
+            if step <= 0:
+                raise RuntimeError("Anki manual scheduling undo step is unavailable")
+            card.ivl = days
+            col.update_card(card)
+            correction_applied = True
+            changes = col.merge_undo_entries(step)
+    except Exception:
+        latest = current_answer_undo_step(collection=col)
+        if step > 0 and latest == step:
+            col.undo()
+        elif correction_applied and latest == step + 1:
+            # The correction committed but its merge failed. Both steps are ours.
+            col.undo()
+            col.undo()
+        raise
+    return step, changes
+
+
+def _apply_manual_topic_interval(col, profile: str, card_id: int, days: int, default_factor, batch):
+    previous_log = _latest_manual_revlog(col, card_id)
+    before, after = set_manual_topic_interval(
+        _ADDON_DIR, profile, card_id, days, default_a_factor=default_factor,
+    )
+    native_step = 0
+    try:
+        native_step, changes = _set_manual_topic_due(col, card_id, days)
+        revlog_id = _latest_manual_revlog(col, card_id)
+        if revlog_id <= previous_log:
+            raise RuntimeError("Anki did not record the manual schedule change")
+    except Exception:
+        try:
+            if native_step > 0 and current_answer_undo_step(collection=col) == native_step:
+                col.undo()
+        finally:
+            restore_manual_topic_state(_ADDON_DIR, profile, card_id, expected=after, replacement=before)
+        raise
+    if before != after:
+        edit = ((profile, card_id, revlog_id), (before, after))
+        if batch is None:
+            _remember_manual_topic_edit(*edit)
+        else:
+            batch.topic_edits.append(edit)
+    return changes
+
+
+def _remember_manual_topic_edit(key, states):
+    _MANUAL_TOPIC_EDITS[key] = states
+    _MANUAL_TOPIC_REVLOG_TRACKER.track(*key)
+    if len(_MANUAL_TOPIC_EDITS) > _MAX_MANUAL_UNDO_EDITS:
+        oldest = next(iter(_MANUAL_TOPIC_EDITS))
+        _MANUAL_TOPIC_REVLOG_TRACKER.discard(*oldest)
+        del _MANUAL_TOPIC_EDITS[oldest]
+
+
+def _reconcile_manual_topic_intervals(undo_info, col) -> None:
+    if undo_info is None or col is None or not _MANUAL_TOPIC_EDITS:
+        return
+    for profile, cid, current, previous in _MANUAL_TOPIC_REVLOG_TRACKER.transitions(undo_info, collection=col):
+        for revlog_id in sorted(previous - current, reverse=True):
+            before, after = _MANUAL_TOPIC_EDITS[profile, cid, revlog_id]
+            restore_manual_topic_state(_ADDON_DIR, profile, cid, expected=after, replacement=before)
+        for revlog_id in sorted(current - previous):
+            before, after = _MANUAL_TOPIC_EDITS[profile, cid, revlog_id]
+            restore_manual_topic_state(_ADDON_DIR, profile, cid, expected=before, replacement=after)
+    for key in list(_MANUAL_TOPIC_EDITS):
+        if not _MANUAL_TOPIC_REVLOG_TRACKER.tracks(*key):
+            del _MANUAL_TOPIC_EDITS[key]
 
 
 def prepare_custom_schedule_answer(card) -> None:
@@ -453,10 +572,13 @@ def prepare_custom_schedule_answer(card) -> None:
 def reset_custom_schedule_answer_runtime_state() -> None:
     _PENDING_CUSTOM_SCHEDULE_ANSWERS.clear()
     _CUSTOM_SCHEDULE_REVLOG_TRACKER.clear()
+    _MANUAL_TOPIC_REVLOG_TRACKER.clear()
+    _MANUAL_TOPIC_EDITS.clear()
 
 
 def reconcile_custom_schedule_state_after_anki_operation(undo_info=None) -> None:
     try:
+        _reconcile_manual_topic_intervals(undo_info, getattr(mw, "col", None))
         transitions = _CUSTOM_SCHEDULE_REVLOG_TRACKER.transitions(
             undo_info,
             collection=getattr(mw, "col", None),
@@ -676,27 +798,15 @@ def save_custom_schedule_rule(
     interval_value: int,
     interval_unit: str,
     preset_label: str = "",
+    profile: str | None = None,
 ) -> int:
-    normalized_ids = sorted({int(card_id) for card_id in (card_ids or [])})
-    if not normalized_ids:
-        return 0
-    for card_id in normalized_ids:
-        set_custom_schedule_rule(
-            _ADDON_DIR,
-            _active_profile(),
-            int(card_id),
-            enabled=True,
-            mode=mode,
-            interval_value=interval_value,
-            interval_unit=interval_unit,
-            preset_label=preset_label,
-        )
-    return len(normalized_ids)
+    return _save_rules(
+        _ADDON_DIR, _active_profile() if profile is None else profile, card_ids or (),
+        mode=mode, interval_value=interval_value, interval_unit=interval_unit, preset_label=preset_label,
+    )
 
 
-def clear_custom_schedule_rules(card_ids: list[int] | tuple[int, ...] | set[int]) -> int:
-    deleted = 0
-    for card_id in sorted({int(card_id) for card_id in (card_ids or [])}):
-        if clear_custom_schedule_rule(_ADDON_DIR, _active_profile(), int(card_id)):
-            deleted += 1
-    return deleted
+def clear_custom_schedule_rules(
+    card_ids: list[int] | tuple[int, ...] | set[int], *, profile: str | None = None,
+) -> int:
+    return _clear_rules(_ADDON_DIR, _active_profile() if profile is None else profile, card_ids or ())

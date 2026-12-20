@@ -265,6 +265,138 @@ def test_encoded_search_requests_and_result_links_remain_usable():
     _run_popup_test(script)
 
 
+def test_address_bar_navigates_or_searches_and_rejects_unsafe_urls():
+    _run_popup_test('''
+        from unittest.mock import patch
+        from aqt.qt import QUrl, Qt
+        from PyQt6.QtTest import QTest
+        from frontend import selection_search
+        from frontend.google_search_dialog import GoogleSearchDialog
+
+        selection_search.configure_search({'web_search_engine': 'duckduckgo'})
+        popup = GoogleSearchDialog(anki_profile='Synthetic')
+        loaded = []
+        try:
+            with patch.object(popup._view, 'load', lambda url: loaded.append(
+                    url.toString(QUrl.ComponentFormattingOption.FullyEncoded))):
+                for entry in ('https://en.wiktionary.org/wiki/symmetric', 'example.test/two words',
+                              'new word', 'file:///tmp/private',
+                              'javascript:alert(1)', 'https://name:secret@example.test'):
+                    popup._address.setText(entry)
+                    QTest.keyClick(popup._address, Qt.Key.Key_Return)
+                assert loaded == ['https://en.wiktionary.org/wiki/symmetric',
+                                  'https://example.test/two%20words', 'https://duckduckgo.com/?q=new+word']
+                popup._view.urlChanged.emit(QUrl('https://example.test/redirected'))
+                assert popup._address.text() == 'https://example.test/redirected'
+        finally:
+            popup.dispose()
+    ''')
+
+
+def test_focused_search_address_submits_enter_before_reviewer_shortcuts():
+    _run_popup_test('''
+        from unittest.mock import patch
+        from aqt.qt import QKeySequence, QMainWindow, QShortcut, Qt, QWidget
+        from PyQt6.QtTest import QTest
+        from frontend.google_search_dialog import GoogleSearchDialog
+
+        main = QMainWindow()
+        reviewer = QWidget()
+        reviewer.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        main.setCentralWidget(reviewer)
+        answers = []
+        keys = (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+        shortcuts = [QShortcut(QKeySequence(key), main, activated=lambda: answers.append('Good'))
+                     for key in keys]
+        popup = GoogleSearchDialog(main, anki_profile='Synthetic')
+        popup.setFloating(False)
+        popup._view.hide()
+        main.show()
+        main.activateWindow()
+        app.processEvents()
+        loaded = []
+        try:
+            popup._address.setFocus()
+            assert app.focusWidget() is popup._address
+            with patch.object(popup._view, 'load', lambda url: loaded.append(url.toString())):
+                for key in keys:
+                    popup._address.setText('https://example.test/dictionary')
+                    QTest.keyClick(popup._address, key)
+            assert answers == []
+            assert loaded == ['https://example.test/dictionary'] * 2
+
+            reviewer.setFocus()
+            for key in keys:
+                QTest.keyClick(reviewer, key)
+            assert answers == ['Good', 'Good']
+        finally:
+            popup.dispose()
+            main.close()
+    ''')
+
+
+def test_open_in_browser_uses_the_attempted_address_when_embedded_navigation_fails():
+    _run_popup_test('''
+        from unittest.mock import patch
+        from aqt.qt import QUrl
+        from frontend.google_search_dialog import GoogleSearchDialog
+
+        popup = GoogleSearchDialog(anki_profile='Synthetic')
+        target = 'https://example.test/dictionary'
+        opened = []
+        try:
+            with patch.object(popup._view, 'load'), patch.object(
+                    popup._view, 'url', return_value=QUrl('https://example.test/previous')), patch(
+                    'frontend.google_search_dialog.open_companion_url', opened.append):
+                popup._address.setText(target)
+                popup._address.returnPressed.emit()
+                popup._view.loadFinished.emit(False)
+                popup._open_browser()
+            assert opened == [target]
+        finally:
+            popup.dispose()
+    ''')
+
+
+def test_search_bookmarks_open_and_remove_across_popups_in_the_same_profile():
+    _run_popup_test('''
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from aqt.qt import QPushButton, QUrl
+        from frontend.google_search_dialog import GoogleSearchDialog
+
+        def bookmarks(popup):
+            menu = next(button.menu() for button in popup.findChildren(QPushButton)
+                        if button.text() == 'Bookmarks')
+            menu.aboutToShow.emit()
+            return menu
+
+        def action(menu, label):
+            return next(item for item in menu.actions() if item.text() == label)
+
+        address = 'https://example.test/dictionary'
+        with TemporaryDirectory() as root:
+            first = GoogleSearchDialog(anki_profile='First', addon_dir=root)
+            reopened = GoogleSearchDialog(anki_profile='First', addon_dir=root)
+            other = GoogleSearchDialog(anki_profile='Other', addon_dir=root)
+            try:
+                with patch.object(first._view, 'url', return_value=QUrl(address)), patch.object(
+                        first._view, 'title', return_value='Dictionary'):
+                    action(bookmarks(first), 'Bookmark').trigger()
+                    assert not action(bookmarks(first), 'Bookmark').isEnabled()
+                assert all(item.text() != 'Dictionary' for item in bookmarks(other).actions())
+                loaded = []
+                with patch.object(reopened._view, 'load', lambda url: loaded.append(url.toString())):
+                    action(bookmarks(reopened), 'Dictionary').trigger()
+                assert loaded == [address]
+                action(action(bookmarks(reopened), 'Remove').menu(), 'Dictionary').trigger()
+                assert all(item.text() != 'Dictionary' for item in bookmarks(first).actions())
+            finally:
+                for popup in (first, reopened, other):
+                    popup.dispose()
+    ''')
+
+
 def test_search_can_share_workspace_tabs_without_reloading_or_sharing_reader_storage():
     _run_popup_test('''
         from unittest.mock import patch
@@ -346,7 +478,14 @@ def test_grouped_searches_open_separate_tabs_and_share_one_profile_until_the_las
         search._ADDON_DIR = SEARCH_TEST_DIRECTORY
         search.configure_search({'search_remember_logins': SEARCH_REMEMBER})
         loaded = []
-        with patch.object(QWebEngineView, 'load', lambda self, url: loaded.append(url.toString())):
+
+        def record_load(view, url):
+            # Only the dock needs to be visible. Keep the real page and profile
+            # alive without exposing the blank view to the headless compositor.
+            view.hide()
+            loaded.append(url.toString())
+
+        with patch.object(QWebEngineView, 'load', record_load):
             if SEARCH_REMEMBER:
                 assert manager.arrange('columns')
                 search.show_google_search('cached before grouping', parent=panes[0])
@@ -394,4 +533,5 @@ def test_grouped_searches_open_separate_tabs_and_share_one_profile_until_the_las
             assert search._popup.anki_profile == 'Other' and search._popup._profile is not old_profile
             search.reset_for_profile_switch()
         main.close()
+        sip.delete(main)
     '''.replace('SEARCH_TEST_DIRECTORY', repr(str(tmp_path))).replace('SEARCH_REMEMBER', repr(remember)))

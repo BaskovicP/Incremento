@@ -1,9 +1,12 @@
 """Tests for backend/cards.py"""
 import sys
+import sqlite3
 import types
 from unittest.mock import MagicMock, patch
 
 import cards
+import priority_manager
+import pytest
 
 
 def test_priority_sort_falls_back_safely_without_an_active_collection():
@@ -102,11 +105,86 @@ class TestSortByDue:
 
 
 class TestSortCardsForPriorityMode:
+    @pytest.mark.parametrize("lower", [True, False])
+    def test_live_first_pick_matches_full_priority_order_for_dense_and_sparse_pools(self, tmp_path, lower):
+        root, profile = str(tmp_path), "Priority"
+        db = sqlite3.connect(":memory:")
+        db.execute("CREATE TABLE cards (id INTEGER PRIMARY KEY, due INTEGER)")
+        due = {cid: (cid // 3) % 43 for cid in range(1, 22_001)}
+        db.executemany("INSERT INTO cards VALUES (?,?)", due.items())
+        returned = []
+
+        def all_rows(sql, *args):
+            rows = db.execute(sql, args).fetchall()
+            returned.append(len(rows))
+            return rows
+
+        col = types.SimpleNamespace(db=types.SimpleNamespace(all=all_rows))
+        try:
+            for ids in (list(range(2, 22_001)), list(range(12_001, 13_002))):
+                for priorities in ({}, {cid: 1 if lower else 99 for cid in (12_007, 12_091)}):
+                    priority_manager.set_priorities(root, profile, priorities.items())
+                    expected = min(ids, key=lambda cid: (
+                        priorities.get(cid, 50) * (1 if lower else -1), due[cid], cid))
+                    assert cards.sort_cards_for_priority_mode(ids, root, lower, col=col, profile=profile,
+                                                              first_live_only=True) == [expected]
+                    assert sum(returned) <= 64 + (len(ids) // 900 + 1)
+                    returned.clear()
+                    with priority_manager.get_connection(root, profile) as conn:
+                        conn.execute("DELETE FROM priorities")
+        finally:
+            db.close()
+
+    @pytest.mark.parametrize("candidate_count", [50, 1_100])
+    def test_narrow_pool_never_scans_the_profile_priority_table(self, tmp_path, candidate_count):
+        root, profile = str(tmp_path), "Sorting"
+        conn = priority_manager.get_connection(root, profile)
+        with conn:
+            conn.executemany(
+                "INSERT INTO priorities(card_id, priority) VALUES (?, ?)",
+                ((cid, cid % 9) for cid in range(1, 30_001)),
+            )
+        candidates = [*range(candidate_count, 0, -1), 35_000]
+        # Count SQLite VM instructions rather than asserting elapsed time or a
+        # particular SQL string. Indexed lookup scales with the candidate list.
+        batches = []
+        conn.set_progress_handler(lambda: batches.append(1) or 0, 1000)
+        try:
+            ordered = cards.sort_cards_for_priority_mode(
+                candidates, root, profile=profile, col=types.SimpleNamespace(),
+            )
+        finally:
+            conn.set_progress_handler(None, 0)
+
+        assert ordered == sorted(candidates, key=lambda cid: (cid % 9 if cid <= 30_000 else 50, cid))
+        assert len(batches) <= 5 + candidate_count // 40
+
+    def test_dense_pool_bounds_queries_and_sorts_only_requested_cards(self, tmp_path):
+        root, profile = str(tmp_path), "Dense"
+        conn = priority_manager.get_connection(root, profile)
+        with conn:
+            conn.executemany(
+                "INSERT INTO priorities(card_id, priority) VALUES (?, ?)",
+                ((cid, cid % 100) for cid in range(1, 12_001)),
+            )
+        candidates = [cid for cid in range(1, 12_001) if cid % 5] + [1, 20_000]
+        statements = []
+        conn.set_trace_callback(statements.append)
+        try:
+            ordered = cards.sort_cards_for_priority_mode(
+                candidates, root, profile=profile, col=types.SimpleNamespace(),
+            )
+        finally:
+            conn.set_trace_callback(None)
+
+        assert ordered == sorted(candidates, key=lambda cid: (cid % 100 if cid <= 12_000 else 50, cid))
+        assert len([sql for sql in statements if "from priorities" in sql.lower()]) <= 3
+
     def test_lower_priority_more_important_sorts_by_priority_then_due(self):
         card_ids = [101, 102, 103]
         db_rows = [(101, 30), (102, 10), (103, 20)]
         with patch("cards.mw") as mock_mw, patch(
-            "cards.get_all_priorities",
+            "cards.get_sort_priorities",
             return_value={101: 70.0, 102: 20.0, 103: 20.0},
         ):
             mock_mw.col.db.all.return_value = db_rows
@@ -121,7 +199,7 @@ class TestSortCardsForPriorityMode:
         card_ids = [101, 102, 103]
         db_rows = [(101, 30), (102, 10), (103, 20)]
         with patch("cards.mw") as mock_mw, patch(
-            "cards.get_all_priorities",
+            "cards.get_sort_priorities",
             return_value={101: 70.0, 102: 20.0, 103: 70.0},
         ):
             mock_mw.col.db.all.return_value = db_rows
@@ -136,11 +214,11 @@ class TestSortCardsForPriorityMode:
         card_ids = [101, 102, 103]
         db_rows = [(101, 30), (102, 10), (103, 20)]
         with patch("cards.mw") as mock_mw, patch(
-            "cards.get_all_priorities"
-        ) as mock_get_all_priorities:
+            "cards.get_sort_priorities"
+        ) as mock_get_priorities:
             mock_mw.col.db.all.return_value = db_rows
             result = cards.sort_cards_for_priority_mode(card_ids, addon_dir=None)
-        mock_get_all_priorities.assert_not_called()
+        mock_get_priorities.assert_not_called()
         assert result == [102, 103, 101]
 
 

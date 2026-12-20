@@ -14,6 +14,7 @@ from aqt.qt import (
     QPushButton,
     QShortcut,
     QKeySequence,
+    QSignalBlocker,
     Qt,
     QVBoxLayout,
     QWidget,
@@ -194,8 +195,7 @@ class ReviewerTagDialog(QDialog):
         for tag in typed:
             self._ensure_tag_known(tag)
             self._pending_keys.add(tag.lower())
-        self._rebuild_list()
-        self._sync_pending_summary()
+        self._apply_filter(self._search.text())
 
     def _toggle_visible_index(self, index: int) -> None:
         if index < 0:
@@ -214,18 +214,20 @@ class ReviewerTagDialog(QDialog):
             self._add_typed_tags()
 
     def _rebuild_list(self) -> None:
-        self._list.clear()
-        for tag in self._visible_tags:
-            item = QListWidgetItem(f"#{tag}")
-            item.setData(Qt.ItemDataRole.UserRole, tag)
-            key = tag.lower()
-            if key in self._current_tag_keys:
-                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsSelectable)
-                item.setToolTip(_t("imports_reviewer_already_present"))
-                item.setForeground(self.palette().mid())
-            self._list.addItem(item)
-            if key in self._pending_keys and key not in self._current_tag_keys:
-                item.setSelected(True)
+        # Clearing or restoring rows must not behave like a user deselection.
+        with QSignalBlocker(self._list):
+            self._list.clear()
+            for tag in self._visible_tags:
+                item = QListWidgetItem(f"#{tag}")
+                item.setData(Qt.ItemDataRole.UserRole, tag)
+                key = tag.lower()
+                if key in self._current_tag_keys:
+                    item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsSelectable)
+                    item.setToolTip(_t("imports_reviewer_already_present"))
+                    item.setForeground(self.palette().mid())
+                self._list.addItem(item)
+                if key in self._pending_keys and key not in self._current_tag_keys:
+                    item.setSelected(True)
 
     def _sync_pending_from_visible_list(self) -> None:
         visible_keys = {

@@ -11,18 +11,20 @@ from PyQt6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineS
 from PyQt6.QtWebEngineWidgets import QWebEngineView
 
 try:
+    from ..backend.document_passages import normalize_passage
     from ..backend.i18n import get_custom_reader_payload, get_locale, t
     from ..backend.paths import get_active_profile
     from ..backend.pdf_reader_state import PdfReaderState, maximum_reference_page as _maximum_reference_page
     from ..backend.pdf_reference import resolve_pdf_reference
-    from ..backend.pdf_manager import get_pdf_daily_limit_status
+    from ..backend.pdf_manager import get_pdf_daily_limit_status, get_pdf_resume_position
     from .reader_links import make_reader_anchor_html, set_reader_anchor_clipboard, show_reader_anchor_context_menu
 except ImportError:
+    from backend.document_passages import normalize_passage
     from backend.i18n import get_custom_reader_payload, get_locale, t
     from backend.paths import get_active_profile
     from backend.pdf_reader_state import PdfReaderState, maximum_reference_page as _maximum_reference_page
     from backend.pdf_reference import resolve_pdf_reference
-    from backend.pdf_manager import get_pdf_daily_limit_status
+    from backend.pdf_manager import get_pdf_daily_limit_status, get_pdf_resume_position
     from frontend.reader_links import make_reader_anchor_html, set_reader_anchor_clipboard, show_reader_anchor_context_menu
 
 _ADDON_DIR = str(Path(__file__).resolve().parent.parent)
@@ -105,6 +107,17 @@ def create_reference_view(parent, snapshot, state, handler, *, page_y=None, exce
         bridge = (
             'window.incrementoReferenceCommand = payload => console.info(' + json.dumps(prefix) + ' + JSON.stringify(payload));'
             'window.pycmd = message => window.incrementoReferenceCommand(' + payload + ');')
+        if full_reader:
+            from .button_hints import pdf_button_hints_js
+            bridge += pdf_button_hints_js(pdf_dock._config())
+            try:
+                from ..backend.webpage_math import annotation_math_script
+            except ImportError:
+                from backend.webpage_math import annotation_math_script
+            page.runJavaScript(annotation_math_script())
+        else:
+            preferences = getattr(pdf_dock, '_config', dict)()
+            bridge += 'window._incButtonHoverHelpEnabled=' + json.dumps(preferences.get('button_hover_help', True)) + ';'
         page.runJavaScript(
             bridge +
             'window._incReferencePending=' + json.dumps(config) + ';'
@@ -276,7 +289,7 @@ class ReferenceWindow(QDockWidget):
             'link_preview_zoom': s.configured_pdf_link_preview_zoom(),
             'link_preview_size': s.configured_pdf_link_preview_size(profile=state.profile)}
 
-    def reload_reader(self, result, *, excerpt='', page_y=None):
+    def reload_reader(self, result, *, excerpt='', page_y=None, refresh=False):
         if not self.reader.current():
             return
         config = self.reader_config(result)
@@ -288,7 +301,9 @@ class ReferenceWindow(QDockWidget):
             worker=self.reader.service._WORKER_URL, page=self.state.page, zoom=self.state.zoom,
             scroll_ratio=self.state.scroll_ratio, max_page=self.state.max_page,
             locale=get_locale(), custom_language=get_custom_reader_payload(), excerpt=excerpt, page_y=page_y)
-        self.page.runJavaScript('window.incrementoReferenceReload?.(' + json.dumps(config) + ');')
+        command = 'incrementoReferenceRefresh' if refresh else 'incrementoReferenceReload'
+        self.page.runJavaScript(f'(window.{command} || (data => {{ window._incReferencePending = data; }}))('
+                                + json.dumps(config) + ');')
 
     def extract_reader_selection(self, data):
         payload = dict(data)
@@ -407,12 +422,16 @@ class ReferenceWindow(QDockWidget):
         data = {'card_id': location.card_id, 'filename': location.filename,
                 'page': location.page, 'scroll_ratio': location.scroll_ratio}
         if payload.get('passage'):
-            from ..backend.document_passages import normalize_passage
-            data['passage'] = normalize_passage(payload['passage'])
-        command = 'incremento_open_pdf_ref:' + json.dumps(data)
+            try:
+                data['passage'] = normalize_passage(payload['passage'])
+            except ValueError:
+                pass
+        command = 'incremento_open_pdf_ref:' + json.dumps(data, ensure_ascii=False, separators=(',', ':'))
         display_page = self.reader.citation_page(location.page) if hasattr(self, 'reader') else location.page
         label = t('reader_pdf_copied_label', title=snapshot['title'], page=display_page)
         citation = make_reader_anchor_html(command, label)
+        if not citation and data.pop('passage', None):
+            citation = make_reader_anchor_html('incremento_open_pdf_ref:' + json.dumps(data, ensure_ascii=False), label)
         if action == "open":
             from . import pdf_dock
             pdf_dock.show_pdf_in_dock(location.card_id, location.filename, location.page,
@@ -420,7 +439,8 @@ class ReferenceWindow(QDockWidget):
                                      scroll_ratio_override=location.scroll_ratio)
             self.close()
         elif action == "copy":
-            set_reader_anchor_clipboard(citation, label)
+            if set_reader_anchor_clipboard(citation, label):
+                tooltip(t('reader_pdf_link_copied'))
         elif action == "extract":
             from . import add_card_dock
             from ..backend.content_safety import external_plain_text_to_anki_html
@@ -478,15 +498,24 @@ def refresh_default_highlight_color(profile, color):
             window.reader.reply('incrementoSetDefaultHighlightColor', color)
 
 
+def refresh_button_hints(profile, config):
+    from .button_hints import document_button_hints
+    hints = document_button_hints(config, 'pdf')
+    for window in list(_windows):
+        if window.state.profile == profile and not window.state.closed:
+            window.reader.reply('incrementoSetPdfButtonHints', hints)
+
+
 def refresh_reference_readers(profile, card_id, kind, *, annotation_result=None):
     for window in list(_windows):
         state = window.state
         if not state.closed and state.profile == profile and state.card_id == card_id:
             reader = getattr(window, 'reader', None)
             if reader is not None:
-                reader.refresh(kind)
                 if annotation_result and annotation_result.get('reader_changed'):
-                    window.reload_reader(annotation_result)
+                    window.reload_reader(annotation_result, refresh=True)
+                else:
+                    reader.refresh(kind)
 
 
 def _reveal_open_source(snapshot, profile, page, scroll_ratio, page_y, excerpt, *, service=None,
@@ -536,9 +565,9 @@ def _reveal_open_source(snapshot, profile, page, scroll_ratio, page_y, excerpt, 
     return False
 
 
-def open_reference(card_id, page=1, *, scroll_ratio=0, beside=False, owner=None, is_current=lambda: True,
+def open_reference(card_id, page=None, *, scroll_ratio=None, beside=False, owner=None, is_current=lambda: True,
                    excerpt='', page_y=None, passage=None, new_window=False, reuse_source=False, zoom=1):
-    """Resolve under serialized read-only collection access, then create Qt UI."""
+    """Open at an explicit page or resume the saved position for this PDF."""
     try:
         try:
             from ..backend.document_passages import normalize_passage
@@ -566,31 +595,39 @@ def open_reference(card_id, page=1, *, scroll_ratio=0, beside=False, owner=None,
         return (profile == get_active_profile() and generation == _request
                 and collection is getattr(mw, 'col', None)
                 and (new_window or request == _slot_requests[beside]))
-    if type(page) is not int or page < 1:
+    if page is not None and (type(page) is not int or page < 1):
         page = 1
     if type(scroll_ratio) not in (float, int) or not 0 <= scroll_ratio <= 1:
-        scroll_ratio = 0
+        scroll_ratio = None
     if page_y is not None and (type(page_y) not in (float, int) or not 0 <= page_y <= 1):
         page_y = None
     def load(col):
         if not request_current():
             return None
         snapshot = resolve_pdf_reference(_ADDON_DIR, profile, col, card_id)
+        if page is None:
+            saved_page, saved_scroll = get_pdf_resume_position(_ADDON_DIR, profile, card_id)
+        else:
+            saved_page, saved_scroll = None, 0.0
         status = get_pdf_daily_limit_status(_ADDON_DIR, profile, card_id,
+                                           current_page=saved_page,
                                            count_current_page=False, persist_usage=False)
-        return snapshot, _maximum_reference_page(status)
+        maximum = _maximum_reference_page(status)
+        if saved_page is not None and saved_page > maximum:
+            return snapshot, maximum, maximum, 0.0
+        return snapshot, maximum, page or saved_page, saved_scroll if scroll_ratio is None else scroll_ratio
     def ready(result):
         if new_window and token not in _pending_windows:
             return
         _pending_windows.discard(token)
         if not request_current() or not is_current() or result is None:
             return
-        snapshot, maximum = result
+        snapshot, maximum, target_page, target_scroll = result
         if reuse_source:
-            if page > maximum:
+            if target_page > maximum:
                 tooltip(t('reader_reference_unavailable'))
                 return
-            if _reveal_open_source(snapshot, profile, page, scroll_ratio, page_y, str(excerpt or '')[:2000],
+            if _reveal_open_source(snapshot, profile, target_page, target_scroll, page_y, str(excerpt or '')[:2000],
                                    maximum=maximum, is_current=lambda: request_current() and is_current()):
                 return
         # Explicit windows coexist. Only legacy, unplaced previews are replaced.
@@ -604,7 +641,7 @@ def open_reference(card_id, page=1, *, scroll_ratio=0, beside=False, owner=None,
         if len(_windows) + len(_pending_windows) >= _MAX_WINDOWS:
             tooltip(t('workspace_pdf_window_limit', count=_MAX_WINDOWS))
             return
-        window = ReferenceWindow(snapshot, profile=profile, page=page, scroll_ratio=scroll_ratio,
+        window = ReferenceWindow(snapshot, profile=profile, page=target_page, scroll_ratio=target_scroll,
                                  max_page=maximum, beside=beside, owner=owner,
                                  excerpt=str(excerpt or '')[:2000], page_y=page_y, independent=new_window, zoom=zoom,
                                  **({'passage': passage} if passage else {}))

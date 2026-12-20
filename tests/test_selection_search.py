@@ -93,6 +93,44 @@ def test_multibyte_selection_fits_the_browser_url_limit():
     assert query and set(query) == {"学"}
 
 
+@pytest.mark.parametrize("entry,expected", [
+    ("https://en.wiktionary.org/wiki/symmetric", "https://en.wiktionary.org/wiki/symmetric"),
+    ("example.test/two words", "https://example.test/two%20words"),
+    ("https://example.test/čaj?q=two words#part one", "https://example.test/%C4%8Daj?q=two%20words#part%20one"),
+    ("https://example.test/a%20b?q=a%2Bb", "https://example.test/a%20b?q=a%2Bb"),
+])
+def test_typed_addresses_keep_path_query_and_fragment(entry, expected):
+    from frontend.selection_search import browser_address_url
+
+    assert browser_address_url(entry) == expected
+
+
+@pytest.mark.parametrize("entry", ["file:///tmp/private", "https://user:secret@example.test",
+                                  "https://exam ple.test/a", "https://example.test/a\nb",
+                                  "https://example.test\\@other.test"])
+def test_unsafe_typed_addresses_are_rejected(entry):
+    from frontend.selection_search import browser_address_url
+
+    with pytest.raises(ValueError):
+        browser_address_url(entry)
+
+
+def test_lookup_bookmarks_are_bounded_and_saved_per_profile(tmp_path):
+    from backend.search_bookmarks import MAX_SEARCH_BOOKMARKS, read_search_bookmarks, save_search_bookmarks
+
+    address = "https://example.test/dictionary"
+    bookmarks = {address: "Dictionary", "file:///tmp/private": "Unsafe"}
+    bookmarks.update({f"https://example.test/{n}": str(n) for n in range(MAX_SEARCH_BOOKMARKS)})
+    save_search_bookmarks(str(tmp_path), "First", bookmarks)
+
+    expected = {address: "Dictionary"}
+    expected.update({f"https://example.test/{n}": str(n) for n in range(MAX_SEARCH_BOOKMARKS - 1)})
+    assert read_search_bookmarks(str(tmp_path), "First") == expected
+    assert read_search_bookmarks(str(tmp_path), "Second") == {}
+    save_search_bookmarks(str(tmp_path), "First", {})
+    assert read_search_bookmarks(str(tmp_path), "First") == {}
+
+
 def test_menu_preserves_copy_and_searches_the_captured_selection_only_on_click(monkeypatch):
     from frontend import selection_search as search
 

@@ -356,6 +356,10 @@ _KNOWN_CONFIG_KEYS = {
     "add_card_topic_tags",
     "automatic_backups",
     "bookshelf_caption_fields",
+    "bookshelf_list_order_by_profile",
+    "bookshelf_reading_queue_by_profile",
+    "bookshelf_sort_by_profile",
+    "button_hover_help",
     "auto_create_topics_deck",
     "auto_create_topics_deck_profiles",
     "auto_timer_card_types",
@@ -389,6 +393,7 @@ _KNOWN_CONFIG_KEYS = {
     "pdf_focus_mode",
     "epub_focus_mode",
     "pdf_controls_collapsed_by_profile",
+    "pdf_toolbar_by_profile",
     "epub_controls_collapsed_by_profile",
     "reader_default_highlight_color_by_profile",
     "study_layout_by_profile",
@@ -410,6 +415,7 @@ _KNOWN_CONFIG_KEYS = {
     "remember_browser_card_scroll",
     "reviewer_button_visibility",
     "reviewer_button_group_visible",
+    "reviewer_parent_context_enabled",
     "reviewer_priority_badge_card_types",
     "scheduler_scope",
     "scheduler_presets",
@@ -591,6 +597,9 @@ _SENSITIVE_COLLECTION_KEYS = {
     "topic_card_tags",
 }
 _ALWAYS_REDACT_CONFIG_KEYS = {
+    "bookshelf_list_order_by_profile",
+    "bookshelf_reading_queue_by_profile",
+    "bookshelf_sort_by_profile",
     "reader_default_highlight_color_by_profile",
     "study_layout_by_profile",
     "workspace_layouts",
@@ -598,6 +607,7 @@ _ALWAYS_REDACT_CONFIG_KEYS = {
     "pdf_link_preview_zoom_by_profile",
     "pdf_link_preview_size_by_profile",
     "pdf_controls_collapsed_by_profile",
+    "pdf_toolbar_by_profile",
     "epub_controls_collapsed_by_profile",
     # Keep credentials private even if a future config migration changes the
     # stored type from text to a number or another JSON value.

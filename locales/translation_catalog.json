@@ -2621,6 +2621,16 @@
     },
     {
       "component": "addon",
+      "key": "backend_activity_failed_detail",
+      "form": "",
+      "source": "The operation failed.\n\n{error}",
+      "tokens": [
+        "{error}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
       "key": "backend_activity_general",
       "form": "",
       "source": "General",
@@ -3637,6 +3647,14 @@
     },
     {
       "component": "addon",
+      "key": "backend_session_filtered_decks_changed",
+      "form": "",
+      "source": "Another filtered deck now contains a selected card. Open Review All again to confirm which decks will be emptied.",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
       "key": "backend_session_invalid_ids",
       "form": "",
       "source": "Cannot build a filtered deck without valid card IDs.",
@@ -3676,6 +3694,74 @@
       "source": "'{deck}' is a normal deck. Delete or rename it first.",
       "tokens": [
         "{deck}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "backend_session_reminder_pending_zero",
+      "form": "",
+      "source": "Emptying this filtered deck would change a pending Preview card’s original due date.",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "backend_session_reminder_skipped",
+      "form": "few",
+      "source": "Reminder skipped {count} cards because Anki Preview cannot restore their original due value of zero.",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "backend_session_reminder_skipped",
+      "form": "many",
+      "source": "Reminder skipped {count} cards because Anki Preview cannot restore their original due value of zero.",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "backend_session_reminder_skipped",
+      "form": "one",
+      "source": "Reminder skipped {count} card because Anki Preview cannot restore its original due value of zero.",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "backend_session_reminder_skipped",
+      "form": "other",
+      "source": "Reminder skipped {count} cards because Anki Preview cannot restore their original due value of zero.",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "backend_session_reminder_skipped",
+      "form": "two",
+      "source": "Reminder skipped {count} cards because Anki Preview cannot restore their original due value of zero.",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "backend_session_reminder_skipped",
+      "form": "zero",
+      "source": "Reminder skipped {count} cards because Anki Preview cannot restore their original due value of zero.",
+      "tokens": [
+        "{count}"
       ],
       "markup": []
     },
@@ -3839,6 +3925,17 @@
       "form": "",
       "source": "Could not extract readable content from the webpage.",
       "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "button_hover_with_shortcut",
+      "form": "",
+      "source": "{description} ({shortcut})",
+      "tokens": [
+        "{description}",
+        "{shortcut}"
+      ],
       "markup": []
     },
     {
@@ -4513,6 +4610,72 @@
       "form": "",
       "source": "Batch Q/A Extract",
       "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "hover_command_palette",
+      "form": "",
+      "source": "Find and run Incremento commands by name",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "hover_document_bookshelf",
+      "form": "",
+      "source": "Browse and open saved PDF and EPUB documents",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "hover_quick_tags",
+      "form": "",
+      "source": "Apply a saved set of tags to the selected notes",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "hover_remove_tag_group",
+      "form": "",
+      "source": "Remove this tag group",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "hover_search_all",
+      "form": "",
+      "source": "Search your cards and indexed documents",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "hover_settings",
+      "form": "",
+      "source": "Change Incremento preferences and keyboard shortcuts",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "hover_start_learning",
+      "form": "",
+      "source": "Choose a session preset, preview the cards, and start incremental learning",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "hover_timer_preset",
+      "form": "",
+      "source": "Set the focus timer to {minutes} min",
+      "tokens": [
+        "{minutes}"
+      ],
       "markup": []
     },
     {
@@ -8245,6 +8408,30 @@
     },
     {
       "component": "addon",
+      "key": "imports_webpage_load_limit",
+      "form": "",
+      "source": "Page load limit (seconds)",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "imports_webpage_load_limit_auto",
+      "form": "",
+      "source": "Automatic",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "imports_webpage_load_limit_help",
+      "form": "",
+      "source": "Maximum time to load the page and its images. Automatic allows 45 seconds for offline capture and 90 seconds with JavaScript. Export starts when the page is ready.",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
       "key": "imports_webpage_main_content",
       "form": "",
       "source": "Main article",
@@ -11496,6 +11683,14 @@
     },
     {
       "component": "addon",
+      "key": "reader_bookshelf_delete_failed",
+      "form": "",
+      "source": "Anki could not delete the selected documents. Refresh the bookshelf and try again.",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
       "key": "reader_bookshelf_delete_other_duplicates",
       "form": "",
       "source": "Delete other possible duplicates…",
@@ -11564,10 +11759,451 @@
     },
     {
       "component": "addon",
+      "key": "reader_bookshelf_delete_pdf_sources",
+      "form": "",
+      "source": "Delete documents and source PDFs…",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_pdf_sources_confirm",
+      "form": "few",
+      "source": "Remove the selected documents from Anki and permanently delete {count} source PDF files ({size})?\n\nAnki Undo restores the notes and cards only. You need a backup to restore the deleted PDFs. Shared or unavailable files are excluded from the total.",
+      "tokens": [
+        "{count}",
+        "{size}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_pdf_sources_confirm",
+      "form": "many",
+      "source": "Remove the selected documents from Anki and permanently delete {count} source PDF files ({size})?\n\nAnki Undo restores the notes and cards only. You need a backup to restore the deleted PDFs. Shared or unavailable files are excluded from the total.",
+      "tokens": [
+        "{count}",
+        "{size}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_pdf_sources_confirm",
+      "form": "one",
+      "source": "Remove the selected documents from Anki and permanently delete {count} source PDF file ({size})?\n\nAnki Undo restores the notes and cards only. You need a backup to restore the deleted PDF. Shared or unavailable files are excluded from the total.",
+      "tokens": [
+        "{count}",
+        "{size}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_pdf_sources_confirm",
+      "form": "other",
+      "source": "Remove the selected documents from Anki and permanently delete {count} source PDF files ({size})?\n\nAnki Undo restores the notes and cards only. You need a backup to restore the deleted PDFs. Shared or unavailable files are excluded from the total.",
+      "tokens": [
+        "{count}",
+        "{size}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_pdf_sources_confirm",
+      "form": "two",
+      "source": "Remove the selected documents from Anki and permanently delete {count} source PDF files ({size})?\n\nAnki Undo restores the notes and cards only. You need a backup to restore the deleted PDFs. Shared or unavailable files are excluded from the total.",
+      "tokens": [
+        "{count}",
+        "{size}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_pdf_sources_confirm",
+      "form": "zero",
+      "source": "Remove the selected documents from Anki and permanently delete {count} source PDF files ({size})?\n\nAnki Undo restores the notes and cards only. You need a backup to restore the deleted PDFs. Shared or unavailable files are excluded from the total.",
+      "tokens": [
+        "{count}",
+        "{size}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_pdf_sources_done",
+      "form": "",
+      "source": "Documents removed from Anki: {documents}. Source PDFs permanently deleted: {files}.",
+      "tokens": [
+        "{documents}",
+        "{files}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_pdf_sources_failed",
+      "form": "",
+      "source": "The requested documents and PDFs could not be deleted. Refresh the Bookshelf and try again.",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_pdf_sources_partial",
+      "form": "few",
+      "source": "{count} approved PDFs could not be deleted. Use Undo to restore their documents and retry.",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_pdf_sources_partial",
+      "form": "many",
+      "source": "{count} approved PDFs could not be deleted. Use Undo to restore their documents and retry.",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_pdf_sources_partial",
+      "form": "one",
+      "source": "{count} approved PDF could not be deleted. Use Undo to restore its document and retry.",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_pdf_sources_partial",
+      "form": "other",
+      "source": "{count} approved PDFs could not be deleted. Use Undo to restore their documents and retry.",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_pdf_sources_partial",
+      "form": "two",
+      "source": "{count} approved PDFs could not be deleted. Use Undo to restore their documents and retry.",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_pdf_sources_partial",
+      "form": "zero",
+      "source": "{count} approved PDFs could not be deleted. Use Undo to restore their documents and retry.",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_pdf_sources_unavailable",
+      "form": "",
+      "source": "No source PDFs are eligible for permanent deletion. Choose the regular delete action to remove just the documents from Anki.",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
       "key": "reader_bookshelf_delete_profile_changed",
       "form": "",
       "source": "The active profile changed while attached cards were being checked. Nothing was deleted.",
       "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_review_action",
+      "form": "few",
+      "source": "Delete {count} entries",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_review_action",
+      "form": "many",
+      "source": "Delete {count} entries",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_review_action",
+      "form": "one",
+      "source": "Delete {count} entry",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_review_action",
+      "form": "other",
+      "source": "Delete {count} entries",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_review_action",
+      "form": "two",
+      "source": "Delete {count} entries",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_review_action",
+      "form": "zero",
+      "source": "Delete {count} entries",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_review_card_count",
+      "form": "few",
+      "source": "{count} attached cards",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_review_card_count",
+      "form": "many",
+      "source": "{count} attached cards",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_review_card_count",
+      "form": "one",
+      "source": "{count} attached card",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_review_card_count",
+      "form": "other",
+      "source": "{count} attached cards",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_review_card_count",
+      "form": "two",
+      "source": "{count} attached cards",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_review_card_count",
+      "form": "zero",
+      "source": "{count} attached cards",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_review_document_card",
+      "form": "",
+      "source": "Document or card",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_review_permanent_action",
+      "form": "few",
+      "source": "Permanently delete {count} PDF files",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_review_permanent_action",
+      "form": "many",
+      "source": "Permanently delete {count} PDF files",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_review_permanent_action",
+      "form": "one",
+      "source": "Permanently delete {count} PDF file",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_review_permanent_action",
+      "form": "other",
+      "source": "Permanently delete {count} PDF files",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_review_permanent_action",
+      "form": "two",
+      "source": "Permanently delete {count} PDF files",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_review_permanent_action",
+      "form": "zero",
+      "source": "Permanently delete {count} PDF files",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_review_selected_card",
+      "form": "",
+      "source": "Selected for deletion",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_review_selected_warning",
+      "form": "",
+      "source": "Cards marked Selected for deletion belong to the selected document entries. Other attached cards stay in Anki, and their links to deleted documents may stop working.",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_review_shared",
+      "form": "",
+      "source": "Shared",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_review_title",
+      "form": "",
+      "source": "Review document deletion",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_selected_confirm",
+      "form": "few",
+      "source": "Delete {count} documents from Anki?\n\nTheir notes and cards will be deleted. The managed source files will be kept for Anki Undo.",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_selected_confirm",
+      "form": "many",
+      "source": "Delete {count} documents from Anki?\n\nTheir notes and cards will be deleted. The managed source files will be kept for Anki Undo.",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_selected_confirm",
+      "form": "one",
+      "source": "Delete {count} document from Anki?\n\nIts note and cards will be deleted. The managed source file will be kept for Anki Undo.",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_selected_confirm",
+      "form": "other",
+      "source": "Delete {count} documents from Anki?\n\nTheir notes and cards will be deleted. The managed source files will be kept for Anki Undo.",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_selected_confirm",
+      "form": "two",
+      "source": "Delete {count} documents from Anki?\n\nTheir notes and cards will be deleted. The managed source files will be kept for Anki Undo.",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_delete_selected_confirm",
+      "form": "zero",
+      "source": "Delete {count} documents from Anki?\n\nTheir notes and cards will be deleted. The managed source files will be kept for Anki Undo.",
+      "tokens": [
+        "{count}"
+      ],
       "markup": []
     },
     {
@@ -12207,6 +12843,14 @@
     },
     {
       "component": "addon",
+      "key": "reader_bookshelf_priority_failed",
+      "form": "",
+      "source": "Could not update document priorities. No priorities were changed. Reopen the bookshelf and try again.",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
       "key": "reader_bookshelf_priority_unset",
       "form": "",
       "source": "Priority: not set",
@@ -12221,6 +12865,88 @@
       "tokens": [
         "{value}"
       ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_queue_add",
+      "form": "",
+      "source": "Add selected books",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_queue_changed",
+      "form": "",
+      "source": "The reading queue changed. Please try again.",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_queue_down",
+      "form": "",
+      "source": "Move book down",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_queue_empty",
+      "form": "",
+      "source": "Select books on the shelf to add them here.",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_queue_hint",
+      "form": "",
+      "source": "Drag to reorder. Read next opens the first book and moves it to the end.",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_queue_next",
+      "form": "",
+      "source": "Read next",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_queue_title",
+      "form": "",
+      "source": "Reading queue",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_queue_toggle",
+      "form": "",
+      "source": "Reading queue ({count})",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_queue_unavailable",
+      "form": "",
+      "source": "This book's file is unavailable.",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_queue_up",
+      "form": "",
+      "source": "Move book up",
+      "tokens": [],
       "markup": []
     },
     {
@@ -14772,6 +15498,62 @@
     },
     {
       "component": "addon",
+      "key": "reader_hover_find",
+      "form": "",
+      "source": "Find text in the current document",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_hover_mark_selection",
+      "form": "",
+      "source": "Annotate selected text using the current style and color",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_hover_snapshot_selection",
+      "form": "",
+      "source": "Capture the current selection as an image",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_hover_video_forward_ten",
+      "form": "",
+      "source": "Jump forward 10 seconds",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_hover_video_more",
+      "form": "",
+      "source": "Show video navigation, captions, and review options",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_hover_zoom_in",
+      "form": "",
+      "source": "Zoom in",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_hover_zoom_out",
+      "form": "",
+      "source": "Zoom out",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
       "key": "reader_import",
       "form": "",
       "source": "Import",
@@ -16259,6 +17041,26 @@
     },
     {
       "component": "addon",
+      "key": "reader_media_excluded_reminder_blocked_deck",
+      "form": "",
+      "source": "{count} blocked by a pending Reminder in a filtered deck",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_media_excluded_reminder_home_due_zero",
+      "form": "",
+      "source": "{count} with an original due value of zero",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
       "key": "reader_media_excluded_summary",
       "form": "",
       "source": "Excluded: {items}.",
@@ -16856,6 +17658,22 @@
       "key": "reader_media_reason_other_kind",
       "form": "",
       "source": "Outside selected Topic/Item type",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_media_reason_reminder_blocked_deck",
+      "form": "",
+      "source": "Emptying the filtered deck could change a pending Reminder card’s due date.",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_media_reason_reminder_home_due_zero",
+      "form": "",
+      "source": "Anki Preview cannot restore this card’s original due value of zero.",
       "tokens": [],
       "markup": []
     },
@@ -17497,6 +18315,14 @@
     },
     {
       "component": "addon",
+      "key": "reader_note_color",
+      "form": "",
+      "source": "Text color",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
       "key": "reader_note_editor_changed",
       "form": "",
       "source": "This annotation was changed elsewhere or deleted. Your draft is still here. Copy it before closing; reopen the annotation if it still exists to review the latest version.",
@@ -17780,6 +18606,14 @@
       "key": "reader_note_link_prompt",
       "form": "",
       "source": "URL (http:// or https://). Leave empty to remove the selected link.",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_note_math",
+      "form": "",
+      "source": "Insert inline math (MathJax)",
       "tokens": [],
       "markup": []
     },
@@ -23855,10 +24689,77 @@
     },
     {
       "component": "addon",
+      "key": "reviewer_hover_fail",
+      "form": "",
+      "source": "Record Again and let Anki reschedule this card",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reviewer_hover_less",
+      "form": "",
+      "source": "Ask Incremento to show this topic less often",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reviewer_hover_more",
+      "form": "",
+      "source": "Ask Incremento to show this topic more often",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reviewer_hover_pass",
+      "form": "",
+      "source": "Record Good and let Anki schedule the next review",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reviewer_hover_postpone",
+      "form": "",
+      "source": "Temporarily hide this topic without grading it.",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reviewer_hover_same",
+      "form": "",
+      "source": "Keep this topic’s current review frequency",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reviewer_hover_skip",
+      "form": "",
+      "source": "Temporarily hide this item so it can return later.",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
       "key": "reviewer_visibility_a_factor",
       "form": "",
       "source": "A-Factor",
       "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reviewer_visibility_card_type_hint",
+      "form": "",
+      "source": "{label} ({card_type})",
+      "tokens": [
+        "{card_type}",
+        "{label}"
+      ],
       "markup": []
     },
     {
@@ -23948,6 +24849,14 @@
       "key": "reviewer_visibility_show_postpone",
       "form": "",
       "source": "Show Postpone button",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reviewer_visibility_show_skip",
+      "form": "",
+      "source": "Show Skip button",
       "tokens": [],
       "markup": []
     },
@@ -25100,6 +26009,35 @@
     },
     {
       "component": "addon",
+      "key": "root_browser_priority_failed",
+      "form": "",
+      "source": "Could not set priority. No priorities were changed. Refresh the Browser and try again.",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "root_browser_priority_saved",
+      "form": "",
+      "source": "Priority {priority} set for {count_label}.",
+      "tokens": [
+        "{count_label}",
+        "{priority}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "root_browser_priority_scope",
+      "form": "",
+      "source": "Set one priority for {count_label}.",
+      "tokens": [
+        "{count_label}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
       "key": "root_browser_regenerate_epub_covers",
       "form": "",
       "source": "Regenerate EPUB Covers ({count_label})",
@@ -25491,6 +26429,16 @@
       "key": "root_browser_set_a_factor",
       "form": "",
       "source": "Set A-Factor… ({count_label})",
+      "tokens": [
+        "{count_label}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "root_browser_set_priority",
+      "form": "",
+      "source": "Set Priority… ({count_label})",
       "tokens": [
         "{count_label}"
       ],
@@ -28487,6 +29435,22 @@
     },
     {
       "component": "addon",
+      "key": "selection_search_address",
+      "form": "",
+      "source": "Search or enter a URL",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "selection_search_bookmarks",
+      "form": "",
+      "source": "Bookmarks",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
       "key": "selection_search_duckduckgo",
       "form": "",
       "source": "Search DuckDuckGo",
@@ -28506,6 +29470,14 @@
       "key": "selection_search_google",
       "form": "",
       "source": "Search Google",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "selection_search_invalid_address",
+      "form": "",
+      "source": "Enter a valid HTTP or HTTPS address.",
       "tokens": [],
       "markup": []
     },
@@ -31051,6 +32023,14 @@
     },
     {
       "component": "addon",
+      "key": "settings_button_hover_help",
+      "form": "",
+      "source": "Show button descriptions and shortcuts on hover",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
       "key": "settings_buttons_shown_in_the_review_bar_also_in_more",
       "form": "",
       "source": "Buttons shown in the review bar (also in More → Review buttons):",
@@ -31229,7 +32209,7 @@
       "component": "addon",
       "key": "settings_done_appears_on_topic_cards_postpone_appears_only_when",
       "form": "",
-      "source": "Done appears on topic cards; Postpone appears only when topic postponement is enabled.",
+      "source": "Done appears on topic cards. Postpone appears when enabled for topics. Skip appears beside Show Answer when enabled under Item Skip.",
       "tokens": [],
       "markup": []
     },
@@ -32208,6 +33188,14 @@
     },
     {
       "component": "addon",
+      "key": "settings_search_placeholder",
+      "form": "",
+      "source": "Search settings…",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
       "key": "settings_search_remember_logins",
       "form": "",
       "source": "Remember website logins",
@@ -32295,6 +33283,22 @@
       "key": "settings_show_markdown_preview_in_writing_cards",
       "form": "",
       "source": "Show markdown preview in writing cards",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "settings_show_parent_context_icon",
+      "form": "",
+      "source": "Show parent context icon",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "settings_show_parent_context_icon_hint",
+      "form": "",
+      "source": "Show the Parent icon beside the study tabs or above the card. It opens the parent card in a read-only sidebar.",
       "tokens": [],
       "markup": []
     },
@@ -39748,6 +40752,49 @@
     },
     {
       "component": "extension",
+      "key": "hover_help_offline_document",
+      "form": "",
+      "source": "Create an Incremento card with a local copy of this page for offline reading",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "extension",
+      "key": "hover_help_setting",
+      "form": "",
+      "source": "Show button descriptions and shortcuts on hover",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "extension",
+      "key": "hover_help_shortcut",
+      "form": "",
+      "source": "$DESCRIPTION$ ($SHORTCUT$)",
+      "tokens": [
+        "$DESCRIPTION$",
+        "$SHORTCUT$"
+      ],
+      "markup": []
+    },
+    {
+      "component": "extension",
+      "key": "hover_help_snapshot_capture",
+      "form": "",
+      "source": "Select an area of the current page to save as an image",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "extension",
+      "key": "hover_help_text_capture",
+      "form": "",
+      "source": "Open text capture to select and save text from the current page",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "extension",
       "key": "import_bookmark_failed",
       "form": "",
       "source": "Failed to import bookmark.",
@@ -41880,6 +42927,14 @@
     },
     {
       "component": "reader",
+      "key": "reader_available_tools",
+      "form": "",
+      "source": "Available tools",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "reader",
       "key": "reader_back",
       "form": "",
       "source": "Back",
@@ -41973,6 +43028,14 @@
       "key": "reader_close",
       "form": "",
       "source": "Close",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "reader",
+      "key": "reader_color",
+      "form": "",
+      "source": "Color",
       "tokens": [],
       "markup": []
     },
@@ -42123,7 +43186,7 @@
       "component": "reader",
       "key": "reader_create_missing_cards",
       "form": "",
-      "source": "Create Missing Cards ({count})",
+      "source": "Preview cards for whole PDF ({count})…",
       "tokens": [
         "{count}"
       ],
@@ -42247,6 +43310,14 @@
     },
     {
       "component": "reader",
+      "key": "reader_default_toolbar",
+      "form": "",
+      "source": "Default toolbar",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "reader",
       "key": "reader_delete",
       "form": "",
       "source": "Delete",
@@ -42327,6 +43398,14 @@
     },
     {
       "component": "reader",
+      "key": "reader_earlier",
+      "form": "",
+      "source": "Move earlier",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "reader",
       "key": "reader_edit_highlight_note",
       "form": "",
       "source": "Edit highlight note",
@@ -42346,6 +43425,22 @@
       "key": "reader_edit_note_tooltip",
       "form": "",
       "source": "Edit note for this highlight",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "reader",
+      "key": "reader_edit_toolbar",
+      "form": "",
+      "source": "Edit toolbar",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "reader",
+      "key": "reader_empty_highlight_page",
+      "form": "",
+      "source": "No highlights on this page.",
       "tokens": [],
       "markup": []
     },
@@ -42479,6 +43574,14 @@
     },
     {
       "component": "reader",
+      "key": "reader_join_row",
+      "form": "",
+      "source": "Join rows",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "reader",
       "key": "reader_jump",
       "form": "",
       "source": "Jump",
@@ -42516,6 +43619,22 @@
       "key": "reader_jump_to_linked_page",
       "form": "",
       "source": "Jump to linked page",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "reader",
+      "key": "reader_larger",
+      "form": "",
+      "source": "Larger",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "reader",
+      "key": "reader_later",
+      "form": "",
+      "source": "Move later",
       "tokens": [],
       "markup": []
     },
@@ -42653,6 +43772,14 @@
       "key": "reader_link_this_page",
       "form": "",
       "source": "Link this page…",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "reader",
+      "key": "reader_links_back",
+      "form": "",
+      "source": "Links and Jump Back",
       "tokens": [],
       "markup": []
     },
@@ -42806,12 +43933,30 @@
     },
     {
       "component": "reader",
+      "key": "reader_move_section",
+      "form": "",
+      "source": "Move section {number} (drag or use ↑ and ↓)",
+      "tokens": [
+        "{number}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "reader",
       "key": "reader_moving_past_limit",
       "form": "",
       "source": "You are moving past today's {count}-page limit for this PDF.",
       "tokens": [
         "{count}"
       ],
+      "markup": []
+    },
+    {
+      "component": "reader",
+      "key": "reader_my_toolbar",
+      "form": "",
+      "source": "My toolbar",
+      "tokens": [],
       "markup": []
     },
     {
@@ -42827,6 +43972,14 @@
       "key": "reader_navigation",
       "form": "",
       "source": "Navigation",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "reader",
+      "key": "reader_new_row",
+      "form": "",
+      "source": "Drop here for a new row",
       "tokens": [],
       "markup": []
     },
@@ -42890,7 +44043,7 @@
       "component": "reader",
       "key": "reader_no_highlights",
       "form": "",
-      "source": "No highlights yet.",
+      "source": "Select text in the PDF and choose a highlight color to save your first passage.",
       "tokens": [],
       "markup": []
     },
@@ -42914,7 +44067,7 @@
       "component": "reader",
       "key": "reader_notes_only",
       "form": "",
-      "source": "Notes only",
+      "source": "With notes",
       "tokens": [],
       "markup": []
     },
@@ -42987,6 +44140,14 @@
       "key": "reader_page",
       "form": "",
       "source": "Page",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "reader",
+      "key": "reader_page_cards",
+      "form": "",
+      "source": "Page cards",
       "tokens": [],
       "markup": []
     },
@@ -43143,6 +44304,14 @@
     },
     {
       "component": "reader",
+      "key": "reader_palette",
+      "form": "",
+      "source": "Highlight colors",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "reader",
       "key": "reader_passage_unavailable",
       "form": "",
       "source": "Opened the saved location; the exact passage could not be matched.",
@@ -43242,6 +44411,14 @@
     },
     {
       "component": "reader",
+      "key": "reader_pdf_loading",
+      "form": "",
+      "source": "Opening PDF…",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "reader",
       "key": "reader_pdf_page",
       "form": "",
       "source": "PDF page",
@@ -43261,6 +44438,14 @@
       "key": "reader_pdf_sync_title",
       "form": "",
       "source": "PDF annotation sync…",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "reader",
+      "key": "reader_pdf_tools",
+      "form": "",
+      "source": "PDF tools",
       "tokens": [],
       "markup": []
     },
@@ -43575,9 +44760,25 @@
     },
     {
       "component": "reader",
+      "key": "reader_remove_tool",
+      "form": "",
+      "source": "Remove",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "reader",
       "key": "reader_render_error",
       "form": "",
       "source": "Could not render this PDF page.",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "reader",
+      "key": "reader_reset_filters",
+      "form": "",
+      "source": "Show all highlights",
       "tokens": [],
       "markup": []
     },
@@ -43602,6 +44803,14 @@
       "key": "reader_resize_highlight_start",
       "form": "",
       "source": "Drag to change the start of this highlight",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "reader",
+      "key": "reader_resize_tool",
+      "form": "",
+      "source": "Resize tool",
       "tokens": [],
       "markup": []
     },
@@ -43740,9 +44949,41 @@
     },
     {
       "component": "reader",
+      "key": "reader_show_less",
+      "form": "",
+      "source": "Show less",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "reader",
+      "key": "reader_show_more",
+      "form": "",
+      "source": "Show more",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "reader",
+      "key": "reader_smaller",
+      "form": "",
+      "source": "Smaller",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "reader",
       "key": "reader_snapshot",
       "form": "",
       "source": "Snapshot",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "reader",
+      "key": "reader_split_row",
+      "form": "",
+      "source": "Split row",
       "tokens": [],
       "markup": []
     },
@@ -43849,6 +45090,14 @@
         "{total}",
         "{used}"
       ],
+      "markup": []
+    },
+    {
+      "component": "reader",
+      "key": "reader_toolbar_help",
+      "form": "",
+      "source": "Drag ⠿ to move a whole section, or drag an individual tool. Drag the right edge to resize.",
+      "tokens": [],
       "markup": []
     },
     {

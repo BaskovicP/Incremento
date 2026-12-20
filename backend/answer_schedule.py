@@ -205,6 +205,20 @@ class ReviewRevlogTracker:
         tracked.existing = frozenset(set(tracked.existing) | {normalized_revlog_id})
         self._undone.discard(normalized_revlog_id)
 
+    def tracks(self, profile: str, card_id: int, revlog_id: int) -> bool:
+        tracked = self._cards.get((profile, card_id))
+        return tracked is not None and revlog_id in tracked.linked
+
+    def discard(self, profile: str, card_id: int, revlog_id: int) -> None:
+        key = (profile, card_id)
+        tracked = self._cards.get(key)
+        if tracked is not None:
+            tracked.linked.discard(revlog_id)
+            tracked.existing = tracked.existing - {revlog_id}
+            self._undone.discard(revlog_id)
+            if not tracked.linked:
+                del self._cards[key]
+
     def transitions(self, undo_info=None, *, collection=None):
         """Yield profile/card snapshots for genuine Undo or Redo transitions."""
         all_linked = {

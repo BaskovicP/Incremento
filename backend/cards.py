@@ -1,15 +1,16 @@
 import weakref
+from typing import NamedTuple
 
 from aqt import mw
 
 try:
-    from .priority_manager import get_all_priorities
+    from .priority_manager import get_sort_priorities
     from .epub_manager import DOCUMENT_FILTER, EPUB_NOTE_TYPE
     from .topic_scheduler import is_topic_card, resolve_topic_card_classifier
     from .paths import get_active_profile as _active_profile
     from .topic_review_actions import reader_revisit_filter
 except ImportError:
-    from priority_manager import get_all_priorities  # type: ignore
+    from priority_manager import get_sort_priorities  # type: ignore
     from epub_manager import DOCUMENT_FILTER, EPUB_NOTE_TYPE  # type: ignore
     from topic_scheduler import is_topic_card, resolve_topic_card_classifier  # type: ignore
     from paths import get_active_profile as _active_profile  # type: ignore
@@ -83,18 +84,26 @@ def sort_cards_for_priority_mode(
     *,
     col=None,
     profile: str | None = None,
+    first_live_only: bool = False,
 ):
     """Return card_ids ordered for priority mode using priority first, due second."""
     if not card_ids:
         return list(card_ids)
 
     ids = list(card_ids)
-    due_map = _card_due_map(ids, col=col)
     priority_map = {}
     if addon_dir:
         resolved_profile = profile if profile is not None else _active_profile()
-        priority_map = get_all_priorities(addon_dir, resolved_profile)
+        priority_map = get_sort_priorities(addon_dir, resolved_profile, ids)
 
+    if first_live_only and col is not None and len(ids) > _SQL_VARIABLE_CHUNK_SIZE:
+        if priority_map:
+            best = min if lower_is_more_important else max
+            priority = best(priority_map.get(cid, 50) for cid in ids)
+            ids = [cid for cid in ids if priority_map.get(cid, 50) == priority]
+        return _first_live_card_by_due(col, ids)
+
+    due_map = _card_due_map(ids, col=col)
     if lower_is_more_important:
         ids.sort(
             key=lambda cid: (
@@ -111,7 +120,29 @@ def sort_cards_for_priority_mode(
                 cid,
             )
         )
-    return ids
+    return ids[:1] if first_live_only else ids
+
+
+def _first_live_card_by_due(col, ids):
+    """Find the earliest live candidate without transferring every card's due value."""
+    if len(ids) == 1:
+        return ids
+    # For a dense pool, its earliest member often appears in the collection's
+    # first few rows by due. Keep the collection scan bounded by the pool size.
+    if len(ids) > _SQL_VARIABLE_CHUNK_SIZE and not col.db.all(
+        "SELECT 1 FROM cards LIMIT 1 OFFSET ?", 2 * len(ids)
+    ):
+        candidates = set(ids)
+        for cid, in col.db.all("SELECT id FROM cards ORDER BY due, id LIMIT 64"):
+            if cid in candidates:
+                return [cid]
+    # The minimum of the chunk minima is the exact minimum of the pool.
+    minima = []
+    for start in range(0, len(ids), _SQL_VARIABLE_CHUNK_SIZE):
+        batch = ids[start:start + _SQL_VARIABLE_CHUNK_SIZE]
+        params = ",".join("?" for _ in batch)
+        minima.extend(col.db.all(f"SELECT due, id FROM cards WHERE id IN ({params}) ORDER BY due, id LIMIT 1", *batch))
+    return [min(minima)[1]] if minima else []
 
 
 def get_all_ready_card_ids(*, col=None):
@@ -120,6 +151,32 @@ def get_all_ready_card_ids(*, col=None):
 
 def _normalized_query(*parts: str) -> str:
     return " ".join(str(part or "").strip() for part in parts if str(part or "").strip()).strip()
+
+
+class CandidatePool(NamedTuple):
+    """The Anki search and Topic/Item classification that produced a scheduler pick."""
+
+    kind: str
+    search: str
+    tag: str | None = None
+    ready_filter: str | None = None
+
+    def matching_ids(self, ids, *, admission: str, col, topic_classifier):
+        ready = self.ready_filter
+        if ready is None:  # Media pools use their explicit Revisit date.
+            ready = f"-is:suspended {reader_revisit_filter(col)}"
+        search = _normalized_query(self.search, f"tag:{self.tag}" if self.tag else "", ready)
+        matches = set()
+        for start in range(0, len(ids), _SQL_VARIABLE_CHUNK_SIZE):
+            batch = ids[start:start + _SQL_VARIABLE_CHUNK_SIZE]
+            restricted = f"cid:{','.join(map(str, batch))} {admission} ({search})"
+            eligible = col.find_cards(restricted)
+            if eligible and self.kind in {"topics", "items", "pdf_topics"}:
+                classifier = topic_classifier or resolve_topic_card_classifier()
+                topics, items = partition_topic_items(col, classifier, eligible)
+                eligible = items if self.kind == "items" else topics
+            matches.update(eligible)
+        return matches
 
 
 def _supports_bulk_topic_classification(collection, classifier) -> bool:
@@ -251,6 +308,44 @@ def _bulk_classify_candidate_ids(
     return topic_ids, item_ids
 
 
+def partition_topic_items(collection, classifier, candidate_ids):
+    if _supports_bulk_topic_classification(collection, classifier):
+        classified = _bulk_classify_candidate_ids(
+            candidate_ids,
+            collection=collection,
+            classifier=classifier,
+        )
+        if classified is not None:
+            return classified
+
+
+    topic_ids = []
+    item_ids = []
+    for card_id in candidate_ids:
+        try:
+            card = collection.get_card(card_id)
+        except Exception:
+            continue
+        if card is None:
+            continue
+        try:
+            try:
+                is_topic = bool(
+                    is_topic_card(card, classifier=classifier, col=collection)
+                )
+            except TypeError:
+                # Keep compatibility with test/third-party wrappers that
+                # still expose the historical one-argument callable.
+                is_topic = bool(is_topic_card(card))
+        except Exception:
+            is_topic = False
+        if is_topic:
+            topic_ids.append(int(card_id))
+        else:
+            item_ids.append(int(card_id))
+    return topic_ids, item_ids
+
+
 def _classified_ready_cards(
     kind: str,
     *,
@@ -280,52 +375,32 @@ def _classified_ready_cards(
         _TOPIC_ITEM_CACHE.pop(cache_key, None)
 
     candidate_ids = _sort_by_due(collection.find_cards(query), col=collection)
-    classified = None
-    if _supports_bulk_topic_classification(collection, classifier):
-        classified = _bulk_classify_candidate_ids(
-            candidate_ids,
-            collection=collection,
-            classifier=classifier,
-        )
-
-    if classified is not None:
-        topic_ids, item_ids = classified
-    else:
-        topic_ids = []
-        item_ids = []
-        for card_id in candidate_ids:
-            try:
-                card = collection.get_card(card_id)
-            except Exception:
-                continue
-            if card is None:
-                continue
-            try:
-                try:
-                    is_topic = bool(
-                        is_topic_card(card, classifier=classifier, col=collection)
-                    )
-                except TypeError:
-                    # Keep compatibility with test/third-party wrappers that
-                    # still expose the historical one-argument callable.
-                    is_topic = bool(is_topic_card(card))
-            except Exception:
-                is_topic = False
-            if is_topic:
-                topic_ids.append(int(card_id))
-            else:
-                item_ids.append(int(card_id))
-
+    topic_ids, item_ids = partition_topic_items(collection, classifier, candidate_ids)
     collection_ref = _collection_identity_ref(collection)
-    _TOPIC_ITEM_CACHE[cache_base + ("topics",)] = (
-        collection_ref,
-        tuple(topic_ids),
-    )
-    _TOPIC_ITEM_CACHE[cache_base + ("items",)] = (
-        collection_ref,
-        tuple(item_ids),
-    )
+    _TOPIC_ITEM_CACHE[cache_base + ("topics",)] = (collection_ref, tuple(topic_ids))
+    _TOPIC_ITEM_CACHE[cache_base + ("items",)] = (collection_ref, tuple(item_ids))
     return list(topic_ids if kind == "topics" else item_ids)
+
+
+def ordered_tag_ready_pools(tag, *, topics_filter, items_filter, ready_filter, col, topic_classifier):
+    """Find live ordered-tag matches; classify shared filter matches after the quota selects them."""
+    if col is not None and _supports_bulk_topic_classification(col, topic_classifier):
+        def live_ids(query):
+            return col.find_cards(_normalized_query(query, f"tag:{tag}", ready_filter))
+
+        if topics_filter == items_filter:
+            return [("unclassified", live_ids(topics_filter))]
+        topics, _ = partition_topic_items(col, topic_classifier, live_ids(topics_filter))
+        _, items = partition_topic_items(col, topic_classifier, live_ids(items_filter))
+        return [("topics", topics), ("items", items)]
+
+    kwargs = {"col": col} if col is not None else {}
+    if topic_classifier is not None:
+        kwargs["topic_classifier"] = topic_classifier
+    return [
+        ("topics", get_topic_cards_by_tag(tag, topics_filter=topics_filter, ready_filter=ready_filter, **kwargs)),
+        ("items", get_item_cards_by_tag(tag, items_filter=items_filter, ready_filter=ready_filter, **kwargs)),
+    ]
 
 
 def get_all_topic_cards(

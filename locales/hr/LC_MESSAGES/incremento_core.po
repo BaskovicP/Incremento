@@ -135,7 +135,7 @@ msgid "settings_done"
 msgstr "Dovršeno"
 
 msgid "settings_done_appears_on_topic_cards_postpone_appears_only_when"
-msgstr "Dovršeno se prikazuje na tematskim karticama; Odgodi samo kada je odgoda tema omogućena."
+msgstr "Gotovo se prikazuje na tematskim karticama. Odgodi se prikazuje kad je odgoda tema omogućena. Preskoči se prikazuje uz Prikaži odgovor kad je omogućeno preskakanje stavki."
 
 msgid "settings_done_tag"
 msgstr "Oznaka dovršenosti"
@@ -238,6 +238,9 @@ msgstr "Spremite izbor, zatim ponovno pokrenite Anki kako biste primijenili jezi
 
 msgid "settings_language_tab"
 msgstr "Jezik / Language"
+
+msgid "settings_search_placeholder"
+msgstr "Pretraži postavke…"
 
 msgid "settings_leave_blank_for_all_profiles_or_enter_one_profile"
 msgstr "Ostavite prazno za sve profile ili unesite jedan naziv profila po retku"
@@ -421,6 +424,12 @@ msgstr "Prikaži dijalog prioriteta nakon svake dovršene kartice prije nastavka
 
 msgid "settings_show_review_button_group"
 msgstr "Prikaži skup gumba za ponavljanje"
+
+msgid "settings_show_parent_context_icon"
+msgstr "Prikaži ikonu roditeljskog konteksta"
+
+msgid "settings_show_parent_context_icon_hint"
+msgstr "Prikaži ikonu roditelja uz kartice za učenje ili iznad kartice. Otvara roditeljsku karticu u bočnoj traci samo za čitanje."
 
 msgid "settings_show_reviewer_priority_badge_on"
 msgstr "Prikaži značku prioriteta na:"
@@ -893,3 +902,24 @@ msgstr "Kartica radnog prostora 8"
 
 msgid "shortcut_workspace_tab_9"
 msgstr "Kartica radnog prostora 9"
+
+msgid "settings_button_hover_help"
+msgstr "Prikaži opise gumba i prečace pri prelasku pokazivačem"
+
+msgid "button_hover_with_shortcut"
+msgstr "{description} ({shortcut})"
+
+msgid "hover_start_learning"
+msgstr "Odaberi postavke sesije, pregledaj kartice i započni inkrementalno učenje"
+
+msgid "hover_command_palette"
+msgstr "Pronađi i pokreni naredbe Incrementa po nazivu"
+
+msgid "hover_document_bookshelf"
+msgstr "Pregledaj i otvori spremljene PDF i EPUB dokumente"
+
+msgid "hover_search_all"
+msgstr "Pretraži svoje kartice i indeksirane dokumente"
+
+msgid "hover_settings"
+msgstr "Promijeni postavke Incrementa i tipkovne prečace"

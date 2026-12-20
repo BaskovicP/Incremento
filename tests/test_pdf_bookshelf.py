@@ -392,7 +392,7 @@ def test_bookshelf_sort_controls_apply_background_results_and_ignore_stale_callb
         old.options['success']({1: 100})
         assert ids() == [1, 3]  # Superseded callback must not apply.
         pending[-1].failed(RuntimeError('synthetic failure'))
-        assert dialog._sort_combo.currentData() == 'title'
+        assert dialog._sort_combo.currentData() == 'annotations'  # Failed scans preserve the user's sort choice.
         choose('reviews')
         profile[0] = 'Other'
         pending[-1].options['success']({3: 100})
@@ -426,6 +426,26 @@ def test_large_exact_origin_duplicate_group_is_compact_and_peers_stay_direct():
     assert matches.stored_reference_count < 5_000
 
 
+def test_deleting_duplicates_removes_only_matches_to_deleted_cards():
+    entries = [
+        pdf_bookshelf._BookshelfEntry(title, card_id, "PDF", source_filename=filename)
+        for card_id, title, filename in (
+            (1, "Lemmas and geometry", "lemmas.pdf"),
+            (2, "Lemmas and geometry", "lemmas.pdf"),
+            (3, "Lemmas and proofs", "other-lemmas.pdf"),
+            (4, "Lemmas and proofs", "other-lemmas.pdf"),
+        )
+    ]
+    original = pdf_bookshelf._bookshelf_duplicate_matches(entries)
+    assert {entry.card_id for entry in original[1]} == {2}
+
+    surviving = original.without_cards({2, 99})
+
+    assert set(surviving) == {3, 4}
+    assert surviving[3] == (entries[3],)
+    assert set(original) == {1, 2, 3, 4}
+
+
 def test_bookshelf_reference_choice_accepts_dialog_with_a_distinct_open_mode(monkeypatch):
     accepted = []
     entry = pdf_bookshelf._BookshelfEntry("Reference", 8, "PDF")
@@ -437,7 +457,7 @@ def test_bookshelf_reference_choice_accepts_dialog_with_a_distinct_open_mode(mon
     assert accepted == [True]
 
 
-@pytest.mark.parametrize("mode", ["preview", "beside", "window", "main"])
+@pytest.mark.parametrize("mode", ["preview", "beside", "window", "main", "queue", "queue-epub", "queue-error"])
 @pytest.mark.parametrize('stale_callback', [None, 'success', 'failure'])
 def test_bookshelf_root_opens_reference_only_after_modal_picker_exits(monkeypatch, mode, stale_callback):
     import ast
@@ -454,27 +474,36 @@ def test_bookshelf_root_opens_reference_only_after_modal_picker_exits(monkeypatc
         def run_in_background(self): pass
     class Dialog:
         selected_card_id = 8
-        selected_card_type = "PDF"
-        reference_mode = mode
+        selected_card_type = "EPUB" if mode == "queue-epub" else "PDF"
+        reference_mode = "queue" if mode.startswith("queue") else mode
         open_card_to_study = True
         preserve_history = False
         def __init__(self, *args, **kwargs): pass
         def exec(self):
             calls.append("modal exited")
             return True
+        def advance_reading_queue(self, card_id):
+            calls.append(("advanced queue", card_id))
+    def open_pdf(card_id, **kwargs):
+        if mode == 'queue-error':
+            raise RuntimeError('unavailable')
+        calls.append(("primary replaced", card_id, kwargs))
     monkeypatch.setitem(sys.modules, "aqt.operations", SimpleNamespace(QueryOp=Query))
     tree = ast.parse((ROOT / '__init__.py').read_text())
     node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == '_open_document_bookshelf')
-    namespace = dict(_active_profile=lambda: profile[0], _ADDON_DIR="/unused", mw=object(),
+    namespace = dict(_active_profile=lambda: profile[0], _ADDON_DIR="/unused",
+        mw=SimpleNamespace(col=object(), deferred_delete_and_garbage_collect=lambda dlg: None),
+        _profile_generation=0,
         _last_opened_document_cid=7, _DocumentBookshelfDialog=Dialog, _t=lambda key, **kw: key,
-        _open_pdf_card=lambda *a, **kw: calls.append("primary replaced"),
-        _open_epub_card=lambda *a, **kw: calls.append("epub"),
+        _refresh_reading_queue_controls=lambda: None,
+        _open_pdf_card=open_pdf,
+        _open_epub_card=lambda cid, **kw: calls.append(("epub", cid, kw)),
         addPdfFunction=lambda: calls.append("import pdf"),
         addEpubFunction=lambda: calls.append("import epub"),
         start_quick_open_review=lambda *a: calls.append("study started"),
         _pdf_dock_mod=SimpleNamespace(_pdf_dock="primary"),
         _pdf_reference_workspace_mod=SimpleNamespace(open_reference=lambda *a, **kw: calls.append((a, kw))),
-        showInfo=lambda message: pytest.fail(message))
+        showInfo=lambda message: calls.append(message))
     exec(compile(ast.Module(body=[node], type_ignores=[]), '<bookshelf-route>', 'exec'), namespace)
     namespace['_open_document_bookshelf']()
     if stale_callback:
@@ -483,11 +512,165 @@ def test_bookshelf_root_opens_reference_only_after_modal_picker_exits(monkeypatc
         assert calls == []
         return
     pending[0]['success'](([], {}, {}))
-    expected = ["modal exited", "primary replaced", "study started"] if mode == 'main' else [
+    expected = ["modal exited", ("primary replaced", 8, {"preserve_history": False}), "study started"] if mode == 'main' else [
         "modal exited", ((8,), {"beside": mode == 'beside', "owner": "primary"})]
     if mode == 'window':
         expected = ['modal exited', ((8,), {'new_window': True, 'owner': 'primary'})]
+    elif mode == 'queue':
+        expected = ['modal exited', ('primary replaced', 8, {'preserve_history': False,
+                    'reading_queue': True}), ('advanced queue', 8)]
+    elif mode == 'queue-epub':
+        expected = ['modal exited', ('epub', 8, {'reading_queue': True}), ('advanced queue', 8)]
+    elif mode == 'queue-error':
+        expected = ['modal exited', 'root_document_open_failed']
     assert calls == expected
+
+
+@pytest.mark.parametrize("phase", ["queued", "wrong-operation-collection", "success", "failure",
+                                  "closing", "inside-dialog"])
+def test_reopened_collection_with_same_profile_cannot_consume_an_old_bookshelf_request(monkeypatch, phase):
+    import ast
+    from unittest.mock import Mock
+
+    window = SimpleNamespace(col=object(), deferred_delete_and_garbage_collect=Mock())
+    original = window.col
+    operations = []
+    class Query:
+        def __init__(self, **options):
+            operations.append(options)
+        def failure(self, callback):
+            operations[-1]["failure"] = callback
+            return self
+        def run_in_background(self):
+            pass
+
+    monkeypatch.setitem(sys.modules, "aqt.operations", SimpleNamespace(QueryOp=Query))
+    snapshot = ([], {}, {})
+    load = Mock(return_value=snapshot)
+    dialog = Mock()
+    dialog.return_value.reference_mode = "main"
+    dialog.return_value.selected_card_id = 42
+    def replace_collection():
+        window.col = object()
+        return True
+    dialog.return_value.exec.side_effect = replace_collection
+    open_card, refresh, notice = Mock(), Mock(), Mock()
+    tree = ast.parse((ROOT / "__init__.py").read_text())
+    nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef)
+             and n.name in {"_reset_reader_picker_state", "_open_document_bookshelf"}]
+    nodes += [n for n in tree.body if isinstance(n, ast.Expr)
+              and ast.unparse(n) == "gui_hooks.profile_will_close.append(_reset_reader_picker_state)"]
+    on_close = []
+    ns = dict(mw=window, _active_profile=lambda: "Same profile", _ADDON_DIR="/unused",
+              _last_opened_document_cid=42, _profile_generation=0, _load_bookshelf_snapshot=load,
+              _DocumentBookshelfDialog=dialog, addPdfFunction=Mock(), addEpubFunction=Mock(),
+              _refresh_reading_queue_controls=refresh, _open_pdf_card=open_card, _open_epub_card=open_card,
+              start_quick_open_review=open_card, showInfo=notice, _t=lambda key, **kwargs: key,
+              gui_hooks=SimpleNamespace(profile_will_close=on_close))
+    exec(compile(ast.Module(body=nodes, type_ignores=[]), "<bookshelf-context>", "exec"), ns)
+    ns["_open_document_bookshelf"]()
+    op, = operations
+    if phase in {"queued", "wrong-operation-collection"}:
+        if phase == "queued":
+            replace_collection()
+        result = op["op"](object() if phase == "wrong-operation-collection" else original)
+        load.assert_not_called()
+        op["success"](result)
+    else:
+        result = op["op"](original)
+        load.assert_called_once_with("/unused", "Same profile", collection=original)
+        if phase == "closing":
+            for callback in on_close:
+                callback()
+        elif phase != "inside-dialog":
+            replace_collection()
+        if phase == "failure":
+            op["failure"](RuntimeError("old collection"))
+        else:
+            op["success"](result)
+    if phase == "inside-dialog":
+        dialog.return_value.exec.assert_called_once()
+    else:
+        dialog.assert_not_called()
+    refresh.assert_not_called()
+    open_card.assert_not_called()
+    notice.assert_not_called()
+
+
+def test_profile_open_clears_transient_reader_selections_even_after_a_missed_close():
+    import ast
+    from unittest.mock import Mock
+
+    source = ast.parse((ROOT / "__init__.py").read_text())
+    functions = [n for n in source.body if isinstance(n, ast.FunctionDef)
+                 and n.name in {"_on_profile_did_open", "_reset_reader_picker_state"}]
+    namespace = {n.id: Mock() for func in functions for n in ast.walk(func) if isinstance(n, ast.Name)}
+    window = SimpleNamespace(col=object(), addonManager=object(), taskman=object())
+    names = ("_last_opened_document_cid", "_last_opened_pdf_cid", "_last_opened_writing_cid")
+    namespace.update(dict.fromkeys(names, 42))
+    namespace.update(mw=window, _profile_generation=0, _current_profile_name=lambda: "New profile",
+                     _pdf_search_lifecycle=None, _diagnostic_recorder=None,
+                     _prepare_profile_storage=lambda *_: setattr(window, "col", object()))
+    exec(compile(ast.Module(body=functions, type_ignores=[]), "<profile-open>", "exec"), namespace)
+    namespace["_on_profile_did_open"]()
+    assert [namespace[name] for name in names] == [None, None, None]
+
+
+def test_quick_open_cannot_open_a_writing_card_after_its_collection_is_replaced():
+    import ast
+    from unittest.mock import Mock
+
+    window = SimpleNamespace(col=object())
+    dialog = Mock()
+    dialog.return_value.selected_card_type = "WRITING"
+    dialog.return_value.selected_card_id = 42
+    def switched_while_open():
+        window.col = object()
+        return True
+    dialog.return_value.exec.side_effect = switched_while_open
+    open_writing = Mock()
+    node = next(n for n in ast.parse((ROOT / "__init__.py").read_text()).body
+                if isinstance(n, ast.FunctionDef) and n.name == "_open_pdf_quick_jump")
+    ns = dict(mw=window, _ADDON_DIR="/unused", _active_profile=lambda: "A", _profile_generation=0,
+              _last_opened_pdf_cid=7, _last_opened_writing_cid=42, _PdfQuickJumpDialog=dialog,
+              _open_writing_card=open_writing)
+    exec(compile(ast.Module(body=[node], type_ignores=[]), "<quick-open>", "exec"), ns)
+    ns[node.name]()
+    open_writing.assert_not_called()
+
+
+@pytest.mark.parametrize('kind', ['pdf', 'epub'])
+def test_reading_queue_reuses_the_progress_saving_reader_in_tabbed_workspaces(kind):
+    import ast
+
+    opened, placed = [], []
+    workspace = SimpleNamespace(tabbed=True, add_as_tab=placed.append)
+    dock = object()
+    def open_reader(*args, **kwargs):
+        opened.append((args, kwargs))
+    name = f'_open_{kind}_card'
+    tree = ast.parse((ROOT / '__init__.py').read_text())
+    node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name)
+    collection = SimpleNamespace(get_card=lambda cid: SimpleNamespace(nid=cid + 1),
+                                 get_note=lambda _nid: {'PDF_Filename': 'book.pdf', 'EPUB_Filename': 'book.epub'})
+    namespace = dict(mw=SimpleNamespace(col=collection), _active_profile=lambda: 'Reading', _ADDON_DIR='/unused',
+        EPUB_FILE_FIELD='EPUB_Filename', _workspace_layouts=workspace,
+        get_page=lambda *_: 12, get_zoom=lambda *_: 1.2, get_read_page=lambda *_: 10,
+        get_epub_progress=lambda *_: (4, .3, False),
+        _pdf_dock_mod=SimpleNamespace(show_pdf_in_dock=open_reader, _pdf_dock=dock),
+        _epub_dock_mod=SimpleNamespace(show_epub_in_dock=open_reader, _epub_dock=dock))
+    exec(compile(ast.Module(body=[node], type_ignores=[]), '<bookshelf-reader>', 'exec'), namespace)
+
+    namespace[name](7, reading_queue=True)
+
+    assert placed == [dock]
+    args, kwargs = opened[0]
+    assert kwargs['offer_due_review_prompt'] is False
+    if kind == 'pdf':
+        assert args == (7, 'book.pdf', 12, 1.2)
+    else:
+        assert args == (7, 'book.epub')
+        assert (kwargs['section_index'], kwargs['scroll_ratio']) == (4, .3)
 
 
 class _FakeNote:
@@ -559,11 +742,36 @@ class _FakeCollection:
         return list(self._card_ids_by_nid.get(note_id, []))
 
 
+def test_one_document_priority_lookup_stays_bounded_in_a_large_collection(tmp_path, monkeypatch):
+    import priority_manager
+
+    connection = sqlite3.connect(":memory:")
+    collection = _FakeCollection(
+        {f'note:"{pdf_bookshelf.PDF_NOTE_TYPE}"': [1]},
+        {1: _FakeNote(fields=["One book"])},
+        {1: [10_000]},
+    )
+    try:
+        connection.execute("CREATE TABLE priorities(card_id INTEGER PRIMARY KEY, priority REAL)")
+        connection.executemany("INSERT INTO priorities VALUES (?, 28)", ((i,) for i in range(10_001)))
+        monkeypatch.setattr(priority_manager, "get_connection", lambda *_args: connection)
+        # An indexed lookup is comfortably below this budget. A table scan would
+        # walk unrelated flashcards before reaching the lone reading card.
+        connection.set_progress_handler(lambda: 1, 2_000)
+
+        entries = pdf_bookshelf._load_bookshelf_entries(str(tmp_path), profile="Shelf", collection=collection)
+
+        assert [(entry.card_id, entry.priority) for entry in entries] == [(10_000, 28)]
+    finally:
+        connection.close()
+        collection._connection.close()
+
+
 def test_large_bookshelf_batches_notes_and_keeps_suspended_cards_and_metadata(monkeypatch):
     """Loading 1,203 documents must not do two collection round-trips per note."""
     profile_reads = []
-    monkeypatch.setattr(pdf_bookshelf, "get_all_priorities",
-                        lambda addon, profile: profile_reads.append((addon, profile)) or {10001: 25})
+    monkeypatch.setattr(pdf_bookshelf, "get_priorities",
+                        lambda addon, profile, card_ids: profile_reads.append((addon, profile)) or {10001: 25})
     notes = {
         nid: _FakeNote(fields=["fallback"], tags=["Reading", "reading", "Work"], named_fields={
             "Title": f"Book {nid:04}", "PDF_Filename": f"{nid}.pdf",
@@ -634,7 +842,7 @@ def test_bookshelf_attachment_pass_reads_tree_once_and_refreshes_next_time(monke
 def test_bookshelf_loads_pdf_and_epub_notes_with_cover_metadata(monkeypatch):
     monkeypatch.setattr(
         pdf_bookshelf,
-        "get_all_priorities",
+        "get_priorities",
         lambda *_args: {11: 25, 22: 75},
     )
     monkeypatch.setattr(pdf_bookshelf, "_active_profile", lambda: "TestProfile")
@@ -736,7 +944,7 @@ def test_bookshelf_snapshot_defers_duplicate_attachment_work_until_requested(
 
 
 def test_bookshelf_keeps_legacy_pdf_without_cover_field(monkeypatch):
-    monkeypatch.setattr(pdf_bookshelf, "get_all_priorities", lambda *_args: {})
+    monkeypatch.setattr(pdf_bookshelf, "get_priorities", lambda *_args: {})
     query = f'note:"{pdf_bookshelf.PDF_NOTE_TYPE}"'
     collection = _FakeCollection(
         note_ids_by_query={query: [7]},
@@ -827,10 +1035,10 @@ def test_bookshelf_possible_duplicates_match_original_filename_within_kind():
         ),
     ]
 
-    groups = pdf_bookshelf._bookshelf_duplicate_groups(entries)
-
-    assert groups == ((entries[0], entries[1]),)
-    assert pdf_bookshelf._bookshelf_duplicate_entries(entries) == entries[:2]
+    assert dict(pdf_bookshelf._bookshelf_duplicate_matches(entries)) == {
+        1: (entries[1],),
+        2: (entries[0],),
+    }
 
 
 def test_bookshelf_possible_duplicates_fall_back_to_normalized_legacy_title():
@@ -841,9 +1049,11 @@ def test_bookshelf_possible_duplicates_fall_back_to_normalized_legacy_title():
         pdf_bookshelf._BookshelfEntry("Legacy Book", 4, "PDF"),
     ]
 
-    assert pdf_bookshelf._bookshelf_duplicate_groups(entries) == (
-        (entries[0], entries[1], entries[2]),
-    )
+    assert dict(pdf_bookshelf._bookshelf_duplicate_matches(entries)) == {
+        1: (entries[1], entries[2]),
+        2: (entries[0], entries[2]),
+        3: (entries[0], entries[1]),
+    }
 
 
 def test_bookshelf_possible_duplicates_use_word_and_trigram_title_similarity():
@@ -875,6 +1085,31 @@ def test_bookshelf_possible_duplicates_use_word_and_trigram_title_similarity():
     assert 3 not in matches
 
 
+def test_bookshelf_confirmed_fuzzy_title_match_skips_other_similarity_scores(monkeypatch):
+    entries = [
+        pdf_bookshelf._BookshelfEntry(
+            "Neuroscience: Exploring the Brain", 1, "PDF",
+            source_filename="First Version.pdf", metadata_title="First embedded title",
+        ),
+        pdf_bookshelf._BookshelfEntry(
+            "Exploring Brain — Neurosciences", 2, "PDF",
+            source_filename="Second Version.pdf", metadata_title="Second embedded title",
+        ),
+    ]
+    checked = []
+    original = pdf_bookshelf._duplicate_channel_matches
+
+    def score(left_label, right_label, *args, **kwargs):
+        checked.append((left_label, right_label))
+        return original(left_label, right_label, *args, **kwargs)
+
+    monkeypatch.setattr(pdf_bookshelf, "_duplicate_channel_matches", score)
+    matches = pdf_bookshelf._bookshelf_duplicate_matches(entries)
+
+    assert matches[1] == (entries[1],)
+    assert len(checked) == 1
+
+
 def test_bookshelf_possible_duplicates_use_fuzzy_original_filename():
     entries = [
         pdf_bookshelf._BookshelfEntry(
@@ -891,9 +1126,10 @@ def test_bookshelf_possible_duplicates_use_fuzzy_original_filename():
         ),
     ]
 
-    assert pdf_bookshelf._bookshelf_duplicate_groups(entries) == (
-        (entries[0], entries[1]),
-    )
+    assert dict(pdf_bookshelf._bookshelf_duplicate_matches(entries)) == {
+        1: (entries[1],),
+        2: (entries[0],),
+    }
 
 
 def test_bookshelf_possible_duplicates_use_pdf_metadata_title():
@@ -914,9 +1150,10 @@ def test_bookshelf_possible_duplicates_use_pdf_metadata_title():
         ),
     ]
 
-    assert pdf_bookshelf._bookshelf_duplicate_groups(entries) == (
-        (entries[0], entries[1]),
-    )
+    assert dict(pdf_bookshelf._bookshelf_duplicate_matches(entries)) == {
+        1: (entries[1],),
+        2: (entries[0],),
+    }
 
 
 def test_bookshelf_pdf_metadata_title_ignores_generic_values_and_number_mismatches():
@@ -947,7 +1184,7 @@ def test_bookshelf_pdf_metadata_title_ignores_generic_values_and_number_mismatch
         ),
     ]
 
-    assert pdf_bookshelf._bookshelf_duplicate_groups(entries) == ()
+    assert not pdf_bookshelf._bookshelf_duplicate_matches(entries)
 
 
 def test_bookshelf_loads_pdf_metadata_titles_for_captured_profile(
@@ -1078,7 +1315,7 @@ def test_bookshelf_fuzzy_matching_respects_numbers_and_common_word_frequency():
         pdf_bookshelf._BookshelfEntry("Common Handbook Physics", 5, "PDF"),
     ]
 
-    assert pdf_bookshelf._bookshelf_duplicate_groups(entries) == ()
+    assert not pdf_bookshelf._bookshelf_duplicate_matches(entries)
 
 
 def test_bookshelf_duplicate_filter_combines_with_existing_filters():
@@ -1134,7 +1371,7 @@ def test_bookshelf_delete_targets_distinct_live_note_ids_only():
     assert pdf_bookshelf._without_bookshelf_notes(entries, (11,)) == entries[2:]
 
 
-def test_bookshelf_delete_attachment_check_uses_lightweight_media_resolver(monkeypatch):
+def test_bookshelf_duplicate_attachment_checks_use_lightweight_media_resolver(monkeypatch):
     calls = []
     snapshot = object()
     monkeypatch.setattr(pdf_bookshelf, "load_media_review_tree_snapshot", lambda *_args: snapshot)
@@ -1156,12 +1393,12 @@ def test_bookshelf_delete_attachment_check_uses_lightweight_media_resolver(monke
     ]
     collection = object()
 
-    assert pdf_bookshelf._bookshelf_attached_card_ids(
+    assert pdf_bookshelf._bookshelf_attachment_card_ids_by_document(
         "/addon",
         "Captured",
         entries,
         col=collection,
-    ) == (10, 20, 40)
+    ) == {1: (10, 20), 2: (10, 40)}
     assert [call[2] for call in calls] == [1, 2]
     assert [call[3]["media_kind"] for call in calls] == ["pdf", "epub"]
     assert all(call[3]["col"] is collection for call in calls)
@@ -1209,22 +1446,18 @@ def test_bookshelf_attachment_counts_are_per_document_and_drive_duplicate_badge(
     ) is False
 
 
-def test_bookshelf_delete_confirmation_warns_about_attached_cards():
-    without_attachments = pdf_bookshelf._bookshelf_delete_confirmation(
+def test_bookshelf_delete_confirmation_explains_undo_and_which_duplicate_is_kept():
+    single = pdf_bookshelf._bookshelf_delete_confirmation(
         document_count=1,
-        attached_card_count=0,
         keep_one=False,
     )
-    with_attachments = pdf_bookshelf._bookshelf_delete_confirmation(
+    other_duplicates = pdf_bookshelf._bookshelf_delete_confirmation(
         document_count=1,
-        attached_card_count=3,
-        keep_one=False,
+        keep_one=True,
     )
 
-    assert "attached" not in without_attachments.casefold()
-    assert "3 attached cards" in with_attachments
-    assert "will remain in Anki" in with_attachments
-    assert "may no longer work" in with_attachments
+    assert "Anki Undo" in single and "Anki Undo" in other_duplicates
+    assert "the selected document will remain" in other_duplicates
 
 
 def test_bookshelf_tag_query_normalizes_separators_case_and_duplicates():
@@ -1374,11 +1607,11 @@ def test_bookshelf_dialog_exposes_duplicate_filter_and_safe_delete_context_menu(
     assert "self._list.customContextMenuRequested" in source
     assert "def _show_context_menu" in source
     assert "remove_notes(" in source
-    assert "askUser(" in source
+    assert "review.open()" in source
     assert "_load_pdf_metadata_titles(" in source
     assert "uses_collection=False" in source
     assert '"reader_bookshelf_pdf_metadata_title"' in source
-    assert "_bookshelf_attached_card_ids(" in source
+    assert "inspect_document_attachments(" in source
     assert "QueryOp(" in source
     assert 't("reader_bookshelf_attachment_check_failed")' in source
     assert "class _BookshelfItemDelegate" in source
@@ -1438,7 +1671,7 @@ def bookshelf_reveal_menu(monkeypatch, tmp_path):
             _selected_library_entries=lambda: [entry],
             _list=SimpleNamespace(
                 itemAt=lambda _position: item,
-                setCurrentItem=selected.append,
+                setCurrentItem=lambda item, *_flags: selected.append(item),
                 viewport=lambda: SimpleNamespace(mapToGlobal=lambda position: position),
             ),
             _duplicates_for_entry=lambda _entry: (),

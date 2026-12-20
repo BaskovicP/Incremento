@@ -518,6 +518,7 @@ class _TimerWidget(QWidget):
         self._preset_btns: dict[int, QPushButton] = {}
         for m in self._PRESETS:
             b = QPushButton(str(m))
+            b.setToolTip(_t("hover_timer_preset", minutes=m))
             b.setCheckable(True)
             b.setFixedHeight(22)
             b.setStyleSheet(self._PRESET_SS)
@@ -634,6 +635,7 @@ def show_timer_summary() -> None:
     reset_activity_counters()
 
     dlg = QDialog(mw)
+    dlg.setProperty("incrementoButtonHints", True)
     dlg.setWindowTitle(_t("admin_timer_complete"))
     dlg.setMinimumWidth(360)
 

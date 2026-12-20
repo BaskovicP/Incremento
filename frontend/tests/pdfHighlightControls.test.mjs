@@ -8,6 +8,10 @@ const sourceUrl = new URL('../src/PdfViewer.jsx', import.meta.url);
 const { code } = await transformWithEsbuild(readFileSync(sourceUrl, 'utf8'), sourceUrl.pathname, {
   loader: 'jsx', jsx: 'automatic', format: 'cjs',
 });
+const editorUrl = new URL('../src/PdfToolbarEditor.jsx', import.meta.url);
+const {code: editorCode} = await transformWithEsbuild(readFileSync(editorUrl, 'utf8'), editorUrl.pathname, {
+  loader: 'jsx', jsx: 'automatic', format: 'cjs',
+});
 const imports = {};
 for (const [, specifier] of code.matchAll(/require\("([^"]+)"\)/g)) {
   if (specifier === 'react' || specifier.endsWith('.jsx') || specifier === './usePdfRender.js') continue;
@@ -50,10 +54,11 @@ function viewer(props = {}, startup = {}) {
     getSelection: () => ({ isCollapsed: true }),
     setTimeout: callback => callback(), pycmd: command => commands.push(command)};
   dom.requestAnimationFrame = () => 1; dom.cancelAnimationFrame = () => {};
-  vm.runInNewContext(code, {
+  const editor = {exports: {}};
+  const context = {
     module, exports: module.exports,
     window: dom,
-    document: {documentElement: {}},
+    document: {documentElement: {}, elementFromPoint: () => dom.hit},
     require: specifier => ({
       ...imports,
       react: { useState, useRef: initial => useState({ current: initial })[0],
@@ -64,7 +69,9 @@ function viewer(props = {}, startup = {}) {
           }
           return slots[index].value;
         },
-        useEffect: run => effects.push(run), useCallback: callback => callback },
+        useEffect: run => effects.push(run), useLayoutEffect: run => effects.push(run),
+        useCallback: callback => callback },
+      './PdfToolbarEditor.jsx': editor.exports,
       './usePdfRender.js': { usePdfRender: () => renderState },
       './HighlightLayer.jsx': { __esModule: true, default: HighlightLayer, isResizableTextHighlight },
       './PdfSelectionLayer.jsx': { __esModule: true, default: () => null },
@@ -73,10 +80,13 @@ function viewer(props = {}, startup = {}) {
       './PdfLinkPreview.jsx': { __esModule: true, default: PdfLinkPreview },
       './PdfPageLinks.jsx': { __esModule: true, default: PdfPageLinks, PdfWritingMargin: () => null, usePdfPageLinks: () => ({}) },
     })[specifier],
-  });
+  };
+  vm.runInNewContext(editorCode, {...context, module: editor, exports: editor.exports});
+  vm.runInNewContext(code, context);
   function elements(node) {
     if (Array.isArray(node)) return node.flatMap(elements);
     if (!node || typeof node !== 'object') return [];
+    if (node.type === editor.exports.default) return elements(editor.exports.default(node.props));
     return [node, ...elements(node.props?.children)];
   }
   const render = () => {
@@ -181,6 +191,21 @@ for (const readingOnly of [false, true]) {
     const saved = JSON.parse(ui.commands.at(-1).slice('incremento_pdf_hl_update:'.length));
     assert.deepEqual(saved, {cardId: 42, highlight: {...original, color: '#123abc'}});
     assert.equal(ui.highlight().color, 'yellow');
+  });
+
+  test(`floating pen previews and applies the toolbar color (${readingOnly ? 'side' : 'main'})`, () => {
+    const ui = viewer({readingOnly});
+    const pen = () => ui.render().find(node => node.props?.onTextClick).props;
+    ui.render();
+    ui.bridge().incrementoSetDefaultHighlightColor('#123456');
+    assert.equal(pen().markColor, '#123456');
+    ui.render().find(node => node.props?.['aria-label'] === 'Use blue highlight color').props.onClick();
+    ui.select();
+    assert.equal(pen().markColor, 'blue');
+    pen().onMarkSelection();
+    const add = ui.commands.at(-1);
+    assert.equal(JSON.parse(add.slice('incremento_pdf_hl_add:'.length)).highlight.color, 'blue');
+    assert.equal(ui.highlight().color, '#123456');
   });
 
   test(`shortcut highlights keep the default after a one-off toolbar color (${readingOnly ? 'side' : 'main'})`, () => {
@@ -360,9 +385,11 @@ test('compact PDF keeps daily actions visible and opens secondary tools without 
   assert.ok(labels(ui.render()).includes('Review All'));
   ui.button(ui.render(), 'Annotate').props.onClick();
   assert.ok(ui.button(ui.render(), 'Show highlights list'));
+  assert.equal(ui.render().filter(node => node.type === 'button' && node.props.children === 'Extract').length, 1);
   assert.ok(ui.button(ui.render(), 'Show controls'));
   ui.button(ui.render(), 'Annotate').props.onClick();
-  assert.equal(ui.button(ui.render(), 'Show highlights list'), undefined);
+  assert.ok(ui.button(ui.render(), 'Show highlights list'));
+  assert.equal(ui.button(ui.render(), 'Default color'), undefined);
   ui.button(ui.render(), 'More').props.onClick();
   assert.ok(ui.button(ui.render(), 'Customize controls'));
   assert.deepEqual(ui.commands, [], 'Opening drawers must not change stored compact/expanded preference');
@@ -383,6 +410,7 @@ test('Find opens visibly from a minimized side reader even when the Reading grou
   const labels = ui.render().filter(node => node.type === 'label');
   const reading = labels.find(node => ui.elements(node).some(child => child.props?.children === 'Reading'));
   ui.elements(reading).find(node => node.type === 'input').props.onChange({target: {checked: false}});
+  ui.button(ui.render(), 'Done').props.onClick();
   ui.button(ui.render(), 'Minimize controls').props.onClick();
   ui.openFind();
   assert.ok(ui.button(ui.render(), 'Show controls'), 'Find must retain the compact presentation');
@@ -488,9 +516,264 @@ test('side reading keeps navigation, reading and annotation tools but cannot exp
   }
   button(nodes, 'Customize controls').props.onClick();
   nodes = render();
-  const chooser = nodes.find(node => node.props?.role === 'dialog');
+  const chooser = nodes.find(node => node.props?.['aria-label'] === 'Customize PDF controls');
+  assert.ok(chooser);
   const checkboxLabels = elements(chooser).filter(node => node.type === 'label')
     .flatMap(node => elements(node).flatMap(child => typeof child.props?.children === 'string' ? [child.props.children] : []));
   assert.ok(!checkboxLabels.includes('Review & cards'));
   assert.deepEqual(commands, []);
+});
+
+function highlightsPanel(readingOnly = false) {
+  const ui = viewer({readingOnly});
+  ui.button(ui.render(), 'Show highlights list').props.onClick();
+  ui.bridge().incrementoReceivePdfHighlights(['first', 'middle', 'last', 'other page'].map((id, i) => ({
+    id, page: i === 3 ? 2 : 1, color: 'green', text: id, note: i === 1 ? '' : 'Saved',
+    rects: [{x: 10, y: 10 + i * 30, w: 80, h: 12}],
+  })));
+  const panel = () => ui.elements(ui.render().find(node => node.props?.['aria-label'] === 'PDF Highlights'));
+  return {...ui, panel, click: label => ui.button(panel(), label).props.onClick()};
+}
+
+test('highlight navigation starts at the first match, skips hidden passages and wraps inside this page', () => {
+  const {panel, click, commands, elements} = highlightsPanel();
+  click('This page');
+  click('With notes');
+  const current = () => panel().find(node => node.props?.['aria-current'] === 'true');
+  for (const [action, text] of [['Next Highlight','first'], ['Next Highlight','last'],
+    ['Next Highlight','first'], ['Previous Highlight','last']]) {
+    click(action);
+    assert.ok(elements(current()).some(node => node.props?.children === text));
+    assert.equal(panel().find(node => node.props?.role === 'status').props.children,
+      text === 'first' ? '1 / 2' : '2 / 2');
+  }
+  assert.deepEqual(commands, []);
+});
+
+test('each passage has one card action in the main panel and none in the side pane', () => {
+  for (const side of [true, false]) {
+    const {panel} = highlightsPanel(side);
+    assert.equal(panel().filter(node => node.props?.children === 'Create Card').length, side ? 0 : 4);
+  }
+});
+
+test('canceling a highlight deletion preserves the passage and confirmation deletes only that highlight', () => {
+  const {click, commands, panel} = highlightsPanel();
+  click('Delete');
+  click('Cancel');
+  assert.deepEqual(commands, []);
+  click('Delete');
+  click('Delete this highlight');
+  assert.deepEqual(commands, ['incremento_pdf_hl_del:{"cardId":42,"id":"first"}']);
+  assert.ok(!panel().some(node => node.props?.children === 'first'));
+});
+
+test('long excerpts expand in place, keep their full card source, and do not navigate', () => {
+  const {panel, click, bridge, commands} = highlightsPanel();
+  const text = 'Start '.repeat(100) + 'End';
+  bridge().incrementoReceivePdfHighlights([{id: 'long', text, page: 1, color: 'green'}]);
+  assert.ok(!panel().some(node => node.props?.children === text));
+  click('Show more');
+  assert.ok(panel().some(node => node.props?.children === text));
+  click('Show less');
+  assert.ok(!panel().some(node => node.props?.children === text));
+  click('Create Card');
+  assert.deepEqual(commands, ['incremento_pdf_hl_card:{"id":"long"}']);
+});
+
+test('Escape cancels deletion first, then closes the panel and returns focus to Highlights', () => {
+  const {panel, click, render, button, commands} = highlightsPanel();
+  let focused = false;
+  button(render(), 'Show highlights list').ref.current = {focus() {focused = true;}};
+  const escape = () => panel()[0].props.onKeyDown({key: 'Escape', preventDefault() {}, stopPropagation() {}});
+  click('Delete');
+  escape();
+  assert.ok(button(panel(), 'Delete'));
+  assert.ok(!button(panel(), 'Cancel'));
+  assert.equal(focused, false);
+  escape();
+  assert.equal(panel().length, 0);
+  assert.equal(focused, true);
+  assert.deepEqual(commands, []);
+});
+
+test('an empty page filter can recover all highlights without leaving the panel', () => {
+  const {panel, click, bridge, commands} = highlightsPanel();
+  bridge().incrementoReceivePdfHighlights([{id: 'other', text: 'Elsewhere', page: 2, color: 'green'}]);
+  click('This page');
+  click('With notes');
+  click('Show all highlights');
+  assert.ok(panel().some(node => node.props?.children === 'Elsewhere'));
+  assert.deepEqual(commands, []);
+});
+
+test('marking a fresh selection creates one PDF highlight without opening the annotation editor', () => {
+  const ui = viewer();
+  const selection = ui.render().find(node => node.props?.onTextClick);
+  ui.select();
+  assert.equal(typeof selection.props.onMarkSelection, 'function');
+  selection.props.onMarkSelection();
+  const adds = ui.commands.filter(command => command.startsWith('incremento_pdf_hl_add:'));
+  assert.equal(adds.length, 1);
+  const {cardId, highlight} = JSON.parse(adds[0].slice('incremento_pdf_hl_add:'.length));
+  assert.equal(cardId, 42);
+  assert.equal(highlight.text, 'Selected passage');
+  assert.equal(highlight.color, selection.props.markColor);
+  assert.deepEqual(highlight.rects, [{x: 10, y: 20, w: 100, h: 20}]);
+});
+
+for (const readingOnly of [false, true]) {
+  test(`compact ${readingOnly ? 'side' : 'main'} PDF marks with the default and opens highlights directly`, () => {
+    const ui = viewer({readingOnly}, {_incPdfPending: {controlsCollapsed: true}});
+    ui.render();
+    ui.bridge().incrementoSetDefaultHighlightColor('#123456');
+    ui.select();
+    const mark = ui.render().find(node => node.type === 'button' && node.props['aria-label'] === 'Highlight');
+    assert.ok(mark);
+    let preserved = false;
+    mark.props.onMouseDown({preventDefault: () => { preserved = true; }});
+    assert.ok(preserved);
+    mark.props.onClick();
+    assert.equal(ui.commands.length, 1);
+    assert.equal(JSON.parse(ui.commands[0].slice('incremento_pdf_hl_add:'.length)).highlight.color, '#123456');
+    ui.button(ui.render(), 'Show highlights list').props.onClick();
+    assert.equal(ui.button(ui.render(), 'Show highlights list').props['aria-expanded'], true);
+    assert.equal(ui.button(ui.render(), 'Annotate').props['aria-expanded'], false);
+  });
+}
+
+test('saved PDF tools replace only expanded groups and keep their chosen order', () => {
+  const toolbar = {active: true, items: ['extract', 'search']};
+  const ui = viewer({}, {_incPdfPending: {controlsCollapsed: false, toolbar}});
+  const nodes = ui.render();
+  assert.deepEqual(nodes.filter(n => n.props?.['data-toolbar-item']).map(n => n.props['data-toolbar-item']), toolbar.items);
+  assert.ok(ui.button(nodes, 'Customize controls'));
+  assert.equal(ui.button(nodes, 'Contents'), undefined);
+  ui.button(nodes, 'Minimize controls').props.onClick();
+  assert.ok(ui.button(ui.render(), 'Contents'));
+  ui.button(ui.render(), 'Show controls').props.onClick();
+  assert.ok(ui.button(ui.render(), 'Extract'));
+});
+
+test('dragging the real toolbar previews the new order before Done and Cancel discards removals', () => {
+  const ui = viewer();
+  ui.render();
+  const dom = ui.bridge();
+  const click = label => ui.button(ui.render(), label).props.onClick();
+  const tools = () => ui.render().filter(n => n.props?.['data-toolbar-item']);
+  const order = () => tools().map(n => n.props['data-toolbar-item']);
+  const surface = () => ui.render().find(n => n.props?.['data-toolbar-surface']).props;
+  click('Edit toolbar');
+  assert.ok(!ui.render().some(n => n.type === 'dialog'));
+  assert.ok(ui.button(ui.elements(tools()[1]), 'Search'));
+  const grip = ui.render().find(n => n.props?.['data-grip'] === 'snapshot');
+  grip.props.onPointerDown({button: 0, pointerId: 1, clientX: 200, clientY: 40, preventDefault() {},
+    currentTarget: {closest: () => ({setPointerCapture() {}})}});
+  dom.hit = {closest: () => ({dataset: {toolbarItem: 'search'},
+    getBoundingClientRect: () => ({left: 0, width: 60})})};
+  surface().onPointerMove({pointerId: 1, clientX: 5, clientY: 10});
+  assert.deepEqual(order().slice(0, 3), ['contents', 'snapshot', 'search']);
+  assert.equal(tools()[1].props['data-moving'], 'tool');
+  surface().onPointerUp({pointerId: 1});
+  click('Split row');
+  click('Larger');
+  assert.equal(tools()[1].props.style.zoom, 1.1);
+  assert.deepEqual(ui.commands, []);
+  click('Done');
+  const saved = JSON.parse(ui.commands.at(-1).slice('incremento_pdf_controls:'.length));
+  assert.deepEqual(saved.toolbar.items.slice(1, 3), ['snapshot', 'search']);
+  assert.ok(saved.toolbar.breaks.includes('snapshot'));
+  assert.equal(saved.toolbar.sizes.snapshot, 110);
+  assert.equal(saved.toolbar.active, true);
+  click('Edit toolbar');
+  click('Remove');
+  assert.equal(order().includes('contents'), false);
+  click('Cancel');
+  assert.equal(ui.commands.length, 1);
+  assert.ok(order().includes('contents'));
+  assert.equal(tools()[1].props.style.zoom, 1.1);
+});
+
+test('compact editing is temporary until Done and old custom layouts remain available', () => {
+  const toolbar = {active: false, items: ['zoom', 'search']};
+  const ui = viewer({}, {_incPdfPending: {controlsCollapsed: true, toolbar}});
+  const click = label => ui.button(ui.render(), label).props.onClick();
+  click('More');
+  click('Edit toolbar');
+  assert.ok(ui.button(ui.render(), 'Done'));
+  click('Cancel');
+  assert.ok(ui.button(ui.render(), 'Show controls'));
+  assert.deepEqual(ui.commands, []);
+  click('Edit toolbar');
+  click('Done');
+  assert.deepEqual(ui.render().filter(n => n.props?.['data-toolbar-item']).map(n => n.props['data-toolbar-item']), toolbar.items);
+});
+
+test('dragging a resize edge clamps the scale, and a cancelled drag restores the previous size', () => {
+  const ui = viewer();
+  ui.button(ui.render(), 'Edit toolbar').props.onClick();
+  const surface = () => ui.render().find(n => n.props?.['data-toolbar-surface']).props;
+  const zoom = () => ui.render().find(n => n.props?.['data-toolbar-item'] === 'contents').props.style.zoom;
+  const edge = () => ui.button(ui.render(), 'Resize tool').props;
+  const down = {pointerId: 7, button: 0, clientX: 310, clientY: 41, preventDefault() {},
+    currentTarget: {closest: () => ({setPointerCapture() {}})}};
+  edge().onPointerDown(down);
+  surface().onPointerMove({pointerId: 7, clientX: 499, clientY: 41});
+  assert.equal(zoom(), 1.5);
+  surface().onPointerCancel({pointerId: 7});
+  assert.equal(zoom(), 1);
+  edge().onPointerDown(down);
+  surface().onPointerMove({pointerId: 7, clientX: 1, clientY: 41});
+  surface().onPointerUp({pointerId: 7});
+  assert.equal(zoom(), 0.8);
+});
+
+test('dragging into empty row space appends to that row and retains the next row boundary', () => {
+  const ui = viewer();
+  ui.render();
+  const dom = ui.bridge();
+  ui.button(ui.render(), 'Edit toolbar').props.onClick();
+  const surface = () => ui.render().find(n => n.props?.['data-toolbar-surface']).props;
+  ui.render().find(n => n.props?.['data-grip'] === 'extract').props.onPointerDown({
+    pointerId: 7, button: 0, clientX: 17, clientY: 140, preventDefault() {},
+    currentTarget: {closest: () => ({setPointerCapture() {}})}});
+  dom.hit = {closest: () => ({dataset: {rowEnd:'pdf_appearance'}, getBoundingClientRect: () => ({left:0, width:400})})};
+  surface().onPointerMove({pointerId: 7, clientX: 388, clientY: 64});
+  surface().onPointerUp({pointerId: 7});
+  ui.button(ui.render(), 'Done').props.onClick();
+  const {toolbar} = JSON.parse(ui.commands[0].slice('incremento_pdf_controls:'.length));
+  assert.deepEqual(toolbar.items.slice(5, 8), ['pdf_appearance', 'extract', 'read_to_here']);
+  assert.deepEqual(toolbar.breaks, ['read_to_here', 'annotation_style', 'review_due']);
+});
+
+test('moving an outlined section keeps its tools, sizes and explicit boundaries through cancellation and save', () => {
+  const toolbar = {active:true, items:['search','page','zoom','extract','snapshot','bookmark'],
+    breaks:['zoom','bookmark'], sizes:{snapshot:125}};
+  const ui = viewer({}, {_incPdfPending:{controlsCollapsed:false, toolbar}});
+  ui.render();
+  const dom = ui.bridge();
+  ui.button(ui.render(), 'Edit toolbar').props.onClick();
+  const surface = () => ui.render().find(n => n.props?.['data-toolbar-surface']).props;
+  const order = () => ui.render().filter(n => n.props?.['data-toolbar-item']).map(n => n.props['data-toolbar-item']);
+  const drag = (target, y) => {
+    const handle = ui.render().find(n => n.props?.['data-section-grip'] === 'zoom');
+    assert.ok(handle);
+    handle.props.onPointerDown({pointerId:5, button:0, clientX:5, clientY:80, preventDefault() {},
+      currentTarget:{closest: () => ({setPointerCapture() {}})}});
+    dom.hit = {closest: () => ({dataset:{section:target}, getBoundingClientRect: () => ({top: y - 10, height:20})})};
+    surface().onPointerMove({pointerId:5, clientX:5, clientY:y});
+    assert.equal(ui.render().find(n => n.props?.['data-moving'] === 'section').props['data-section'], 'zoom');
+  };
+  drag('bookmark', 160);
+  assert.deepEqual(order(), ['search','page','bookmark','zoom','extract','snapshot']);
+  surface().onPointerCancel({pointerId:5});
+  assert.deepEqual(order(), toolbar.items);
+  drag('search', 20);
+  assert.deepEqual(order(), ['zoom','extract','snapshot','search','page','bookmark']);
+  surface().onPointerUp({pointerId:5});
+  assert.ok(!ui.render().some(n => n.props?.['data-moving']));
+  assert.deepEqual(ui.commands, []);
+  ui.button(ui.render(), 'Done').props.onClick();
+  const saved = JSON.parse(ui.commands[0].slice('incremento_pdf_controls:'.length)).toolbar;
+  assert.deepEqual(saved, {...toolbar, items:order(), breaks:['search','bookmark']});
 });

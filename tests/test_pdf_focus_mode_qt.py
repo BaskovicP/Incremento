@@ -8,6 +8,93 @@ from textwrap import dedent
 import pytest
 
 
+@pytest.mark.parametrize("focused", [False, True], ids=["split", "focus"])
+@pytest.mark.parametrize("next_model", ["Basic", "Incremento EPUB"], ids=["ordinary", "epub"])
+def test_add_cards_reviewer_refresh_keeps_pdf_until_another_reader_takes_over(focused, next_model):
+    script = dedent('''
+        import sys, types
+        from pathlib import Path
+        from runpy import run_path
+        from unittest.mock import patch
+        from PyQt6 import QtCore, QtWidgets
+        from PyQt6.QtCore import QEventLoop, QTimer, Qt
+        from PyQt6.QtWidgets import QApplication, QDockWidget, QLabel, QMainWindow, QVBoxLayout, QWidget
+
+        root = Path.cwd()
+        run_path(str(root / 'tests/conftest.py'))
+        pdf = run_path(str(root / 'tests/test_pdf_dock.py'))['pdf_dock']
+        qt = types.ModuleType('aqt.qt')
+        for module in (QtCore, QtWidgets):
+            for name in dir(module):
+                setattr(qt, name, getattr(module, name))
+        with patch.dict(sys.modules, {'aqt.qt': qt}):
+            from frontend.pdf_focus_mode import PdfFocusMode
+
+        app = QApplication(['pdf-add-refresh-test'])
+        main = QMainWindow()
+        main.resize(1000, 700)
+        main.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+        main.setCentralWidget(QWidget())
+        layout = QVBoxLayout(main.centralWidget())
+        main.web = QLabel('Synthetic ordinary question')
+        main.bottomWeb = QLabel('Answer controls')
+        layout.addWidget(main.web, 1)
+        layout.addWidget(main.bottomWeb)
+        dock = QDockWidget('PDF', main)
+        main.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
+        view = QLabel('Synthetic PDF page')
+        page = types.SimpleNamespace(runJavaScript=lambda _script: None)
+        dock._view = types.SimpleNamespace(page=lambda: page)
+        focused = sys.argv[1] == 'True'
+        mode = PdfFocusMode(main, dock, view, enabled=focused)
+        dock._pdf_focus_mode = mode
+        regular_note = types.SimpleNamespace(id=6, mid=1, fields=['Synthetic item'])
+        next_model = sys.argv[2]
+        collection = types.SimpleNamespace(get_note=lambda _nid: regular_note,
+                                           models=types.SimpleNamespace(get=lambda _mid: {'name': next_model}))
+        source_card = types.SimpleNamespace(id=42, nid=5)
+        regular_card = types.SimpleNamespace(id=43, nid=6)
+        main.reviewer = types.SimpleNamespace(card=source_card)
+        main.col = collection
+        stopped, visibility = [], []
+
+        with patch.multiple(pdf, mw=main, _pdf_dock=dock, _current_pdf_card_id=42,
+                            _current_pdf_filename='synthetic.pdf', _active_profile=lambda: 'TestProfile',
+                            _add_card_source_for_new_note=lambda: 'pdf', _cb_pdf_view_stopped=stopped.append,
+                            get_page=lambda *a: 1, _extract_pdf_reference_from_note=lambda _note: {},
+                            add_pdf_card_source=lambda *a, **kw: None,
+                            _reconcile_pdf_page_sources=lambda *a: ([], {}), _push_pdf_highlights=lambda *a: None,
+                            QTimer=QTimer):
+            main.show()
+            mode.present(eligible=True, title='PDF')
+            app.processEvents()
+            dock.visibilityChanged.connect(visibility.append)
+
+            # Anki runs the Add success hook before its operation notification
+            # refreshes the reviewer question in the same event-loop turn.
+            pdf.on_add_cards_did_add_note(regular_note)
+            main.reviewer.card = regular_card
+            pdf.on_pdf_question_shown(regular_card)
+            if next_model == 'Basic':
+                assert view.isVisible() and mode.active == focused
+                assert main.web.isHidden() == focused
+                assert not visibility and not stopped
+
+                loop = QEventLoop()
+                QTimer.singleShot(0, loop.quit)
+                loop.exec()
+                pdf.on_pdf_question_shown(types.SimpleNamespace(id=44, nid=7))
+            assert not view.isVisible() and not mode.active
+            assert main.web.isVisible() and stopped == [42]
+        main.close()
+    ''')
+    result = subprocess.run(
+        [sys.executable, '-c', script, str(focused), next_model], cwd=Path(__file__).resolve().parents[1],
+        env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen'}, capture_output=True, text=True, timeout=20,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 @pytest.mark.parametrize("floating", [False, True])
 @pytest.mark.parametrize("reviewing", [False, True], ids=['decks', 'review'])
 def test_pdf_focus_toggle_preserves_review_controls_and_restores_card_layout(floating, reviewing):
@@ -48,7 +135,7 @@ def test_pdf_focus_toggle_preserves_review_controls_and_restores_card_layout(flo
         main.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
         mode = PdfFocusMode(main, dock, view)
         dock._pdf_focus_mode = mode
-        assert dock.widget() is view, 'The PDF must have no extra title/button row above it'
+        assert dock.widget() is view, 'The dock must keep the original reader widget'
         dock.setFloating(FLOATING)
         main.show()
         dock.show()
@@ -143,6 +230,120 @@ def test_pdf_focus_toggle_preserves_review_controls_and_restores_card_layout(flo
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+@pytest.mark.parametrize('reader', ['pdf', 'epub'])
+def test_focused_reader_keeps_workspace_title_and_controls_at_the_top(reader):
+    script = dedent('''
+        import sys, types
+        from unittest.mock import patch
+        from PyQt6 import QtCore, QtGui, QtWidgets
+        from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt
+        from PyQt6.QtWidgets import (
+            QApplication, QDialog, QDockWidget, QLabel, QListWidget, QMainWindow,
+            QToolButton, QVBoxLayout, QWidget,
+        )
+        qt = types.ModuleType('aqt.qt')
+        for module in (QtCore, QtGui, QtWidgets):
+            for name in dir(module):
+                setattr(qt, name, getattr(module, name))
+        sys.modules['aqt'] = types.ModuleType('aqt')
+        sys.modules['aqt.qt'] = qt
+        from frontend.pdf_focus_mode import PdfFocusMode
+        from frontend.workspace import WorkspaceLayouts
+        from backend.i18n import t
+
+        app = QApplication([])
+        main = QMainWindow()
+        main.resize(900, 700)
+        main.setCentralWidget(QWidget())
+        layout = QVBoxLayout(main.centralWidget())
+        main.web, main.bottomWeb = QLabel('Card'), QLabel('Answers')
+        layout.addWidget(main.web, 1)
+        layout.addWidget(main.bottomWeb)
+        reader = sys.argv[1]
+        dock = QDockWidget(main)
+        dock.setObjectName('incremento_' + reader + '_dock')
+        main.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
+        if reader == 'epub':
+            dock.setFloating(True)
+        view = QLabel('Live reader')
+        closed = []
+        mode = PdfFocusMode(main, dock, view, enabled=True, on_close=lambda: closed.append('reader closed'))
+        setattr(dock, '_' + reader + '_focus_mode', mode)
+        workspace = WorkspaceLayouts(main)
+        workspace.enable_dragging()
+        main.show()
+
+        mode.present(eligible=True, title='Read <this> document')
+        app.processEvents()
+        title_bar = layout.itemAt(0).widget()
+        assert title_bar is not view, 'A title bar must appear above the focused reader'
+        assert title_bar.isVisible() and layout.itemAt(1).widget() is view
+        assert title_bar.geometry().bottom() < view.geometry().top()
+        assert title_bar.findChild(QLabel).text() == 'Read <this> document'
+        assert title_bar.findChild(QLabel).textFormat() == Qt.TextFormat.PlainText
+        assert main.bottomWeb.isVisible()
+        assert dock.isHidden()
+
+        mode.present(eligible=True, title='Next document')
+        assert title_bar.findChild(QLabel).text() == 'Next document'
+        buttons = {button.accessibleName(): button for button in title_bar.findChildren(QToolButton)}
+        assert list(buttons) == [t('workspace_switch_tabs'), t('workspace_float'), t('workspace_close')]
+
+        opened = []
+        def choose_current(dialog):
+            listing = dialog.findChild(QListWidget)
+            opened.append([listing.item(i).text() for i in range(listing.count())])
+            return QDialog.DialogCode.Accepted
+        with patch.object(QDialog, 'exec', choose_current):
+            buttons[t('workspace_switch_tabs')].click()
+        assert len(opened) == 1 and len(opened[0]) == 1
+        assert opened[0][0].startswith('Next document')
+        assert mode.active and dock.isHidden()
+
+        buttons[t('workspace_float')].click()
+        app.processEvents()
+        assert not mode.active and dock.isFloating() and dock.isVisible()
+        assert dock.widget() is view and main.web.isVisible()
+        assert layout.count() == 2 and not title_bar.isVisible()
+        assert workspace.restore()
+        app.processEvents()
+        assert mode.active and title_bar.isVisible()
+
+        start = title_bar.mapToGlobal(QPoint(12, title_bar.height() // 2))
+        target = start + QPoint(100, 40)
+        def mouse(bar, kind, position, button, pressed):
+            event = QtGui.QMouseEvent(kind, QPointF(bar.mapFromGlobal(position)), QPointF(position),
+                                      button, pressed, Qt.KeyboardModifier.NoModifier)
+            QApplication.sendEvent(bar, event)
+        left = Qt.MouseButton.LeftButton
+        no_button = Qt.MouseButton.NoButton
+        with patch.object(workspace._drag, '_drop_target', return_value=None):
+            mouse(title_bar, QEvent.Type.MouseButtonPress, start, left, left)
+            mouse(title_bar, QEvent.Type.MouseMove, target, no_button, left)
+            normal_bar = dock.titleBarWidget()
+            assert dock.isFloating() and normal_bar.isVisible() and not title_bar.isVisible()
+            mouse(normal_bar, QEvent.Type.MouseButtonRelease, target, left, no_button)
+        assert workspace.restore() and mode.active
+        assert layout.itemAt(0).widget() is title_bar
+
+        buttons[t('workspace_close')].click()
+        app.processEvents()
+        assert not mode.is_visible() and not mode.available
+        assert dock.isHidden() and dock.widget() is view
+        assert layout.count() == 2 and main.web.isVisible() and main.bottomWeb.isVisible()
+        assert closed == ['reader closed']
+        assert mode.enabled, 'Closing keeps the saved focus preference'
+        main.close()
+        from PyQt6 import sip
+        sip.delete(main)
+    ''')
+    result = subprocess.run(
+        [sys.executable, '-c', script, reader], cwd=Path(__file__).resolve().parents[1],
+        env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen'}, capture_output=True, text=True, timeout=20,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 @pytest.mark.parametrize('toolbar_hidden', [False, True], ids=['visible-toolbar', 'hidden-toolbar'])
 def test_saved_focus_button_restores_after_recreation_and_failed_save_keeps_layout(toolbar_hidden):
     script = dedent('''
@@ -226,12 +427,10 @@ def test_pdf_focus_keeps_the_live_webengine_document_and_selection():
         import sys, types
         from PyQt6 import QtCore, QtWidgets
         from PyQt6.QtCore import QCoreApplication, QEvent, QEventLoop, QTimer, Qt
+        from PyQt6.QtQuick import QQuickWindow, QSGRendererInterface
         from PyQt6.QtWidgets import QApplication, QDockWidget, QMainWindow, QPushButton, QVBoxLayout, QWidget
         from PyQt6.QtWebEngineWidgets import QWebEngineView
         from PyQt6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile
-        from PyQt6.QtQuick import QQuickWindow, QSGRendererInterface
-        # Match Anki's software renderer; offscreen macOS has no GPU surface.
-        QQuickWindow.setGraphicsApi(QSGRendererInterface.GraphicsApi.Software)
         qt = types.ModuleType('aqt.qt')
         for module in (QtCore, QtWidgets):
             for name in dir(module):
@@ -239,7 +438,24 @@ def test_pdf_focus_keeps_the_live_webengine_document_and_selection():
         sys.modules['aqt'] = types.ModuleType('aqt')
         sys.modules['aqt.qt'] = qt
         from frontend.pdf_focus_mode import PdfFocusMode
+        QQuickWindow.setGraphicsApi(QSGRendererInterface.GraphicsApi.Software)
         app = QApplication(['pdf-focus-webengine-test'])
+        profile = QWebEngineProfile()
+        page = QWebEnginePage(profile)
+        # Dispatch the first load from Qt's event loop before attaching the
+        # standalone page to the headless dock's view.
+        loop = QEventLoop()
+        loads = []
+        page.loadFinished.connect(lambda ok: (loads.append(ok), loop.quit()))
+        timeout = QTimer()
+        timeout.setSingleShot(True)
+        timeout.timeout.connect(loop.quit)
+        timeout.start(8000)
+        QTimer.singleShot(0, lambda: page.setHtml('<p id="excerpt">Selected PDF text</p>'))
+        loop.exec()
+        assert loads == [True]
+        timeout.stop()
+
         main = QMainWindow()
         main.resize(1000, 700)
         main.setCentralWidget(QWidget())
@@ -252,27 +468,10 @@ def test_pdf_focus_keeps_the_live_webengine_document_and_selection():
         main.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
         view = QWebEngineView()
         view.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
-        profile = QWebEngineProfile(view)
-        view.setPage(QWebEnginePage(profile, view))
+        view.setPage(page)
         mode = PdfFocusMode(main, dock, view)
-        # Geometry/visibility is covered above with real rendered Qt widgets.
-        # Keep this browser host unshown. Use Qt's minimal platform below:
-        # macOS's offscreen compositor can crash during the initial page load,
-        # before any focus change. Disable rendering for this DOM-only test;
-        # the real page still exercises reparenting and selection preservation.
         mode.present(eligible=True, title='Synthetic document')
-        loop = QEventLoop()
-        loads = []
-        view.loadFinished.connect(lambda ok: (loads.append(ok), loop.quit()))
-        timeout = QTimer()
-        timeout.setSingleShot(True)
-        timeout.timeout.connect(loop.quit)
-        timeout.start(8000)
-        view.setHtml('<p id="excerpt">Selected PDF text</p>')
-        loop.exec()
-        assert loads == [True]
-        timeout.stop()
-        page = view.page()
+
         def js(code):
             values = []
             pending = QEventLoop()
@@ -287,9 +486,10 @@ def test_pdf_focus_keeps_the_live_webengine_document_and_selection():
         js('window.readerToken = "preserved"; const r=document.createRange();'
            'r.selectNodeContents(document.getElementById("excerpt"));'
            'getSelection().removeAllRanges(); getSelection().addRange(r);')
-        for _ in range(2):
-            mode.request_enabled(not mode.enabled)
+        for enabled in (True, False):
+            mode.request_enabled(enabled)
             app.processEvents()
+            assert mode.active is enabled
             assert view.page() is page
             assert js('[window.readerToken, getSelection().toString()]') == ['preserved', 'Selected PDF text']
             assert loads == [True], 'Changing focus must not reload the PDF page'
@@ -304,7 +504,7 @@ def test_pdf_focus_keeps_the_live_webengine_document_and_selection():
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     ''')
     result = subprocess.run(
-        [sys.executable, '-c', script], cwd=Path(__file__).resolve().parents[1],
+        [sys.executable, '-X', 'faulthandler', '-c', script], cwd=Path(__file__).resolve().parents[1],
         env={**os.environ, 'QT_QPA_PLATFORM': 'minimal', 'QTWEBENGINE_DISABLE_SANDBOX': '1',
              'QTWEBENGINE_CHROMIUM_FLAGS': '--disable-gpu --disable-gpu-compositing --disable-software-rasterizer --use-gl=disabled'},
         capture_output=True, text=True, timeout=25,

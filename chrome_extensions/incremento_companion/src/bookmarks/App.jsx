@@ -4,12 +4,13 @@ import { formatBridgeError, importIntoIncremento, loadBrowserCaptureMeta } from 
 import { getPdfPayloadForUrl } from "../shared/pdfFetch.js";
 import {
   DEFAULT_PRIORITY,
+  bookmarkImportItem,
   buildBookmarkItems,
   buildBookmarkTreeIndex,
   bookmarkSelectionPrefix,
   formatPriority,
   getSelectedItems,
-  parseTags,
+  normalizeBookmarkTitle,
   parsePriorityText,
   setSelectedForIds,
   sliderValueToPriority,
@@ -19,7 +20,7 @@ import { BookmarkTree } from "./components/BookmarkTree.jsx";
 import { ImportRows } from "./components/ImportRows.jsx";
 import { ProgressPanel } from "./components/ProgressPanel.jsx";
 import { ResultsList } from "./components/ResultsList.jsx";
-import { displayMessage, message, t, tn } from "../shared/i18n.js";
+import { currentLocale, displayMessage, message, t, tn } from "../shared/i18n.js";
 import { useLanguage } from "../shared/i18nReact.js";
 
 function makeStatus(text = "", kind = "") {
@@ -38,9 +39,11 @@ function makeProgress(total = 0, completed = 0, note = message("waiting_start"))
 }
 
 export function BookmarksApp() {
-  const language = useLanguage();
+  useLanguage();
+  const locale = currentLocale();
   const [tree, setTree] = useState([]);
   const [itemsById, setItemsById] = useState({});
+  const [titleDraft, setTitleDraft] = useState(null);
   const [deckNames, setDeckNames] = useState(["Topics"]);
   const [deckName, setDeckName] = useState("Topics");
   const [deckLoadError, setDeckLoadError] = useState("");
@@ -54,12 +57,12 @@ export function BookmarksApp() {
   const selectionPrefix = useMemo(() => bookmarkSelectionPrefix(treeIndex, itemsById), [treeIndex, itemsById]);
 
   const selectedItems = useMemo(
-    () => getSelectedItems(itemsById).sort((left, right) => left.title.localeCompare(right.title, language)),
-    [itemsById, language]
+    () => getSelectedItems(itemsById, locale), [itemsById, locale]
   );
 
   async function loadBookmarks() {
     setBusy(true);
+    setTitleDraft(null);
     setStatus(makeStatus(message("loading_bookmarks")));
     setProgress(makeProgress());
     setResults([]);
@@ -129,12 +132,12 @@ export function BookmarksApp() {
     setItemsById((currentItems) => setSelectedForIds(currentItems, [bookmarkId], checked));
   }
 
-  function updateTitle(bookmarkId, value) {
-    setItemsById((currentItems) => updateBookmarkItem(
-      currentItems,
-      bookmarkId,
-      { title: value.trim() || "Untitled bookmark" }
-    ));
+  function commitTitle() {
+    if (!titleDraft) return;
+    const {id, value} = titleDraft;
+    const title = normalizeBookmarkTitle(value);
+    setItemsById((items) => items[id]?.title === title ? items : updateBookmarkItem(items, id, {title}));
+    setTitleDraft(null);
   }
 
   function updateKind(bookmarkId, value) {
@@ -187,19 +190,13 @@ export function BookmarksApp() {
   }
 
   async function importSelected() {
-    const items = selectedItems.map((item) => ({
-      id: item.id,
-      kind: item.kind,
-      url: item.url,
-      title: item.title,
-      tags: parseTags(item.tagsText),
-      priority: item.priority,
-    }));
+    const items = selectedItems.map((item) => bookmarkImportItem(item, titleDraft));
     if (items.length === 0) {
       setStatus(makeStatus(message("select_bookmark_first"), "error"));
       return;
     }
 
+    commitTitle();
     setBusy(true);
     setStatus(makeStatus(message("importing_bookmarks", {}, items.length)));
     setProgress(makeProgress(items.length, 0, message("preparing_import")));
@@ -383,7 +380,9 @@ export function BookmarksApp() {
             items={selectedItems}
             disabled={busy}
             onToggleSelected={toggleBookmark}
-            onUpdateTitle={updateTitle}
+            titleDraft={titleDraft}
+            onUpdateTitle={(id, value) => setTitleDraft({id, value})}
+            onCommitTitle={commitTitle}
             onUpdateKind={updateKind}
             onUpdateTags={updateTags}
             onUpdatePrioritySlider={updatePrioritySlider}

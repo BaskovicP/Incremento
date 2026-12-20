@@ -30,9 +30,11 @@ import markdown
 try:
     from .content_safety import external_plain_text, external_plain_text_to_markdown, normalize_external_http_url
     from .i18n import t
+    from .webpage_math import freeze_webpage_math
 except ImportError:
     from content_safety import external_plain_text, external_plain_text_to_markdown, normalize_external_http_url
     from i18n import t
+    from webpage_math import freeze_webpage_math
 
 
 MAX_MARKDOWN_BYTES = 2 * 1024 * 1024
@@ -429,6 +431,10 @@ def _prepare_bytes(raw: bytes, source: Path, *, title: str, embedded_images=None
     )
     if snapshot_html is not None and len(snapshot_html.encode("utf-8")) > MAX_SNAPSHOT_HTML_BYTES:
         raise MarkdownImportError(t("imports_markdown_too_large"))
+    # Markdown unescapes the captured TeX delimiters. Typeset only after
+    # sanitizing, keeping the editable source and ordinary .md imports intact.
+    if capture and capture.get("format") == "markdown":
+        freeze_webpage_math(soup)
     sections = [(name, "")] if snapshot_html is not None else _split_sections(soup, name)
     reader_snapshot, snapshot_files = _snapshot_reader_copy(snapshot_html) if snapshot_html is not None else (None, {})
     temporary = tempfile.TemporaryDirectory(prefix="incremento-markdown-")
@@ -790,6 +796,8 @@ def export_markdown_document(addon_dir: str, profile: str, filename: str, format
         for index, code in enumerate(protected):
             text = text.replace(f"\x00{index}\x00", code)
         return (text.rstrip() + citation + "\n").encode("utf-8")
+    if capture.get("format") == "markdown":
+        freeze_webpage_math(soup)
     metadata = (f'<p><a href="{escape(source, quote=True)}">{escape(source)}</a><br>{escape(captured_at)}</p>'
                 if source else "")
     html = ('<!doctype html><html><head><meta charset="utf-8">'

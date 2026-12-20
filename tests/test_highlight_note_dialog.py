@@ -556,3 +556,31 @@ def test_modeless_annotation_editor_allows_reader_selection_and_keeps_failed_or_
     ''')], cwd=Path(__file__).resolve().parents[1],
         env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen'}, capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_selected_math_and_color_reopen_as_editable_source(tmp_path):
+    result = subprocess.run([sys.executable, '-c', dedent(r'''
+        import sys
+        sys.path.extend(['backend', 'frontend'])
+        from aqt.qt import QApplication, QColor
+        from frontend.highlight_note_dialog import HighlightNoteDialog
+        app = QApplication([])
+        dialog = HighlightNoteDialog(None, title='Note', excerpt='', current_note='x^2')
+        editor = dialog._editor
+        editor.selectAll()
+        editor.setTextColor(QColor('#cc3344'))
+        dialog._actions['math'].trigger()
+        assert dialog.note_text() == r'\(x^2\)'
+        html = dialog.note_html()
+        assert '<span style="color:#cc3344">' in html, html
+        other = HighlightNoteDialog(None, title='Note', excerpt='', current_note=dialog.note_text(), current_note_html=html)
+        assert other.note_html() == html
+        editor.clear()
+        editor.setTextColor(QColor('#4567ab'))
+        dialog._actions['math'].trigger()
+        editor.insertPlainText('y')
+        assert dialog.note_text() == r'\(y\)'
+        assert r'<span style="color:#4567ab">\(y\)</span>' in dialog.note_html(), dialog.note_html()
+    ''')], env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen', 'HOME': str(tmp_path)},
+        capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr

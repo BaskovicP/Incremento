@@ -6,12 +6,13 @@ from aqt.qt import QEvent, QObject, QSignalBlocker, QVBoxLayout
 class PdfFocusMode(QObject):
     """Keep the dock layout and WebEngine instance intact across focus changes.
 
-    Only the reader's content moves. The hidden dock retains its original split,
-    floating state and geometry, and Anki still owns both reviewer web views.
+    The hidden dock retains its original split, floating state and geometry.
+    Anki still owns both reviewer web views.
     The saved preference survives restarts; changing cards restores Anki's pane.
     """
 
-    def __init__(self, main_window, dock, view, *, enabled=False, save_preference=None, state_changed=None):
+    def __init__(self, main_window, dock, view, *, enabled=False, save_preference=None,
+                 state_changed=None, on_close=None):
         super().__init__(dock)
         self.main = main_window
         self.dock = dock
@@ -23,10 +24,10 @@ class PdfFocusMode(QObject):
         self._toolbar_was_hidden = False
         self.save_preference = save_preference
         self.state_changed = state_changed
+        self.on_close = on_close
         self.enabled = bool(enabled)
         self.available = False
-        # The toggle lives in the PDF's existing bottom toolbar. Moving the
-        # view itself avoids a second header consuming document height.
+        self._title_bar = None
         self.host = view
         dock.setWidget(self.host)
 
@@ -107,7 +108,16 @@ class PdfFocusMode(QObject):
         # clear the document identity, bridge nonce, progress or reading timer.
         with QSignalBlocker(self.dock):
             self.dock.setWidget(None)
-            self.host.setParent(web.parentWidget())
+            parent = web.parentWidget()
+            workspace = getattr(self.main, '_incremento_workspace_layouts', None)
+            if self._title_bar is None and workspace is not None:
+                workspace.enable_dragging()
+                self._title_bar = workspace._drag.create_focus_title_bar(self.dock, self._close)
+            if self._title_bar is not None:
+                self._title_bar.setParent(parent)
+                layout.insertWidget(layout.indexOf(web), self._title_bar)
+                self._title_bar.show()
+            self.host.setParent(parent)
             layout.insertWidget(layout.indexOf(web), self.host, 1)
             web.hide()
             self.dock.hide()
@@ -133,6 +143,10 @@ class PdfFocusMode(QObject):
         if getattr(self.main, "_incremento_document_focus", None) is self:
             self.main._incremento_document_focus = None
         with QSignalBlocker(self.dock):
+            if self._title_bar is not None:
+                self._layout.removeWidget(self._title_bar)
+                self._title_bar.hide()
+                self._title_bar.setParent(self.dock)
             self._layout.removeWidget(self.host)
             self.host.hide()
             self.dock.setWidget(self.host)
@@ -149,6 +163,13 @@ class PdfFocusMode(QObject):
         if reset:
             self.enabled = False
         self._notify()
+
+    def _close(self) -> None:
+        if self.dock.close():
+            self.stop()
+            # The hidden dock does not emit visibilityChanged on close.
+            if self.on_close is not None:
+                self.on_close()
 
     def is_visible(self) -> bool:
         return self.host.isVisible() if self.active else self.dock.isVisible()

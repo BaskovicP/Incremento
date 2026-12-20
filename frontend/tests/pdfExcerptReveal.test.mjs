@@ -16,3 +16,9 @@ test('locates only the exact excerpt across PDF text spans and whitespace', () =
   assert.deepEqual(matchExcerpt(['中文', '摘录'], '中文摘录'),
     {start: {part: 0, offset: 0}, end: {part: 1, offset: 2}});
 });
+
+test('Find selects the next occurrence even when it shares a text span with the first', () => {
+  assert.deepEqual(matchExcerpt(['one term, another term'], 'term', 1),
+    {start: {part: 0, offset: 18}, end: {part: 0, offset: 22}});
+  assert.equal(matchExcerpt(['aaaa'], 'aa', 2), null);
+});

@@ -63,6 +63,14 @@ export function annotationNoteTree(note, html) {
       stack.pop();
       continue;
     }
+    const color = /^<span style="color:(#[0-9a-f]{6})">$/.exec(token);
+    if (color) {
+      if (stack.length > 64) return null;
+      const node = {tag: 'span', color: color[1], children: []};
+      stack.at(-1).children.push(node);
+      stack.push(node);
+      continue;
+    }
     const opening = /^<(\w+)(?: href="([^"]*)")?(?: align="(left|center|right)")?>$/.exec(token);
     if (!opening || !tags.has(opening[1]) || stack.length > 64) return null;
     const tag = opening[1], node = {tag, children: []};

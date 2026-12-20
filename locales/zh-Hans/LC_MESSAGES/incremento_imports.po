@@ -1332,8 +1332,16 @@ msgid "reviewer_visibility_show_postpone"
 msgstr "显示推迟按钮"
 
 #. Reviewer menu and overlay
+msgid "reviewer_visibility_show_skip"
+msgstr "显示跳过按钮"
+
+#. Reviewer menu and overlay
 msgid "reviewer_visibility_show_extract"
 msgstr "显示提取按钮"
+
+#. Reviewer menu and overlay
+msgid "reviewer_visibility_card_type_hint"
+msgstr "{label}（{card_type}）"
 
 #. Reviewer menu and overlay
 msgid "reviewer_visibility_extract_label"
@@ -1465,6 +1473,16 @@ msgstr "网站打印布局（维基百科 PDF）"
 #. Webpage PDF export options
 msgid "imports_webpage_dynamic"
 msgstr "加载 JavaScript 添加的内容"
+
+#. Webpage PDF page-load time limit
+msgid "imports_webpage_load_limit"
+msgstr "页面加载时限（秒）"
+
+msgid "imports_webpage_load_limit_auto"
+msgstr "自动"
+
+msgid "imports_webpage_load_limit_help"
+msgstr "限制页面及图片的加载时间。自动模式在离线抓取时允许 45 秒，加载 JavaScript 内容时允许 90 秒。页面就绪后可提前开始导出。"
 
 #. Webpage PDF export options
 msgid "imports_webpage_browser_setup"
@@ -1694,3 +1712,27 @@ msgstr "已移除：{count}"
 #: frontend/webpage_snapshot_preview.py frontend/webpage_document_dialog.py
 msgid "imports_webpage_preview_failed"
 msgstr "无法读取预览。请重新捕获网页。"
+
+msgid "reviewer_hover_postpone"
+msgstr "暂时隐藏此主题，不评分。"
+
+msgid "reviewer_hover_skip"
+msgstr "暂时隐藏此卡片，稍后再显示。"
+
+msgid "reviewer_hover_more"
+msgstr "让 Incremento 更频繁地安排此主题"
+
+msgid "reviewer_hover_same"
+msgstr "保持此主题当前的复习频率"
+
+msgid "reviewer_hover_less"
+msgstr "让 Incremento 降低此主题的复习频率"
+
+msgid "reviewer_hover_fail"
+msgstr "记录为重来，并让 Anki 重新安排此卡片"
+
+msgid "reviewer_hover_pass"
+msgstr "记录为良好，并让 Anki 安排下次复习"
+
+msgid "hover_quick_tags"
+msgstr "将已保存的一组标签应用到所选笔记"

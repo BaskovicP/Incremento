@@ -261,3 +261,13 @@ def test_modeless_save_is_atomic_when_another_writer_changes_the_note_during_val
     assert store.update_highlight_note(root, 'One', 7, 'h', 'Stale draft', expected_note=('Original', '')) is None
     assert connection.execute(f'SELECT note, note_html FROM {module} WHERE id=?', ('h',)).fetchone() == (
         concurrent_note, concurrent_html)
+
+
+def test_text_color_preserves_only_hex_foreground_and_plain_tex():
+    from annotation_notes import normalize_note
+
+    tex = r'\(x^2\)'
+    html = f'<span style="color:#ab1234">{tex}</span>'
+    assert normalize_note(tex, html) == (tex, html)
+    for style in ('color:red', 'color:#123456;background:url(x)', 'color:#12345678'):
+        assert normalize_note(tex, f'<span style="{style}">{tex}</span>') == (tex, tex)

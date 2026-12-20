@@ -223,7 +223,7 @@ def bookshelf_measurements():
     names = {"_BookshelfEntry", "_DuplicateFingerprint", "_DuplicateMatches", "_normalized_bookshelf_duplicate_label",
         "_bookshelf_origin_label", "_bookshelf_metadata_title_label", "_duplicate_tokens",
         "_duplicate_trigrams", "_duplicate_fingerprint", "_duplicate_feature_weights",
-        "_weighted_duplicate_scores", "_duplicate_channel_matches", "_bookshelf_duplicate_matches"}
+        "_weighted_duplicate_overlap", "_duplicate_channel_matches", "_bookshelf_duplicate_matches"}
     assignments = {"_MANAGED_FILENAME_UUID_RE", "_VISIBLE_DUPLICATE_SUFFIX_RE", "_DUPLICATE_NOISE_TOKENS",
         "_MAX_DUPLICATE_FEATURE_BUCKET", "_MAX_EXACT_TITLE_BUCKET", "_GENERIC_PDF_METADATA_TITLES", "_KIND_PDF"}
     module = pure_source("frontend/pdf_bookshelf.py", names, assignments=assignments, extra={"Mapping": Mapping})

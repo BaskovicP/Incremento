@@ -31,9 +31,14 @@ def test_large_pdf_keeps_rendering_bounded_and_snapshot_crops_correct(tmp_path, 
             for number in range(1, 1748):
                 sheet = pdf.new_page(width=600, height=800)
                 sheet.insert_text((40, 40), f'Synthetic page {number}', fontsize=18)
+                if number == 1:
+                    sheet.insert_text((40, 70), 'Repeated search marker', fontsize=18)
+                    sheet.insert_text((40, 780), 'Repeated search marker', fontsize=18)
                 if number <= 12:
-                    image = pymupdf.Pixmap(pymupdf.csRGB, 1600, 1680,
-                        bytes((pixel * 37 + number) % 256 for pixel in range(256)) * 31500, False)
+                    width, height = (2560, 3300) if number == 2 else (1600, 1680)
+                    image = pymupdf.Pixmap(pymupdf.csRGB, width, height,
+                        bytes((pixel * 37 + number) % 256 for pixel in range(256)) * (width * height * 3 // 256),
+                        False)
                     sheet.insert_image(pymupdf.Rect(40, 180, 560, 760), pixmap=image)
                 sheet.draw_rect(pymupdf.Rect(270, 80, 330, 130), color=(1, 0, 0), fill=(1, 0, 0))
             pdf.save(target)
@@ -68,18 +73,21 @@ def test_large_pdf_keeps_rendering_bounded_and_snapshot_crops_correct(tmp_path, 
             page.goto('http://incremento.test/web/pdf_dock.html' + ('?reference=reader' if side else ''))
             page.wait_for_function('() => typeof window.' + ('incrementoReferenceStart' if side else 'incrementoPdfStart') + ' === "function"')
             page.evaluate("""({side, metadata}) => {
+                window.testReferenceCommands = [];
+                window.incrementoReferenceCommand = value => window.testReferenceCommands.push(value);
                 window.testCommands = []; window.pycmd = c => {
                     if (c.startsWith('incremento_pdf_range:')) {
                         window.testReadPdfRange(JSON.parse(c.slice('incremento_pdf_range:'.length)))
                             .then(reply => window.incrementoReceivePdfRange?.(reply));
                     } else window.testCommands.push(c);
                 };
-                window.testPages = new Map();
+                window.testPages = new Map(); window.testDocumentLoads = 0;
                 // PDF.js exports getters: clone them into writable properties
                 // so this instrumentation actually captures the library pages.
                 window.pdfjsLib = {...window.pdfjsLib};
                 const original = window.pdfjsLib.getDocument;
                 window.pdfjsLib.getDocument = options => {
+                    window.testDocumentLoads++;
                     const task = original(options);
                     task.promise.then(doc => {
                         const getPage = doc.getPage.bind(doc);
@@ -120,9 +128,7 @@ def test_large_pdf_keeps_rendering_bounded_and_snapshot_crops_correct(tmp_path, 
             canvas = page.locator('#pdf-canvas-wrapper > canvas:visible')
             geometry = canvas.evaluate('c => ({width: c.width, height: c.height, css: c.getBoundingClientRect().toJSON()})')
             assert geometry['width'] * geometry['height'] <= 8_000_000, geometry
-            # Fit Width now uses the layout viewport, independent of page height.
-            reader_width = page.evaluate('document.documentElement.clientWidth')
-            assert geometry['css']['width'] == reader_width * 4, geometry
+            assert geometry['css']['width'] == 600 * 4, geometry
             page.get_by_role('button', name='Annotate', exact=True).click()
             page.locator('button').filter(has_text='Snapshot').first.click()
             page.locator('[data-pdf-snapshot-overlay]').wait_for()
@@ -150,7 +156,7 @@ def test_large_pdf_keeps_rendering_bounded_and_snapshot_crops_correct(tmp_path, 
                 return {width: bitmap.width, height: bitmap.height,
                     pixel: [...ctx.getImageData(bitmap.width >> 1, bitmap.height >> 1, 1, 1).data]};
             }""")
-            assert capture['width'] < x2 - x1, 'Capture must use the bounded backing resolution'
+            assert abs(capture['width'] - 2 * (x2 - x1)) <= 2, 'The region is rendered at display density'
             assert capture['pixel'] == [255, 0, 0, 255], capture
 
             for number in [*range(2, 13), 1747, 1]:
@@ -158,6 +164,16 @@ def test_large_pdf_keeps_rendering_bounded_and_snapshot_crops_correct(tmp_path, 
                 page.evaluate('delta => window.incrementoPdfNav(delta)', number - current)
                 ready(number)
                 assert page.evaluate('number => testPages.has(number)', number)
+                if number == 2:
+                    assert page.evaluate("""() => {
+                        const sheet = testPages.get(2);
+                        return [...sheet._intentStates.values()].some(({operatorList}) =>
+                            operatorList.argsArray.some(args => {
+                                const id = args?.[0];
+                                const image = typeof id === 'string' && sheet.objs.has(id) && sheet.objs.get(id);
+                                return image?.width === 2560 && image?.height === 3300;
+                            }));
+                    }"""), 'The full-resolution scan must survive PDF.js image decoding'
                 surfaces = page.locator('#pdf-canvas-wrapper > canvas').evaluate_all('nodes => nodes.map(c => c.width * c.height)')
                 assert sum(surfaces) <= 8_000_000, surfaces
                 # Inspect actual PDF.js resources; the library's cleanup must
@@ -167,6 +183,37 @@ def test_large_pdf_keeps_rendering_bounded_and_snapshot_crops_correct(tmp_path, 
                 assert page.evaluate("""number => [...testPages.entries()].every(([n, p]) =>
                     p._intentStates.size === 0 || Math.abs(n - number) <= 5)""", number)
             expect(page.locator('#pdf-text-layer')).to_contain_text('Synthetic page 1')
+            zoom = page.get_by_role('textbox', name='Zoom', exact=True)
+            zoom.fill('72.5')
+            zoom.press('Enter')
+            page.wait_for_function("testCommands.includes('incremento_pdf_zoom:42:0.725')")
+            expect(zoom).to_have_value('72.5')
+            # Keep part of the 580 px page below the viewport so the search
+            # location can also exercise the reference pane's scroll ratio.
+            page.set_viewport_size({'width': 1400, 'height': 500})
+            page.get_by_role('button', name='Search', exact=True).click()
+            page.get_by_placeholder('Search this PDF').fill('Repeated search marker')
+            page.wait_for_function("""testCommands.includes(
+                'incremento_pdf_find:{"query":"Repeated search marker"}')""")
+            matches = {'query': 'Repeated search marker', 'jump': True, 'hits': [
+                {'page': 1, 'occurrence': 0}, {'page': 1, 'occurrence': 1},
+            ]}
+            page.evaluate('state => window.incrementoReceivePdfSearchState(state)', {**matches, 'activeIndex': 0})
+            reveal = page.locator('[data-inc-excerpt-reveal="1"]')
+            expect(reveal).to_have_count(1)
+            top = reveal.evaluate('e => parseFloat(e.style.top)')
+            page.get_by_role('button', name='Next', exact=True).click()
+            page.wait_for_function("""testCommands.includes('incremento_pdf_find_nav:{"direction":1}')""")
+            page.evaluate('state => window.incrementoReceivePdfSearchState(state)', {**matches, 'activeIndex': 1})
+            page.wait_for_function("""top => parseFloat(
+                document.querySelector('[data-inc-excerpt-reveal="1"]')?.style.top) > top + 300""", arg=top)
+            assert page.evaluate('testDocumentLoads') == 1
+            if side:
+                page.get_by_role('button', name='More', exact=True).click()
+                page.get_by_role('button', name='Copy Link to This Place', exact=True).click()
+                copied = page.evaluate('testReferenceCommands.at(-1)')
+                assert (copied['action'], copied['cardId'], copied['page']) == ('copy', 42, 1)
+                assert 0 < copied['scrollRatio'] <= 1
             browser.close()
     ''')
     result = subprocess.run(

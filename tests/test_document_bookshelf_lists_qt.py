@@ -9,6 +9,187 @@ from textwrap import dedent
 import pytest
 
 
+def test_reading_queue_reorders_and_rotates_across_bookshelf_visits(tmp_path):
+    script = dedent('''
+        import sys, types
+        from copy import deepcopy
+        from pathlib import Path
+        from aqt.qt import QApplication, QAbstractItemView, QModelIndex, Qt
+        package = types.ModuleType('incremento')
+        package.__path__ = [str(Path.cwd())]
+        sys.modules['incremento'] = package
+        from incremento.backend import paths
+        from incremento.frontend import pdf_bookshelf as shelf
+        app = QApplication([])
+        root = sys.argv[1]
+        paths.set_active_profile('Reading')
+        shelf.configured_priority_lower_is_more_important = lambda: True
+        shelf._bookshelf_source_path = lambda entry, **kw: entry.source_filename
+        saved = {}
+        def write_config(_package, config):
+            saved.update(deepcopy(config))
+        manager = types.SimpleNamespace(getConfig=lambda *_: deepcopy(saved), writeConfig=write_config)
+        shelf.mw = types.SimpleNamespace(addonManager=manager,
+            col=types.SimpleNamespace(media=types.SimpleNamespace(dir=lambda: root)))
+        entries = [shelf._BookshelfEntry('One', 1, 'PDF', source_filename='one.pdf'),
+                   shelf._BookshelfEntry('Two', 2, 'EPUB', source_filename='two.epub'),
+                   shelf._BookshelfEntry('Three', 3, 'PDF', source_filename='three.pdf')]
+        def open_shelf(**kwargs):
+            dialog = shelf._DocumentBookshelfDialog(addon_dir=root, entries=entries, **kwargs)
+            dialog.show()
+            app.processEvents()
+            return dialog
+        def order(dialog):
+            queue = dialog._queue_list
+            return [queue.item(i).data(Qt.ItemDataRole.UserRole).card_id for i in range(queue.count())]
+
+        dialog = open_shelf()
+        assert dialog._queue_panel.isHidden()
+        dialog._queue_button.click()
+        app.processEvents()
+        assert dialog._queue_panel.isVisible() and dialog._queue_panel.width() >= 240
+        for row in range(dialog._list.count()):
+            dialog._list.item(row).setSelected(True)
+        dialog._queue_add_button.click()
+        dialog._queue_add_button.click()
+        assert order(dialog) == [1, 3, 2]
+        queue = dialog._queue_list
+        assert queue.dragDropMode() == QAbstractItemView.DragDropMode.InternalMove
+        assert queue.model().moveRow(QModelIndex(), 2, QModelIndex(), 0)
+        app.processEvents()
+        dialog.reject()
+
+        dialog = open_shelf()
+        assert order(dialog) == [2, 1, 3]
+        dialog._search.setText('no matching title')
+        dialog._refresh()
+        assert dialog._list.count() == 0
+        dialog._study_card_cb.setChecked(True)
+        dialog._queue_next_button.click()
+        assert dialog.selected_card_id == 2
+        assert dialog.selected_card_type == 'EPUB'
+        assert not dialog.open_card_to_study
+        dialog.advance_reading_queue(2)
+
+        for expected in [1, 3, 2]:
+            dialog = open_shelf()
+            dialog._queue_next_button.click()
+            assert dialog.selected_card_id == expected
+            dialog.advance_reading_queue(expected)
+        dialog = open_shelf()
+        assert order(dialog) == [1, 3, 2]
+        dialog._queue_list.setCurrentRow(2)
+        dialog._queue_up_button.click()
+        assert order(dialog) == [1, 2, 3]
+        dialog._queue_down_button.click()
+        assert order(dialog) == [1, 3, 2]
+        dialog._queue_list.setCurrentRow(1)
+        dialog._queue_remove_button.click()
+        assert order(dialog) == [1, 2]
+        dialog.reject()
+
+        selector = open_shelf(selection_only=True)
+        assert not hasattr(selector, '_queue_button')
+        selector.reject()
+        paths.set_active_profile('Other')
+        dialog = open_shelf()
+        assert order(dialog) == []
+        assert not dialog._queue_next_button.isEnabled()
+        dialog.reject()
+    ''')
+    result = subprocess.run([sys.executable, "-c", script, str(tmp_path)],
+        cwd=Path(__file__).resolve().parents[1], env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+        capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_bookshelf_custom_list_moves_keep_filters_pinned_and_persist_per_profile(tmp_path):
+    script = dedent('''
+        import sys, types
+        from copy import deepcopy
+        from pathlib import Path
+        from aqt.qt import QApplication, QAbstractItemView, QModelIndex, Qt
+        package = types.ModuleType('incremento')
+        package.__path__ = [str(Path.cwd())]
+        sys.modules['incremento'] = package
+        from incremento.backend import document_lists, paths
+        from incremento.frontend import pdf_bookshelf as shelf
+        app = QApplication([])
+        root = sys.argv[1]
+        paths.set_active_profile('Reading')
+        stored = {}
+        writes = []
+        def write_config(_package, config):
+            writes.append(deepcopy(config))
+            stored.update(deepcopy(config))
+        manager = types.SimpleNamespace(getConfig=lambda *_: deepcopy(stored), writeConfig=write_config)
+        shelf.mw = types.SimpleNamespace(addonManager=manager,
+            col=types.SimpleNamespace(media=types.SimpleNamespace(dir=lambda: root)))
+        shelf.configured_priority_lower_is_more_important = lambda: True
+        alpha, middle, zulu = [document_lists.create_document_list(root, 'Reading', name)
+                               for name in ('Alpha', 'Middle', 'Zulu')]
+        entries = [shelf._BookshelfEntry('Book in Zulu', 1, 'PDF', source_filename='zulu.pdf',
+                                         list_ids=(zulu,)),
+                   shelf._BookshelfEntry('Unlisted book', 2, 'EPUB', source_filename='unlisted.epub')]
+        pinned = ['all', 'unlisted', 'no_reason']
+        def open_shelf():
+            dialog = shelf._DocumentBookshelfDialog(addon_dir=root, entries=entries)
+            dialog.show()
+            app.processEvents()
+            return dialog
+        def order(widget):
+            return [widget.item(row).data(Qt.ItemDataRole.UserRole) for row in range(widget.count())]
+        def move(widget, source, destination):
+            assert widget.model().moveRow(QModelIndex(), source, QModelIndex(), destination)
+            app.processEvents()
+
+        dialog = open_shelf()
+        widget = dialog._list_sidebar
+        assert order(widget) == pinned + [alpha, middle, zulu]
+        assert widget.dragDropMode() == QAbstractItemView.DragDropMode.InternalMove
+        for row in range(widget.count()):
+            flags = widget.item(row).flags()
+            assert bool(flags & Qt.ItemFlag.ItemIsDragEnabled) == (row >= len(pinned))
+            assert not flags & Qt.ItemFlag.ItemIsDropEnabled
+        widget.setCurrentRow(5)
+        move(widget, 5, 3)
+        assert order(widget) == pinned + [zulu, alpha, middle]
+        assert widget.currentItem().data(Qt.ItemDataRole.UserRole) == zulu
+        assert dialog._list.count() == 1
+        assert widget.currentItem().text() == 'Zulu  1'
+        assert len(writes) == 1
+        move(widget, 3, 0)
+        assert order(widget) == pinned + [zulu, alpha, middle]
+        assert len(writes) == 1
+        dialog.reject()
+
+        document_lists.rename_document_list(root, 'Reading', zulu, 'Renamed')
+        document_lists.delete_document_list(root, 'Reading', alpha)
+        added = document_lists.create_document_list(root, 'Reading', 'A new list')
+        dialog = open_shelf()
+        assert order(dialog._list_sidebar) == pinned + [zulu, middle, added]
+        assert dialog._list_sidebar.item(3).text() == 'Renamed  1'
+        dialog.reject()
+
+        paths.set_active_profile('Other')
+        other_zulu, other_alpha, other_middle = [document_lists.create_document_list(root, 'Other', name)
+                                                 for name in ('Zulu', 'Alpha', 'Middle')]
+        dialog = open_shelf()
+        assert order(dialog._list_sidebar) == pinned + [other_alpha, other_middle, other_zulu]
+        move(dialog._list_sidebar, 4, 3)
+        dialog.reject()
+
+        paths.set_active_profile('Reading')
+        dialog = open_shelf()
+        assert order(dialog._list_sidebar) == pinned + [zulu, middle, added]
+        dialog.reject()
+    ''')
+    result = subprocess.run([sys.executable, "-c", script, str(tmp_path)],
+        cwd=Path(__file__).resolve().parents[1], env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+        capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_typing_acquisition_source_does_not_rescan_lists_or_reason(tmp_path):
     # Source edits must do constant work, even with the maximum library size.
     script = dedent('''
@@ -68,6 +249,7 @@ def test_pdf_source_typing_uses_loaded_shortcuts_and_refreshes_bindings_on_setti
         aqt.mw = types.SimpleNamespace(col=types.SimpleNamespace(tags=types.SimpleNamespace(all=lambda: [])),
             addonManager=object(), taskman=types.SimpleNamespace(run_in_background=lambda *a, **kw: None))
         from incremento.frontend.pdf_dialog import AddPdfDialog
+        from incremento.frontend.qt_button_hints import configure_button_hover_help
         from incremento.frontend.settings_dialog import resolved_runtime_shortcuts
         dialog = AddPdfDialog(root, deck_names=['Topics'])
         source_pdf = str(Path(root) / 'synthetic.pdf')
@@ -124,8 +306,16 @@ def test_pdf_source_typing_uses_loaded_shortcuts_and_refreshes_bindings_on_setti
         assert triggered == [True, True]
         assert reads == []
         assert settings_action.shortcut() == QKeySequence('Alt+8')
+        # Retire both Python event filters before Qt tears down the application.
         app.removeEventFilter(shortcut_filter)
+        hover_filter = app._incremento_button_hover_help
+        app.removeEventFilter(hover_filter)
+        del app._incremento_button_hover_help
         dialog.reject()
+        dialog.deleteLater()
+        shortcut_filter.deleteLater()
+        hover_filter.deleteLater()
+        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     ''')
     result = subprocess.run([sys.executable, "-c", script, str(tmp_path)],
         cwd=Path(__file__).resolve().parents[1],
@@ -196,8 +386,12 @@ def test_bookshelf_groups_a_selection_without_replacing_notes_or_other_lists(tmp
             QMenu.exec = lambda menu, _position: menus.append(menu)
             dialog._show_context_menu(dialog._list.visualItemRect(items[1]).center())
             assert selected() == {1, 3}
-            assert len(menus[0].actions()) == 1
-            menus[0].actions()[0].trigger()
+            actions = {action.text(): action for action in menus[0].actions()}
+            delete_label = shelf.t('reader_delete_selected')
+            assert set(actions) == {shelf.t('reader_library_add_selected_to_list'),
+                                    shelf.t('imports_priority_title') + '…', delete_label}
+            assert not actions[delete_label].isEnabled()  # Fixture entries have no Anki notes.
+            actions[shelf.t('reader_library_add_selected_to_list')].trigger()
         assert len(pending) == 1
         assert library.load_document_library(root, 'Captured') == before
         (work, done), options = pending.pop()
@@ -409,7 +603,7 @@ def test_bookshelf_edits_shared_document_notes_filters_lists_and_keeps_import_dr
                  shelf._BookshelfEntry('An EPUB',3,'EPUB',source_filename='other.epub')]
         dialog=shelf._DocumentBookshelfDialog(addon_dir=root,entries=entries)
         editor=dialog._book_details
-        assert dialog._splitter.count()==3
+        assert dialog._splitter.count()==4  # Lists, covers, Details, and the collapsed reading queue.
         editor._reason.setPlainText('ChatGPT suggested it for biology.')
         editor._source.setText('A blog I liked')
         def choose_lists():

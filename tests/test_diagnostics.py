@@ -492,16 +492,26 @@ def test_search_and_pdf_focus_preferences_export_safe_behavior() -> None:
 
 @pytest.mark.parametrize('setting', [
     'pdf_controls_collapsed_by_profile', 'epub_controls_collapsed_by_profile',
+    'pdf_toolbar_by_profile',
     'study_layout_by_profile',
     'reader_default_highlight_color_by_profile',
+    'bookshelf_sort_by_profile',
 ])
-def test_reader_toolbar_profile_preferences_redact_all_profile_names(setting) -> None:
+def test_reader_profile_preferences_redact_all_profile_names(setting) -> None:
     snapshot = diagnostics.sanitize_config({setting: {
         'Alice Private Profile': {'main': True}, 'pdf_focus_mode': {'side': False},
     }})
     assert snapshot['settings'][setting]['redacted'] is True
     assert 'Alice Private Profile' not in json.dumps(snapshot)
     assert 'pdf_focus_mode' not in json.dumps(snapshot)
+
+
+@pytest.mark.parametrize('setting', ['bookshelf_reading_queue_by_profile', 'bookshelf_list_order_by_profile'])
+def test_bookshelf_order_diagnostics_redact_profile_names_and_ids(setting) -> None:
+    snapshot = diagnostics.sanitize_config({setting: {
+        'Alice Private Profile': [1771491223100], 'pdf_focus_mode': [1771491223200],
+    }}, {setting: {}})
+    assert snapshot['settings'][setting] == {'redacted': True, 'kind': 'private_value', 'count': 2}
 
 
 def test_search_provider_diagnostics_redact_private_values() -> None:

@@ -118,8 +118,60 @@ def test_profile_close_retires_pending_reference_load_before_ui_creation(workspa
     module.open_reference(7)
     pending = workspace.pending[0]
     module.reset_for_profile_switch()
-    pending.options["success"](({"card_id": 7}, 10))
+    pending.options["success"](({"card_id": 7}, 10, 1, 0))
     assert opened == []
+
+
+@pytest.mark.parametrize(
+    "saved_page, requested_page, maximum, expected",
+    [
+        pytest.param(17, None, None, (17, .65), id="resume-saved-position"),
+        pytest.param(None, None, None, (1, 0), id="unread-pdf"),
+        pytest.param(17, 3, None, (3, .2), id="explicit-link"),
+        pytest.param(17, None, 10, (10, 0), id="saved-page-beyond-reading-limit"),
+    ],
+)
+def test_open_pdf_window_restores_the_document_position(
+    workspace, monkeypatch, tmp_path, saved_page, requested_page, maximum, expected,
+):
+    from backend.pdf_manager import get_page, get_scroll_ratio, set_page, set_scroll_ratio
+
+    module = workspace.module
+    addon_dir = str(tmp_path)
+    root = tmp_path / "user_files" / "A" / "pdfs"
+    root.mkdir(parents=True)
+    (root / "book.pdf").write_bytes(b"%PDF-synthetic")
+    if saved_page is not None:
+        set_page(addon_dir, "A", 7, saved_page)
+        set_scroll_ratio(addon_dir, "A", 7, .65)
+    collection = SimpleNamespace(
+        get_card=lambda cid: SimpleNamespace(nid=4),
+        get_note=lambda nid: {"PDF_Filename": "book.pdf", "Title": "Synthetic book"},
+    )
+    module.mw.col = collection
+    monkeypatch.setattr(module, "_ADDON_DIR", addon_dir)
+    if maximum is not None:
+        monkeypatch.setattr(module, "get_pdf_daily_limit_status", lambda *args, **kwargs: {
+            "enabled": True, "enforcement_mode": "hard_stop", "allowed_max_page": maximum,
+        })
+    opened = []
+
+    def create_window(snapshot, **options):
+        opened.append((options["page"], options["scroll_ratio"]))
+        return SimpleNamespace(show=lambda: None)
+
+    monkeypatch.setattr(module, "ReferenceWindow", create_window)
+
+    if requested_page is None:
+        module.open_reference(7, new_window=True)
+    else:
+        module.open_reference(7, requested_page, scroll_ratio=.2, new_window=True)
+    pending = workspace.pending[0]
+    pending.options["success"](pending.options["op"](collection))
+
+    assert opened == [expected]
+    assert get_page(addon_dir, "A", 7) == (saved_page or 1)
+    assert get_scroll_ratio(addon_dir, "A", 7) == (.65 if saved_page else 0)
 
 
 def test_side_controls_choice_is_saved_immediately_before_the_pane_can_close(workspace):
@@ -147,7 +199,7 @@ def test_preview_request_does_not_cancel_a_pending_pinned_reader(workspace, monk
     module.open_reference(7, beside=True)
     module.open_reference(8, beside=False)
     for pending, cid in zip(workspace.pending, [7, 8]):
-        pending.options['success'](({'card_id': cid}, 10))
+        pending.options['success'](({'card_id': cid}, 10, 1, 0))
     assert opened == [7, 8]
 
 
@@ -242,7 +294,7 @@ def test_source_request_reuses_main_reader_before_considering_another_window(wor
     monkeypatch.setattr(module, '_reveal_open_source', lambda *args, **kwargs: reveal(*args, service=service, **kwargs))
     monkeypatch.setattr(module, 'ReferenceWindow', lambda *args, **kwargs: pytest.fail('Must reuse the left pane'))
     module.open_reference(7, 3, excerpt='Exact passage', reuse_source=True, beside=True)
-    workspace.pending.pop().options['success'](({'card_id': 7, 'filename': 'book.pdf'}, 10))
+    workspace.pending.pop().options['success'](({'card_id': 7, 'filename': 'book.pdf'}, 10, 3, 0))
     assert opened == [(7, 'book.pdf', 3, 1)]
     assert not module._windows
 
@@ -253,7 +305,7 @@ def test_source_preview_drops_result_after_the_collection_changes(workspace, mon
     monkeypatch.setattr(module, 'ReferenceWindow', lambda *args, **kwargs: opened.append(kwargs))
     module.open_reference(7)
     module.mw.col = object()
-    workspace.pending[0].options['success'](({'card_id': 7}, 10))
+    workspace.pending[0].options['success'](({'card_id': 7}, 10, 1, 0))
     assert not opened
 
 
@@ -359,17 +411,18 @@ def test_document_refresh_only_reaches_live_panes_for_that_profile_and_card(work
     assert calls == [(('A', 7, False), 'highlights')]
 
 
-def test_replaced_reader_file_reloads_all_live_matching_panes_with_their_own_positions(workspace):
+def test_replaced_reader_file_refreshes_all_live_matching_panes_without_navigating(workspace):
     from pdf_reader_state import PdfReaderState
     calls = []
     for profile, cid, closed, page in [('A', 7, False, 3), ('A', 7, False, 9), ('A', 8, False, 1), ('B', 7, False, 2), ('A', 7, True, 4)]:
         state = PdfReaderState(profile, cid, 'book.pdf', closed=closed, page=page)
         workspace.module._windows.append(SimpleNamespace(state=state,
             reader=SimpleNamespace(refresh=lambda *_: None),
-            reload_reader=lambda result, state=state: calls.append((state.profile, state.card_id, state.page, result))))
+            reload_reader=lambda result, state=state, **kwargs: calls.append(
+                (state.profile, state.card_id, state.page, result, kwargs))))
     result = {'reader_path': '/unused/reader.pdf', 'reader_changed': True}
     workspace.module.refresh_reference_readers('A', 7, 'highlights', annotation_result=result)
-    assert calls == [('A', 7, 3, result), ('A', 7, 9, result)]
+    assert calls == [('A', 7, 3, result, {'refresh': True}), ('A', 7, 9, result, {'refresh': True})]
 
 
 def test_delayed_snapshot_uses_the_captured_page_for_its_citation(workspace, monkeypatch):
@@ -429,6 +482,28 @@ def test_side_context_copy_preserves_clicked_scroll_and_its_own_printed_label(wo
     assert 'v' in copied[0][1]
 
 
+def test_side_context_copy_preserves_a_long_unicode_passage(workspace, monkeypatch):
+    from pdf_reader_state import PdfReaderState
+    from reader_links import reader_anchor_command_from_html
+    module, copied = workspace.module, []
+    window = module.ReferenceWindow.__new__(module.ReferenceWindow)
+    window.state = PdfReaderState('A', 7, 'book.pdf', page=3)
+    monkeypatch.setattr(module, 'set_reader_anchor_clipboard', lambda *args: copied.append(args) or True)
+    monkeypatch.setattr(module, 'resolve_pdf_reference', lambda *args: {
+        'filename': 'book.pdf', 'path': '/unused/book.pdf', 'title': 'Side book'})
+    monkeypatch.setattr(module, 'get_pdf_daily_limit_status', lambda *a, **kw: {})
+    passage = {'quote': '讀' * 2000, 'prefix': '前' * 160, 'suffix': '後' * 160,
+               'rects': [[.112345678, .212345678, .112345678, .112345678]] * 64}
+    window.command('copy', {'cardId': 7, 'page': 2, 'scrollRatio': .7, 'passage': passage})
+    op = workspace.pending[0].options
+    op['success'](op['op'](object()))
+    command = reader_anchor_command_from_html(copied[0][0])
+    assert command is not None
+    assert json.loads(command.split(':', 1)[1]) == {
+        'card_id': 7, 'filename': 'book.pdf', 'page': 2, 'scroll_ratio': .7, 'passage': passage,
+    }
+
+
 def test_independent_pdf_requests_both_open_and_survive_later_previews(workspace, monkeypatch):
     module = workspace.module
     opened = []
@@ -448,12 +523,12 @@ def test_independent_pdf_requests_both_open_and_survive_later_previews(workspace
     module.open_reference(7, new_window=True)
     module.open_reference(8, new_window=True)
     # Reverse completion order must not discard either explicit window.
-    workspace.pending[1].options['success'](({'card_id': 8}, 10))
-    workspace.pending[0].options['success'](({'card_id': 7}, 10))
+    workspace.pending[1].options['success'](({'card_id': 8}, 10, 1, 0))
+    workspace.pending[0].options['success'](({'card_id': 7}, 10, 1, 0))
     module.open_reference(9)
-    workspace.pending[2].options['success'](({'card_id': 9}, 10))
+    workspace.pending[2].options['success'](({'card_id': 9}, 10, 1, 0))
     module.open_reference(10)
-    workspace.pending[3].options['success'](({'card_id': 10}, 10))
+    workspace.pending[3].options['success'](({'card_id': 10}, 10, 1, 0))
     assert [(w.card_id, w.closed) for w in opened] == [(8, False), (7, False), (9, True), (10, False)]
     module.reset_for_profile_switch()
     assert module._windows == []
@@ -470,7 +545,7 @@ def test_pending_pdf_windows_are_bounded_and_profile_close_cancels_all(workspace
     assert messages
     module.reset_for_profile_switch()
     for pending in workspace.pending:
-        pending.options['success'](({'card_id': 7}, 10))
+        pending.options['success'](({'card_id': 7}, 10, 1, 0))
     assert opened == []
     module.open_reference(7, new_window=True)
     assert len(workspace.pending) == 9, 'Closing the profile releases pending reservations'
@@ -485,5 +560,5 @@ def test_grouped_source_reveal_can_reuse_a_reader_at_the_tab_limit(workspace, mo
     monkeypatch.setattr(module, '_reveal_open_source', lambda *a, **kw: revealed.append(a) or True)
     module.open_reference(7, 3, reuse_source=True)
     assert len(workspace.pending) == 1, 'Reusing an open source does not need another reader slot'
-    workspace.pending[0].options['success'](({'card_id': 7}, 10))
+    workspace.pending[0].options['success'](({'card_id': 7}, 10, 3, 0))
     assert len(revealed) == 1 and not module._pending_windows

@@ -97,22 +97,25 @@ class SharedPdfReader:
             if error:
                 s.tooltip(s.sync_error_text(error))
             else:
-                self.refresh('highlights')
-                if s.current_pdf_card_id() == self.state.card_id:
-                    s._push_pdf_highlights(self.state.card_id)
-                # Reopen this view with the annotation-free PDF rendering copy,
-                # retaining its transient position (not the main pane's page).
+                card_id = self.state.card_id
+                main_open = s.current_pdf_card_id() == card_id
                 if result.get('reader_changed'):
-                    if s.current_pdf_card_id() == self.state.card_id:
+                    # Each pane swaps its own painted page and shared highlights together.
+                    if main_open:
                         s._reload_current_pdf_annotations(result)
                     else:
-                        s._refresh_reference_pdf_state(self.state.card_id, 'highlights', annotation_result=result)
-                elif result.get('reader_path') and (result.get('appearance_changed')
-                        or getattr(self.owner, '_reader_path', None) != result['reader_path']):
-                    self.owner.reload_reader(result)
-                if (not result.get('reader_changed') and result.get('appearance_changed')
-                        and s.current_pdf_card_id() == self.state.card_id):
-                    s._reload_current_pdf_annotations(result)
+                        s._refresh_reference_pdf_state(card_id, 'highlights', annotation_result=result)
+                else:
+                    reader_path, appearance_changed = result.get('reader_path'), result.get('appearance_changed')
+                    if reader_path and (appearance_changed or getattr(self.owner, '_reader_path', None) != reader_path):
+                        self.owner.reload_reader(result, refresh=True)
+                    else:
+                        self.refresh('highlights')
+                    if main_open:
+                        if appearance_changed:
+                            s._reload_current_pdf_annotations(result)
+                        else:
+                            s._push_pdf_highlights(card_id)
             if callback:
                 callback(result, error)
         s._annotation_queue.request(s._ADDON_DIR, self.state.profile, self.state.card_id,
@@ -143,10 +146,12 @@ class SharedPdfReader:
                 return tracker.receive(data)
             return False
         if name in ('incremento_pdf_nav', 'incremento_pdf_zoom'):
-            cid, value = raw.split(':')
+            cid, value, *options = raw.split(':')
             if int(cid) != state.card_id:
                 return False
             if name.endswith('_nav'):
+                if options not in ([], ['find']):
+                    return False
                 page = int(value)
                 if not self.page_allowed(page):
                     return False
@@ -154,6 +159,8 @@ class SharedPdfReader:
                 state.page, state.scroll_ratio = page, 0
                 self.owner.command('position')
             else:
+                if options:
+                    return False
                 zoom = float(value)
                 if not math.isfinite(zoom) or not .25 <= zoom <= 4:
                     return False
@@ -372,22 +379,19 @@ class SharedPdfReader:
             from latest_query import LatestQuery
         from aqt.operations import QueryOp
         self.search_generation += 1
+        self.search = {'query': query, 'hits': [], 'activeIndex': -1}
+        self.reply('incrementoReceivePdfSearchState', {**self.search, 'pending': bool(query.strip())})
+        if not query.strip():
+            if self._find_queries is not None:
+                self._find_queries.invalidate()
+            return
         def current(request):
             return self.current() and request['generation'] == self.search_generation
         def dispatch(ticket, success, failure, progress):
             request = ticket.payload
             def work(col):
-                try:
-                    from ..backend.db import CompiledSearch
-                except ImportError:
-                    from db import CompiledSearch
-                s, text = self.service, request['query'].strip()
-                compiled = CompiledSearch(text, cancel=ticket.cancel)
-                rows = s.search_pdf_text_index_for_card(s._ADDON_DIR, request['profile'],
-                    request['cid'], compiled, limit=250) if text else []
-                return [{'page': page, 'excerpt': s._pdf_search_snippet(body, text, max_len=260),
-                         'snippet': s._pdf_search_snippet(body, text)} for page, body in rows
-                        if page <= request['maximum']]
+                return self.service.current_card_pdf_search_hits(request['cid'], request['query'],
+                    profile=request['profile'], cancel=ticket.cancel, max_page=request['maximum'])
             QueryOp(parent=self.owner, op=work, success=success).failure(failure).run_in_background()
         def publish(request, hits):
             self.search = {'query': request['query'], 'hits': hits, 'activeIndex': 0 if hits else -1}
@@ -398,14 +402,12 @@ class SharedPdfReader:
         self._find_queries.submit({'query': query, 'generation': self.search_generation,
             'profile': self.state.profile, 'cid': self.state.card_id, 'maximum': self.state.max_page})
 
-    def jump_to_search_hit(self):
+    def jump_to_search_hit(self, *, replace_query=False):
         if not self.current():
             return
         hits, index = self.search['hits'], self.search['activeIndex']
-        if hits and 0 <= index < len(hits):
-            delta = hits[index]['page'] - self.state.page
-            self.owner.page.runJavaScript(f'window.incrementoPdfNav?.({delta});')
-        self.reply('incrementoReceivePdfSearchState', self.search)
+        self.reply('incrementoReceivePdfSearchState',
+            {**self.search, 'jump': 0 <= index < len(hits), 'replaceQuery': replace_query})
 
     def search_dialog(self):
         self.search_generation += 1
@@ -423,19 +425,11 @@ class SharedPdfReader:
             if self.current() and 0 <= index < len(results) and results[index] == hit:
                 self.search_generation += 1
                 self.search = {'query': query, 'hits': list(results), 'activeIndex': index}
-                self.jump_to_search_hit()
+                self.jump_to_search_hit(replace_query=True)
                 return True
             return False
         def hits(query, *, cancel=None):
-            try:
-                from ..backend.db import CompiledSearch
-            except ImportError:
-                from db import CompiledSearch
-            compiled = CompiledSearch(query[:200], cancel=cancel)
-            rows = service.search_pdf_text_index_for_card(service._ADDON_DIR, profile, cid, compiled, limit=250)
-            return [{'page': page, 'snippet': service._pdf_search_snippet(text, query),
-                     'excerpt': service._pdf_search_snippet(text, query, max_len=260)}
-                    for page, text in rows if page <= maximum]
+            return service.current_card_pdf_search_hits(cid, query, profile=profile, cancel=cancel, max_page=maximum)
         dialog = _CurrentDocumentSearchDialog(self.owner, document_kind='pdf',
             document_label=self.owner.windowTitle(), initial_query=self.search['query'],
             search_hits_fn=hits, open_hit_fn=jump, open_search_all_fn=lambda query: None,

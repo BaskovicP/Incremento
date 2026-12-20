@@ -47,3 +47,8 @@ class DocumentQuery:
         self.timer.stop()
         self._pending = None
         self._queries.close()
+
+    def cancel(self):
+        self.timer.stop()
+        self._pending = None
+        self._queries.invalidate()

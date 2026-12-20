@@ -1,5 +1,6 @@
 import re
 import types
+from threading import Event
 
 import media_review
 import pytest
@@ -29,6 +30,7 @@ class _FakeCollection:
         self.note_queries = []
         self.card_queries = []
         self.decks = types.SimpleNamespace(by_name=lambda _name: None)
+        self.db = types.SimpleNamespace(list=lambda *_: [])
 
     def find_notes(self, query):
         self.note_queries.append(query)
@@ -219,6 +221,20 @@ def test_live_attachment_ids_skip_review_classification_and_missing_cards(monkey
     assert not any(query.startswith("cid:") for query in col.card_queries)
 
 
+def test_deletion_attachment_preview_propagates_source_read_failures(monkeypatch):
+    def unreadable(*_args):
+        raise OSError("Attachment store is unavailable")
+
+    monkeypatch.setattr(media_review, "get_knowledge_tree_nodes", lambda *_args: [])
+    monkeypatch.setattr(media_review, "get_pdf_document_source_rows", unreadable)
+
+    with pytest.raises(OSError, match="Attachment store is unavailable"):
+        media_review.inspect_document_attachments(
+            "/unused", "Profile", [(500, "pdf")], col=_FakeCollection(),
+            topic_classifier=object(), cancelled=Event(),
+        )
+
+
 @pytest.mark.parametrize("addon,profile", [("/other", "A"), ("/unused", "B")])
 def test_attachment_tree_snapshot_cannot_be_reused_for_another_profile(monkeypatch, addon, profile):
     monkeypatch.setattr(media_review, "get_knowledge_tree_nodes",
@@ -395,6 +411,7 @@ def test_filters_topic_item_scope_position_due_and_limit_with_exclusion_counts()
     assert selection["topic_count"] == 1
     assert selection["item_count"] == 0
     assert selection["exclusions"] == {
+        "reminder_blocked_deck": 0,
         "suspended": 1,
         "buried": 0,
         "filtered": 0,
@@ -457,6 +474,71 @@ def test_include_filtered_option_admits_filtered_cards_and_reports_the_move():
     assert included["selected_filtered_count"] == 1
     assert included["exclusions"]["filtered"] == 0
     assert included["include_filtered"] is True
+
+
+def test_reminder_rechecks_home_due_before_limit_and_other_deck_release(tmp_path, monkeypatch):
+    cards = {
+        1: _card(1, 101, due=0),
+        2: _card(2, 102, due=-100, did=8, odid=1),
+        3: _card(3, 103, due=-101, did=9, odid=1),
+        4: _card(4, 104, due=3),
+    }
+    cards[2].odue, cards[3].odue = 0, 5
+    col = _FakeCollection(cards=cards)
+    monkeypatch.setattr(media_review, "get_knowledge_tree_nodes", lambda *_: [])
+    kwargs = dict(col=col, linked_card_ids=list(cards), include_tree_descendants=False)
+    rows = media_review.inspect_linked_media_review_rows(str(tmp_path), "Synthetic", 55, **kwargs)
+    summary = media_review.select_linked_media_review_rows(rows, reschedule=False, include_filtered=True, limit=1)
+    assert summary["card_ids"] == [3]
+    assert [(row["card_id"], row["exclusion_reason"]) for row in summary["excluded_rows"]] == [
+        (1, "reminder_home_due_zero"), (2, "reminder_home_due_zero"), (4, "limit"),
+    ]
+    assert [deck["deck_id"] for deck in summary["filtered_decks"]] == [9]
+    assert media_review.linked_media_review_card_ids(
+        str(tmp_path), "Synthetic", 55, **kwargs, include_filtered=True, reschedule=False, limit=1,
+    ) == [3]
+    assert media_review.linked_media_review_card_ids(
+        str(tmp_path), "Synthetic", 55, **kwargs, include_filtered=True, reschedule=True,
+    ) == [1, 2, 3, 4]
+
+
+def test_reminder_inspection_protects_a_pending_retry_in_either_affected_deck(tmp_path):
+    from tests.test_mcp_anki import native
+
+    native(tmp_path, """
+        from backend import media_review
+        _, home_card = seed("Home")
+        _, movable = seed("Movable")
+        _, retry = seed("Unrelated pending preview")
+        foreign = col.decks.new_filtered("Foreign")
+        for cid, did, odid, due, odue, queue in (
+            (home_card, 1, 0, 6, 0, 2),
+            (movable, foreign, 1, -2, 7, 2),
+            (retry, foreign, 1, 172800, 0, 4),
+        ):
+            card = col.get_card(cid)
+            card.did, card.odid, card.due, card.odue = did, odid, due, odue
+            card.type, card.queue = 2, queue
+            col.update_card(card)
+        kwargs = dict(col=col, media_kind='pdf', linked_card_ids=[movable, home_card],
+                      include_tree_descendants=False, topic_classifier=lambda _card: False)
+        def select(target, reschedule):
+            return media_review.linked_media_review_card_ids(
+                str(root), 'A', 123, **kwargs, target_deck_name=target,
+                include_filtered=True, reschedule=reschedule,
+            )
+        assert select('Other destination', False) == [home_card]
+        assert select('Foreign', False) == []
+        assert select('Other destination', True) == [home_card]
+        assert select('Foreign', True) == []
+        rows = media_review.inspect_linked_media_review_rows(
+            str(root), 'A', 123, **kwargs, target_deck_name='Foreign',
+        )
+        summary = media_review.select_linked_media_review_rows(rows, reschedule=False)
+        assert summary['exclusions']['reminder_blocked_deck'] == 2
+        original = col.get_card(retry)
+        assert original.did == foreign and original.due == 172800 and original.odue == 0
+    """)
 
 
 def test_selection_returns_inspectable_excluded_rows_and_exact_filtered_decks():
@@ -599,3 +681,20 @@ def test_epub_position_is_recovered_from_exact_anchor_link():
     )
 
     assert media_review._media_position_from_note(note, "epub", 321) == 3
+
+
+def test_review_up_to_current_page_includes_legacy_pdf_link_for_this_document(monkeypatch):
+    note = _FakeNote("321", fields=[
+        "incremento_open_pdf:987:99",
+        "<a onclick=\"pycmd('incremento_open_pdf:321:3')\">Page 3</a>",
+    ])
+    col = _FakeCollection(notes={70: note}, cards={701: _card(701, 70)}, metadata_note_ids=[70])
+    monkeypatch.setattr(media_review, "get_knowledge_tree_nodes", lambda *_args: [])
+    monkeypatch.setattr(media_review, "get_pdf_document_source_rows", lambda *_args: [])
+
+    ids = media_review.linked_media_review_card_ids(
+        "/addon", "Profile", 321, col=col, media_kind="pdf",
+        media_range="to_current", current_position=3, topic_classifier=object(),
+    )
+
+    assert ids == [701]

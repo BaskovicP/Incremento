@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import sqlite3
 import threading
 from dataclasses import dataclass
 from html import escape, unescape
@@ -27,11 +28,11 @@ from PyQt6.QtCore import QTimer, QUrl
 
 try:
     from .latest_query import LatestQuery
-    from .search_all_results import AnnotationPreview, run_search, _document_result_url, _highlight_result_url
+    from .search_all_results import AnnotationPreview, run_search
     from .search_all_preview import PREVIEW_CONTEXT_CHARS, annotation_source_html, annotation_note_html
 except ImportError:
     from latest_query import LatestQuery  # type: ignore
-    from search_all_results import AnnotationPreview, run_search, _document_result_url, _highlight_result_url  # type: ignore
+    from search_all_results import AnnotationPreview, run_search  # type: ignore
     from search_all_preview import PREVIEW_CONTEXT_CHARS, annotation_source_html, annotation_note_html  # type: ignore
 
 try:
@@ -47,6 +48,7 @@ except ImportError:
 try:
     from ..backend.activity_log import (
         cancel_activity,
+        detach_activity_callbacks,
         fail_activity,
         finish_activity,
         start_activity,
@@ -55,6 +57,7 @@ try:
 except ImportError:
     from activity_log import (  # type: ignore
         cancel_activity,
+        detach_activity_callbacks,
         fail_activity,
         finish_activity,
         start_activity,
@@ -69,11 +72,11 @@ try:
     from ..backend.pdf_search import PdfIndexDocument, prepare_pdf_index_documents
     from ..backend.search_indexer import index_pdf_documents
     from ..backend.search_repository import (
+        annotation_preview_markup,
         epub_section_text,
         pdf_candidate_card_ids,
         pdf_page_text,
     )
-    from ..backend.epub_manager import EPUB_NOTE_TYPE, load_epub_metadata
     from ..backend.pdf_manager import PDF_NOTE_TYPE
 except ImportError:
     from db import (  # type: ignore
@@ -83,11 +86,11 @@ except ImportError:
     from pdf_search import PdfIndexDocument, prepare_pdf_index_documents
     from search_indexer import index_pdf_documents  # type: ignore
     from search_repository import (  # type: ignore
+        annotation_preview_markup,
         epub_section_text,
         pdf_candidate_card_ids,
         pdf_page_text,
     )
-    from epub_manager import EPUB_NOTE_TYPE, load_epub_metadata  # type: ignore
     from pdf_manager import PDF_NOTE_TYPE  # type: ignore
 
 
@@ -585,10 +588,15 @@ class _SearchAllDialog(QDialog):
         self._closed = True
         self._search_debounce.stop()
         self._search_query.close()
+        self._pdf_index_generation += 1
         # Do not mutate the profile-close callback list while it is iterating.
-        QTimer.singleShot(0, self._remove_search_hooks)
+        # A QObject-bound timer callback may be discarded when Qt deletes the dialog.
+        QTimer.singleShot(0, lambda: self._remove_search_hooks())
         if self._pdf_index_running:
             self._cancel_pdf_index()
+        if self._pdf_index_activity_id:
+            detach_activity_callbacks(self._pdf_index_activity_id)
+        self._highlight_previews.clear()
 
     def _remove_search_hooks(self) -> None:
         self._hooks.operation_did_execute.remove(self._on_collection_changed)
@@ -883,16 +891,18 @@ class _SearchAllDialog(QDialog):
 
     def _highlight_terms(self, text: str, q: str) -> str:
         """Return HTML-escaped text with query tokens wrapped in <mark>."""
-        out = escape(text)
-        if not q:
-            return out
-        for tok in split_search_terms(q):
-            out = re.sub(
-                rf"(?i)\b({re.escape(escape(tok))}\w*)",
-                r"<mark style='background:#ffe08a'>\1</mark>",
-                out,
-            )
-        return out
+        terms = tuple(dict.fromkeys(split_search_terms(q)))
+        if not terms:
+            return escape(text)
+        parts = []
+        start = 0
+        for match in re.finditer(r"\w+", text):
+            if match.group().casefold().startswith(terms):
+                parts.append(escape(text[start:match.start()]))
+                parts.append(f"<mark style='background:#ffe08a'>{escape(match.group())}</mark>")
+                start = match.end()
+        parts.append(escape(text[start:]))
+        return "".join(parts)
 
     def _preview_highlight(self, target: _DocumentPreviewTarget) -> None:
         if target.media == "pdf":
@@ -907,9 +917,17 @@ class _SearchAllDialog(QDialog):
             else f"<i style='color:#aaa'>{escape(t('search_all_no_highlight_text'))}</i>"
         )
         if target.annotation is not None:
-            if target.annotation.note_html:
-                body = annotation_note_html(target.annotation.note, target.annotation.note_html,
-                                            lambda text: self._highlight_terms(text, target.query))
+            if target.annotation.markup_id:
+                try:
+                    markup = annotation_preview_markup(
+                        self._addon_dir, self._profile, target.media, target.card_id,
+                        target.annotation.markup_id, target.annotation.note,
+                    )
+                except (sqlite3.Error, OSError, RuntimeError):
+                    markup = ""
+                if markup:
+                    body = annotation_note_html(target.annotation.note, markup,
+                                                lambda text: self._highlight_terms(text, target.query))
             try:
                 if target.media == "pdf":
                     page_text = pdf_page_text(self._addon_dir, self._profile, target.card_id, target.position,

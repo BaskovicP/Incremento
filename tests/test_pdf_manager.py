@@ -432,7 +432,7 @@ class TestAddPdfCard:
             enforcement_mode="warning",
         )
 
-    def test_uses_visible_duplicate_suffix_when_title_collides(self):
+    def test_uses_visible_duplicate_suffix_when_title_collides(self, tmp_path):
         col = MagicMock()
         first_note = MagicMock()
         first_note.id = 999
@@ -449,7 +449,7 @@ class TestAddPdfCard:
              patch("pdf_manager.render_pdf_cover_media", return_value="stored-cover.png"), \
              patch("pdf_manager.extract_pdf_pages_text", return_value=["page one"]), \
              patch("pdf_manager.replace_pdf_text_index", return_value=None):
-            result = pdf_manager.add_pdf_card("/tmp/incremento-test", col, "/tmp/source.pdf", "Guide")
+            result = pdf_manager.add_pdf_card(str(tmp_path), col, "/tmp/source.pdf", "Guide")
 
         assert result == 12345
         setitem_calls = second_note.__setitem__.call_args_list
@@ -462,7 +462,7 @@ class TestAddPdfCard:
             for c in setitem_calls
         )
 
-    def test_persists_pdf_daily_limit_settings_after_create(self):
+    def test_persists_pdf_daily_limit_settings_after_create(self, tmp_path):
         col = MagicMock()
         note = MagicMock()
         note.id = 999
@@ -479,7 +479,7 @@ class TestAddPdfCard:
              patch("pdf_manager.replace_pdf_text_index", return_value=None), \
              patch("pdf_manager.save_pdf_daily_limit_settings") as save_limit:
             pdf_manager.add_pdf_card(
-                "/tmp/incremento-test",
+                str(tmp_path),
                 col,
                 "/tmp/source.pdf",
                 "Guide",
@@ -488,7 +488,7 @@ class TestAddPdfCard:
             )
 
         save_limit.assert_called_once_with(
-            "/tmp/incremento-test",
+            str(tmp_path),
             pdf_manager._paths.get_active_profile(),
             12345,
             enabled=True,
@@ -1004,6 +1004,12 @@ class TestPdfScrollRatio:
 
         pdf_manager.set_scroll_ratio(self.addon_dir, "TestProfile", card_id=16, scroll_ratio=-2)
         assert pdf_manager.get_scroll_ratio(self.addon_dir, "TestProfile", card_id=16) == 0.0
+
+    def test_fractional_fit_width_zoom_can_be_restored_at_the_same_scale(self):
+        scale = 350 / 600
+        pdf_manager.set_zoom(self.addon_dir, "TestProfile", card_id=17, zoom=scale)
+
+        assert pdf_manager.get_zoom(self.addon_dir, "TestProfile", card_id=17) == scale
 
     def test_updating_scroll_preserves_page_zoom_and_read_state(self):
         pdf_manager.set_page(self.addon_dir, "TestProfile", card_id=17, page=9)

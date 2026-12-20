@@ -769,7 +769,7 @@ def test_stored_writing_title_uses_visible_duplicate_suffix():
     assert _stored_writing_title("Repeated Title", 2) == "Repeated Title [3]"
 
 
-def test_add_writing_card_uses_visible_duplicate_title(monkeypatch):
+def test_add_writing_card_uses_visible_duplicate_title(monkeypatch, tmp_path):
     class FakeNote(dict):
         def __init__(self):
             super().__init__()
@@ -798,7 +798,7 @@ def test_add_writing_card_uses_visible_duplicate_title(monkeypatch):
     monkeypatch.setattr("writing_manager.ensure_writing_file", lambda *_args, **_kwargs: "/tmp/example.md")
 
     card_id = add_writing_card(
-        "/tmp/incremento-test",
+        str(tmp_path),
         col,
         "Repeated Title",
         deck_name="Topics",

@@ -36,6 +36,27 @@ def test_find_text_matches_can_match_expanded_ligature_as_original_character():
     assert matches == [database_entries_dialog.TextMatch(7, 10)]
 
 
+def test_partial_expansion_matches_visit_each_visible_character_once():
+    assert database_entries_dialog.find_text_matches("ßsß", "s") == [
+        database_entries_dialog.TextMatch(0, 1),
+        database_entries_dialog.TextMatch(1, 2),
+        database_entries_dialog.TextMatch(2, 3),
+    ]
+
+
+def test_casefolding_keeps_distinct_overlapping_ranges_including_partial_expansions():
+    assert database_entries_dialog.find_text_matches("ßsß", "ss") == [
+        database_entries_dialog.TextMatch(0, 1),
+        database_entries_dialog.TextMatch(0, 2),
+        database_entries_dialog.TextMatch(1, 3),
+        database_entries_dialog.TextMatch(2, 3),
+    ]
+    assert database_entries_dialog.find_text_matches("sss", "ß") == [
+        database_entries_dialog.TextMatch(0, 2),
+        database_entries_dialog.TextMatch(1, 3),
+    ]
+
+
 def test_normalize_plain_text_for_qt_collapses_crlf_to_single_newline():
     assert database_entries_dialog.normalize_plain_text_for_qt("a\r\nb\rc") == "a\nb\nc"
 

@@ -1,4 +1,5 @@
 import {createPdfByteRangeTransport} from './pdfByteRanges.mjs';
+import {PDF_IMAGE_CANVAS_BYTES} from './pdfRenderBudget.mjs';
 
 export function referenceActionLocation(requested, rendered) {
   if (!rendered || rendered.page !== requested.page || rendered.zoom !== requested.zoom
@@ -79,7 +80,7 @@ export function createReferenceReader(onChange = () => {}) {
         () => {try {task?.destroy()?.catch?.(() => {});} catch (_) {}}) : null;
       task = lib.getDocument({...(range ? {range, rangeChunkSize: byteSource.chunkSize,
         disableAutoFetch: true, disableStream: true} : {url}), isEvalSupported: false,
-        canvasMaxAreaInBytes: 32 * 1024 * 1024});
+        canvasMaxAreaInBytes: PDF_IMAGE_CANVAS_BYTES});
       try {
         const loaded = await task.promise;
         if (closed || token !== generation) {loaded.destroy()?.catch?.(() => {}); return;}

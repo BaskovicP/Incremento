@@ -6,6 +6,7 @@ import {
   installPrecisePdfSelectionDrag,
   movePdfSelectionEndpoint,
   observePdfTextSelection,
+  pdfSelectionMarkPosition,
 } from '../src/pdfSelection.mjs';
 
 function selectionHarness() {
@@ -552,4 +553,40 @@ test('temporary PDF selection pins stay hidden after clicking away from the sele
     delete globalThis.__pdfSelectionTestRects;
     delete globalThis.__pdfSelectionTestDragActive;
   }
+});
+
+test('fresh PDF text offers one-click marking without taking focus from the selection', () => {
+  globalThis.__pdfSelectionTestRects = [{x: 40, y: 80, w: 240, h: 20}];
+  try {
+    let marked = 0, preserved = false;
+    const props = {textLayerRef: {current: {}}, renderInfo: {tlLeft: 0},
+      onMarkSelection: () => marked++, markColor: 'green'};
+    const findMark = options => elements(PdfSelectionLayer(options))
+      .find(node => node.props?.['aria-label'] === 'Mark selection');
+    const button = findMark(props);
+    assert.ok(button);
+    const paths = elements(button).filter(node => node.type === 'path');
+    assert.equal(paths[0].props.fill, '#00C850');
+    assert.equal(paths[1].props.stroke, '#00C850');
+    button.props.onMouseDown({preventDefault() { preserved = true; }});
+    assert.equal(preserved, true);
+    assert.equal(marked, 0);
+    button.props.onClick();
+    assert.equal(marked, 1);
+    assert.equal(findMark({...props, onMarkSelection: null}), undefined);
+    globalThis.__pdfSelectionTestRects = [];
+    assert.equal(findMark(props), undefined);
+  } finally {
+    delete globalThis.__pdfSelectionTestRects;
+  }
+});
+
+test('the marker clears the right edge, bottom toolbar and both selection pins', () => {
+  const bounds = {left: 100, top: -50};
+  const first = {x: 40, y: 180, w: 215, h: 20};
+  const last = {x: 10, y: 210, w: 245, h: 20};
+  assert.deepEqual(pdfSelectionMarkPosition([first, last], bounds, 370, 300),
+    {left: 207, top: 236});
+  assert.deepEqual(pdfSelectionMarkPosition([first, last], bounds, 370, 190),
+    {left: 56, top: 142});
 });

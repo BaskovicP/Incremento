@@ -106,31 +106,134 @@ def test_linked_pdf_actions_capture_source_and_reject_stale_reader(monkeypatch):
     assert not guard()
 
 
-def test_annotation_refresh_preserves_live_reference_navigation_without_changing_saved_progress(monkeypatch):
-    opened, saved = [], []
-    location = {'profile': 'A', 'card_id': 42, 'filename': 'book.pdf', 'page': 3,
-                'zoom': 1, 'scroll_ratio': .3, 'page_y': .65}
-    monkeypatch.setattr(pdf_dock, '_pdf_dock', types.SimpleNamespace(_reader_location=location))
+@pytest.mark.parametrize('mode', ['reading', 'find', 'link'])
+def test_annotation_refresh_changes_the_pdf_source_without_restarting_the_reader(monkeypatch, tmp_path, mode):
+    source = tmp_path / 'prepared.pdf'
+    source.touch()
+    scripts, prepared, saved = [], [], []
+    location = dict(profile='A', card_id=42, filename='book.pdf', page=8,
+                    zoom=1.5, scroll_ratio=.6, find_transient=mode == 'find')
+    page = types.SimpleNamespace(runJavaScript=scripts.append, bridge_nonce=lambda: 'new-nonce',
+                                 byte_range_descriptor={'token': 'new-source'},
+                                 prepare_document_load=lambda path, cid: prepared.append((path, cid)))
+    dock = types.SimpleNamespace(_reader_location=location, _view=types.SimpleNamespace(page=lambda: page))
+    monkeypatch.setattr(pdf_dock, '_pdf_dock', dock)
     monkeypatch.setattr(pdf_dock, '_current_pdf_card_id', 42)
     monkeypatch.setattr(pdf_dock, '_current_pdf_filename', 'book.pdf')
     monkeypatch.setattr(pdf_dock, '_active_profile', lambda: 'A')
-    monkeypatch.setattr(pdf_dock, '_pdf_preserve_history', True)
-    monkeypatch.setattr(pdf_dock, '_pdf_via_link', True)
-    monkeypatch.setattr(pdf_dock, 'get_page', lambda *a: 1)
-    monkeypatch.setattr(pdf_dock, '_current_pdf_limit_status', lambda *a, **kw: {})
-    monkeypatch.setattr(pdf_dock, '_push_pdf_limit_status', lambda *a: None)
-    monkeypatch.setattr(pdf_dock, '_timer_mod', types.SimpleNamespace(record_pdf_page_read=lambda *a: None))
-    for name in ('set_page', 'set_zoom', 'set_scroll_ratio'):
-        monkeypatch.setattr(pdf_dock, name, lambda *a: saved.append(a))
-    monkeypatch.setattr(pdf_dock, 'show_pdf_in_dock', lambda *a, **kw: opened.append((a, kw)))
-    pdf_dock._handle_pdf_js_message('incremento_pdf_nav:42:8')
-    pdf_dock._handle_pdf_js_message('incremento_pdf_zoom:42:1.5')
-    pdf_dock._handle_pdf_js_message('incremento_pdf_scroll:' + json.dumps({'cardId': 42, 'scrollRatio': .6}))
-    pdf_dock._reload_current_pdf_annotations({'reader_path': '/unused/prepared.pdf'})
-    assert opened[0][0][:4] == (42, 'book.pdf', 8, 1.5)
-    assert opened[0][1]['scroll_ratio_override'] == .6
-    assert opened[0][1]['page_y_override'] is None
-    assert saved == []
+    monkeypatch.setattr(pdf_dock, '_pdf_preserve_history', mode == 'link')
+    monkeypatch.setattr(pdf_dock, '_pdf_via_link', mode == 'link')
+    monkeypatch.setattr(pdf_dock, '_pdf_showing_missing_screen', False)
+    monkeypatch.setattr(pdf_dock, '_pdf_highlights_payload', lambda cid: [{'id': 'new-mark'}])
+    monkeypatch.setattr(pdf_dock, 'set_scroll_ratio', lambda *args: saved.append(args))
+    monkeypatch.setattr(pdf_dock, 'QUrl', types.SimpleNamespace(
+        fromLocalFile=lambda path: types.SimpleNamespace(toString=lambda: Path(path).as_uri())))
+    monkeypatch.setattr(pdf_dock, 'show_pdf_in_dock', lambda *a, **kw: pytest.fail('Refresh restarted the reader'))
+
+    pdf_dock._reload_current_pdf_annotations({'reader_path': str(source)})
+
+    assert prepared == [(str(source), 42)]
+    assert 'new-nonce' in scripts[0]
+    assert 'incrementoPdfRefresh' in scripts[1] and 'incrementoPdfStart' not in scripts[1]
+    assert all(value in scripts[1] for value in ('new-source', 'new-mark', 'prepared.pdf'))
+    assert dock._reader_location is location
+    assert location['page'] == 8 and location['scroll_ratio'] == .6
+    pdf_dock._handle_pdf_js_message('incremento_pdf_scroll:{"cardId":42,"page":8,"scrollRatio":0.75}')
+    assert saved == ([(pdf_dock._ADDON_DIR, 'A', 42, .75)] if mode == 'reading' else [])
+
+
+@pytest.mark.parametrize('transition,expected', [
+    ('close', .75), ('switch-card', .75), ('switch-profile', .4),
+    ('reopen-with-newer-progress', .85), ('find-result', .4), ('link', .4), ('wrong-page', .4),
+])
+def test_retiring_pdf_saves_only_the_latest_scroll_for_its_own_normal_reading_page(
+    monkeypatch, tmp_path, transition, expected
+):
+    import db
+
+    root = str(tmp_path)
+    profile = 'A'
+    callbacks = []
+    page = types.SimpleNamespace(runJavaScript=lambda script, callback: callbacks.append(callback))
+    location = dict(profile=profile, card_id=42, filename='book.pdf', page=3, zoom=1, scroll_ratio=.4)
+    dock = types.SimpleNamespace(_reader_location=location, _view=types.SimpleNamespace(page=lambda: page))
+    monkeypatch.setattr(pdf_dock, '_ADDON_DIR', root)
+    monkeypatch.setattr(pdf_dock, '_pdf_dock', dock)
+    monkeypatch.setattr(pdf_dock, '_current_pdf_card_id', 42)
+    monkeypatch.setattr(pdf_dock, '_current_pdf_filename', 'book.pdf')
+    monkeypatch.setattr(pdf_dock, '_active_profile', lambda: profile)
+    monkeypatch.setattr(pdf_dock, '_pdf_preserve_history', False)
+    monkeypatch.setattr(pdf_dock, '_pdf_via_link', transition == 'link')
+    monkeypatch.setattr(pdf_dock, '_cb_pdf_view_stopped', None)
+    if transition == 'find-result':
+        location['find_transient'] = True
+    try:
+        pdf_dock.set_page(root, 'A', 42, 3)
+        pdf_dock.set_scroll_ratio(root, 'A', 42, .4)
+        pdf_dock._stop_current_pdf_view()
+        if transition == 'switch-profile':
+            profile = 'B'
+        if transition in ('switch-card', 'reopen-with-newer-progress'):
+            next_card = 42 if transition == 'reopen-with-newer-progress' else 43
+            monkeypatch.setattr(pdf_dock, '_current_pdf_card_id', next_card)
+            monkeypatch.setattr(pdf_dock, '_current_pdf_filename', 'next.pdf')
+            dock._reader_location = dict(location, card_id=next_card, filename='next.pdf')
+            if next_card == 42:
+                pdf_dock.set_scroll_ratio(root, 'A', 42, .85)
+        if callbacks:
+            callbacks.pop()(dict(cardId=42, page=2 if transition == 'wrong-page' else 3, scrollRatio=.75))
+        assert pdf_dock.get_scroll_ratio(root, 'A', 42) == expected
+    finally:
+        db.close_connection()
+
+
+@pytest.mark.parametrize('closed_first', [False, True])
+def test_reopening_same_pdf_waits_for_its_last_scroll_before_starting(monkeypatch, tmp_path, closed_first):
+    import db
+    from frontend import reader_coverage
+
+    root = str(tmp_path)
+    source = tmp_path / 'book.pdf'
+    source.touch()
+    scripts, captures = [], []
+
+    def run_javascript(script, callback=None):
+        if callback is None:
+            scripts.append(script)
+        else:
+            captures.append(callback)
+
+    page = types.SimpleNamespace(runJavaScript=run_javascript)
+    view = types.SimpleNamespace(page=lambda: page, url=lambda: types.SimpleNamespace(toString=lambda: pdf_dock._DOCK_HTML))
+    dock = types.SimpleNamespace(_view=view, widget=object,
+        _reader_location=dict(profile='A', card_id=42, filename=source.name, page=3, zoom=1, scroll_ratio=.4))
+    monkeypatch.setattr(reader_coverage, 'install_pdf_tracker', lambda *a, **kw: None)
+    for key, value in dict(
+        _ADDON_DIR=root, _pdf_dock=dock, _active_profile=lambda: 'A',
+        _current_pdf_card_id=42, _current_pdf_filename=source.name, _pdf_preserve_history=False,
+        _pdf_via_link=False, _pdf_showing_missing_screen=False, _cb_pdf_view_stopped=None, _cb_pdf_view_started=None,
+        _pdf_storage_path=lambda filename: str(source), _present_pdf_reader=lambda *a: None,
+        _pdf_highlights_payload=lambda *a: [], _pdf_bookmarks_payload=lambda *a: [],
+        _current_pdf_limit_status=lambda *a, **kw: {}, _refresh_pdf_bridge=lambda *a: None,
+        _initial_pdf_annotation_result=lambda *a: {'reader_path': str(source)},
+        _annotation_queue=types.SimpleNamespace(cancel_except=lambda *a: None, request=lambda *a, **kw: None),
+        mw=types.SimpleNamespace(col=None),
+        QUrl=types.SimpleNamespace(fromLocalFile=lambda path: types.SimpleNamespace(toString=lambda: path)),
+    ).items():
+        monkeypatch.setattr(pdf_dock, key, value)
+    try:
+        pdf_dock.set_page(root, 'A', 42, 3)
+        pdf_dock.set_scroll_ratio(root, 'A', 42, .4)
+        if closed_first:
+            pdf_dock._stop_current_pdf_view()
+
+        pdf_dock.show_pdf_in_dock(42, source.name, 3, offer_due_review_prompt=False)
+
+        assert scripts == []
+        captures.pop()(dict(cardId=42, page=3, scrollRatio=.75))
+        assert 'scrollRatio: 0.75' in scripts[-1]
+    finally:
+        db.close_connection()
 
 
 @pytest.mark.parametrize('focus_on,modal,popup,expected', [
@@ -403,6 +506,30 @@ def test_pdf_bridge_rejects_static_prefix_and_stale_card(monkeypatch):
         pdf_dock._PYCMD_BRIDGE + "private-token:" + pdf_dock._MSG_OPEN_ADD_CARD,
     )
     assert messages == [pdf_dock._MSG_OPEN_ADD_CARD]
+
+
+def test_pdf_read_next_dispatches_only_from_the_visible_authenticated_current_reader(monkeypatch):
+    page = types.SimpleNamespace(_bridge_nonce='current', _bridge_card_id=42)
+    old_page = types.SimpleNamespace(_bridge_nonce='old', _bridge_card_id=42)
+    visible, requests = [True], []
+    monkeypatch.setattr(pdf_dock, '_current_pdf_card_id', 42)
+    monkeypatch.setattr(pdf_dock, '_pdf_dock', types.SimpleNamespace(
+        _view=types.SimpleNamespace(page=lambda: page), isVisible=lambda: visible[0]))
+    monkeypatch.setattr(pdf_dock, '_cb_reading_queue_next', lambda cid, *, is_current: requests.append((cid, is_current)))
+
+    def send(from_page, nonce, card_id):
+        pdf_dock._dispatch_pdf_bridge_message(from_page, f'{pdf_dock._PYCMD_BRIDGE}{nonce}:incremento_pdf_read_next:{card_id}')
+
+    send(page, 'wrong', 42)
+    send(page, 'current', 17)
+    send(old_page, 'old', 42)
+    assert requests == []
+    send(page, 'current', 42)
+    assert len(requests) == 1 and requests[0][0] == 42 and requests[0][1]()
+    visible[0] = False
+    assert not requests[0][1]()
+    send(page, 'current', 42)
+    assert len(requests) == 1
 
 
 def test_pdf_appearance_policy_uses_saved_mode_unless_force_is_enabled():
@@ -1689,6 +1816,37 @@ def test_pdf_highlight_bulk_row_remap_preserves_hidden_field_edits():
     assert restored["fields"]["Front"] == "Edited front"
 
 
+@pytest.mark.parametrize("entered, expected", [
+    ([], ["Existing"]),
+    (["existing", "Books::AI", "Review"], ["Existing", "Books::AI", "Review"]),
+])
+def test_bulk_tags_merge_into_checked_rows_without_changing_original_options(monkeypatch, entered, expected):
+    import runpy
+
+    monkeypatch.setattr(sys.modules["aqt.qt"], "QDialog", object)
+    path = Path(pdf_dock.__file__).with_name("pdf_highlight_bulk_dialog.py")
+    dialog_type = runpy.run_path(str(path))["PdfHighlightBulkDialog"]
+    options = {"tags": ["Existing"], "source_tags": ["Source"], "priority": 33}
+    dialog = types.SimpleNamespace(
+        _snapshot={"extract_options": options},
+        note_type_name="Basic", deck_name="Topics",
+        _current_note_type_spec=lambda: {},
+        _visible_fields=["Front"], _target_field="Front",
+        _tag_edit=types.SimpleNamespace(tags=lambda: entered),
+        _rows=[
+            {"create": checked, "text": text, "fields": {"Front": text}}
+            for checked, text in [(True, "First"), (False, "Skip"), (True, "Last")]
+        ],
+    )
+
+    snapshot = dialog_type.selected_snapshot.fget(dialog)
+    rows = dialog_type.selected_rows.fget(dialog)
+
+    assert snapshot["extract_options"] == {"tags": expected, "source_tags": ["Source"], "priority": 33}
+    assert [row["fields"]["Front"] for row in rows] == ["First", "Last"]
+    assert options["tags"] == ["Existing"]
+
+
 def test_pdf_highlight_bulk_create_state_requires_checked_valid_rows():
     assert can_create_pdf_highlight_bulk_rows(
         [{"create": True, "valid": True}, {"create": False, "valid": False}]
@@ -2068,8 +2226,9 @@ def test_annotation_sync_callback_cannot_update_a_different_card_or_profile(monk
 
 
 def test_replaced_reader_bytes_refresh_the_main_byte_source_after_a_highlight_only_sync(monkeypatch):
-    callbacks, reloaded = [], []
-    dock = types.SimpleNamespace(_view=types.SimpleNamespace(page=lambda: types.SimpleNamespace(runJavaScript=lambda *_: None)))
+    callbacks, reloaded, scripts = [], [], []
+    dock = types.SimpleNamespace(_view=types.SimpleNamespace(
+        page=lambda: types.SimpleNamespace(runJavaScript=scripts.append)))
     monkeypatch.setattr(pdf_dock, '_pdf_dock', dock)
     monkeypatch.setattr(pdf_dock, '_current_pdf_card_id', 42)
     monkeypatch.setattr(pdf_dock, '_current_pdf_filename', 'book.pdf')
@@ -2082,6 +2241,7 @@ def test_replaced_reader_bytes_refresh_the_main_byte_source_after_a_highlight_on
     result = {'reader_path': '/unused/reader.pdf', 'reader_changed': True, 'appearance_changed': False}
     callbacks.pop()(result, None)
     assert reloaded == [result]
+    assert scripts == [], 'The replacement sends its highlights together with the new page'
 
 
 def test_highlight_bridge_saves_only_the_active_card_and_schedules_pdf_sync(monkeypatch):
@@ -2121,8 +2281,12 @@ def test_highlight_resize_bridge_updates_only_the_existing_active_highlight(monk
     ("zh-Hans", None),
     ("de", {"locale": "de", "messages": {"reader_previous_page": 'Vorherige Seite "<title>"'}}),
 ])
-@pytest.mark.parametrize('page_y_override', [None, .65])
-def test_show_pdf_in_dock_reloads_viewer_after_missing_screen(monkeypatch, reader_locale, custom_language, page_y_override):
+@pytest.mark.parametrize('page_y_override,load_scenario', [
+    (None, 'normal'), (.65, 'normal'), (.65, 'early-refresh'), (.65, 'reopen-during-load'),
+])
+def test_show_pdf_in_dock_reloads_viewer_after_missing_screen(
+    monkeypatch, reader_locale, custom_language, page_y_override, load_scenario
+):
     events = []
     js_calls = []
     load_calls = []
@@ -2159,9 +2323,8 @@ def test_show_pdf_in_dock_reloads_viewer_after_missing_screen(monkeypatch, reade
 
         def load(self, url):
             load_calls.append(url)
-            callback = self.loadFinished.callback
-            if callback is not None:
-                callback(True)
+            if load_scenario == 'normal':
+                self.loadFinished.callback(True)
 
     fake_dock = types.SimpleNamespace(
         show=lambda: None,
@@ -2250,24 +2413,36 @@ def test_show_pdf_in_dock_reloads_viewer_after_missing_screen(monkeypatch, reade
         ),
     )
 
-    pdf_dock.show_pdf_in_dock(
-        77,
-        "old-file.pdf",
-        3,
-        via_link=True,
-        offer_due_review_prompt=False,
-        scroll_ratio_override=0.73,
-        page_y_override=page_y_override,
-    )
+    def open_pdf(page):
+        pdf_dock.show_pdf_in_dock(
+            77, "old-file.pdf", page, via_link=True, offer_due_review_prompt=False,
+            scroll_ratio_override=0.73, page_y_override=page_y_override,
+            _resume_captured=True,
+        )
+
+    if load_scenario == 'reopen-during-load':
+        open_pdf(1)
+        assert js_calls == []
+    open_pdf(3)
 
     assert pdf_dock._current_pdf_filename == "new-file.pdf"
-    assert len(sync_requests) == 1
-    assert cancelled_except == [(pdf_dock._ADDON_DIR, "TestProfile", 77, "new-file.pdf")]
+    request_count = 2 if load_scenario == 'reopen-during-load' else 1
+    assert len(sync_requests) == request_count
+    assert cancelled_except == [(pdf_dock._ADDON_DIR, "TestProfile", 77, "new-file.pdf")] * request_count
     assert pdf_dock._pdf_showing_missing_screen is False
     assert events == []
     assert len(load_calls) == 1
+    prepared = sync_callbacks.pop()
+    if load_scenario != 'normal':
+        if sync_callbacks:
+            sync_callbacks.pop()({'reader_path': '/tmp/not-the-latest.pdf'}, None)
+        prepared({'reader_path': '/tmp/not-the-latest.pdf'}, None)
+        prepared({'reader_path': '/tmp/cached-reader.pdf'}, None)
+        assert js_calls == []
+        fake_dock._view.loadFinished.callback(True)
     assert js_calls
     assert '"new-file.pdf"' in js_calls[0]
+    assert 'page: 3,' in js_calls[0]
     assert "scrollRatio: 0.73" in js_calls[0]
     assert "scrollToReadAnchor: false" in js_calls[0]
     assert "scrollToTopOnPageChange: false" in js_calls[0]
@@ -2279,25 +2454,34 @@ def test_show_pdf_in_dock_reloads_viewer_after_missing_screen(monkeypatch, reade
     assert f'locale: {json.dumps(reader_locale)}' in js_calls[0]
     assert f'customLanguage: {json.dumps(custom_language)}' in js_calls[0]
     assert (
-        f', {json.dumps(reader_locale)}, {json.dumps(custom_language)}, "night", false, 2.5, {json.dumps(page_y_override)}, false, "yellow", {{"width": 760, "height": 500}}, {{}}));'
+        f', {json.dumps(reader_locale)}, {json.dumps(custom_language)}, "night", false, 2.5, {json.dumps(page_y_override)}, false, "yellow", {{"width": 760, "height": 500}}, {{}}, null));'
         in js_calls[0]
     )
     assert 'appearanceMode: "night"' in js_calls[0]
     assert '"old-file.pdf"' not in js_calls[0]
 
-    sync_callbacks.pop()({'reader_path': '/tmp/cached-reader.pdf'}, None)
+    if load_scenario == 'normal':
+        pushed = []
+        monkeypatch.setattr(pdf_dock, '_push_pdf_highlights', pushed.append)
+        monkeypatch.setattr(pdf_dock, '_refresh_reference_pdf_state', lambda *args: None)
+        prepared({'reader_path': '/tmp/new-file.pdf', 'native_highlights_visible': True, 'imported': 1}, None)
+        assert pushed == [77]
+        assert len(js_calls) == 1, 'Updating highlights alone must keep the PDF open'
+        prepared({'reader_path': '/tmp/cached-reader.pdf'}, None)
+
     assert len(load_calls) == 1
     assert len(js_calls) == 2
     assert '/tmp/cached-reader.pdf' in js_calls[1]
-    assert f'pageY: {json.dumps(page_y_override)}' in js_calls[1]
-    assert 'scrollRatio: 0.73' in js_calls[1]
+    assert 'incrementoPdfRefresh' in js_calls[1] and 'incrementoPdfStart' not in js_calls[1]
+    assert fake_dock._reader_location['page_y'] == page_y_override
+    assert fake_dock._reader_location['scroll_ratio'] == 0.73
 
 
 def test_current_card_pdf_search_hits_orders_pages_and_builds_snippets(monkeypatch):
     monkeypatch.setattr(
         pdf_dock,
         "search_pdf_text_index_for_card",
-        lambda addon_dir, profile, card_id, query, limit=250: [
+        lambda addon_dir, profile, card_id, query, **kwargs: [
             (2, "Second page mentions the target phrase"),
             (5, "Fifth page also mentions the target phrase"),
         ],
@@ -2338,6 +2522,7 @@ def test_pdf_find_preserves_trailing_space_while_searching_trimmed_query(monkeyp
     fake_dock = types.SimpleNamespace(_view=_View())
     monkeypatch.setattr(pdf_dock, "_pdf_dock", fake_dock)
     monkeypatch.setattr(pdf_dock, "current_pdf_card_id", lambda: 77)
+    monkeypatch.setattr(pdf_dock, "_current_pdf_limit_status", lambda _card: {})
     monkeypatch.setattr(
         pdf_dock,
         "current_card_pdf_search_hits",
@@ -2354,6 +2539,38 @@ def test_pdf_find_preserves_trailing_space_while_searching_trimmed_query(monkeyp
     assert scripts
     payload = json.loads(scripts[-1].split("(", 1)[1].rsplit(");", 1)[0])
     assert payload["query"] == "target "
+
+
+def test_pdf_find_lists_literal_matches_in_reading_order_up_to_the_page_limit(monkeypatch, tmp_path):
+    import db
+    monkeypatch.setattr(pdf_dock, '_ADDON_DIR', str(tmp_path))
+    db.replace_pdf_text_index(str(tmp_path), 'Synthetic', 77, [
+        'Ｆoo first. Foo\nbar again.', 'Baffled words.', 'Foo bar in a locked page.',
+    ])
+    try:
+        hits = pdf_dock.current_card_pdf_search_hits(77, 'oo', profile='Synthetic', max_page=2)
+        assert [(hit['page'], hit['occurrence']) for hit in hits] == [(1, 0), (1, 1)]
+        hits = pdf_dock.current_card_pdf_search_hits(77, 'foo bar', profile='Synthetic')
+        assert [(hit['page'], hit['occurrence']) for hit in hits] == [(1, 0), (3, 0)]
+        assert 'Foo bar again' in hits[0]['snippet']
+    finally:
+        db.close_connection()
+
+
+def test_next_pdf_match_sends_the_destination_without_reopening_the_document(monkeypatch):
+    scripts = []
+    page = types.SimpleNamespace(runJavaScript=scripts.append)
+    monkeypatch.setattr(pdf_dock, '_pdf_dock', types.SimpleNamespace(_view=types.SimpleNamespace(page=lambda: page)))
+    monkeypatch.setattr(pdf_dock, 'current_pdf_card_id', lambda: 77)
+    monkeypatch.setattr(pdf_dock, '_current_pdf_search_query', 'example')
+    hits = [{'page': 3, 'occurrence': 0}, {'page': 3, 'occurrence': 1}, {'page': 8, 'occurrence': 0}]
+    monkeypatch.setattr(pdf_dock, '_current_pdf_search_hits', hits)
+    monkeypatch.setattr(pdf_dock, '_current_pdf_search_hit_index', 0)
+    monkeypatch.setattr(pdf_dock, 'show_pdf_in_dock', lambda *a, **kw: pytest.fail('reopened the PDF'))
+    pdf_dock._handle_pdf_js_message('incremento_pdf_find_nav:{"direction":1}')
+    state = json.loads(scripts[-1].split('(', 1)[1].rsplit(');', 1)[0])
+    assert state['jump'] is True
+    assert state['hits'][state['activeIndex']] == hits[1]
 
 
 def test_current_pdf_search_context_uses_filename_label(monkeypatch):
@@ -2690,6 +2907,42 @@ def test_on_pdf_question_shown_never_opens_automatic_due_prompt(monkeypatch):
     ]
 
 
+@pytest.mark.parametrize("change", ["unchanged", "new-file", "link-visit", "preserve-history", "closed", "missing-screen"])
+def test_repeated_pdf_question_keeps_the_matching_visible_reader(monkeypatch, change):
+    shown = []
+    titles = []
+    note = type("PdfNote", (dict,), {"mid": 1})(
+        PDF_Filename="other.pdf" if change == "new-file" else "source.pdf",
+        Title="Current title",
+    )
+    collection = types.SimpleNamespace(
+        get_note=lambda _nid: note,
+        models=types.SimpleNamespace(get=lambda _mid: {"name": pdf_dock.PDF_NOTE_TYPE}),
+    )
+    dock = types.SimpleNamespace(setWindowTitle=titles.append, _reader_location={
+        "profile": "TestProfile", "card_id": 42, "filename": "source.pdf",
+        "page": 3, "zoom": 1.0, "scroll_ratio": 0.4,
+    })
+    monkeypatch.setattr(pdf_dock, "mw", types.SimpleNamespace(col=collection))
+    monkeypatch.setattr(pdf_dock, "_pdf_dock", dock)
+    monkeypatch.setattr(pdf_dock, "_current_pdf_card_id", 42)
+    monkeypatch.setattr(pdf_dock, "_current_pdf_filename", "source.pdf")
+    monkeypatch.setattr(pdf_dock, "_active_profile", lambda: "TestProfile")
+    monkeypatch.setattr(pdf_dock, "_pdf_reader_is_visible", lambda: change != "closed")
+    monkeypatch.setattr(pdf_dock, "_pdf_via_link", change == "link-visit")
+    monkeypatch.setattr(pdf_dock, "_pdf_preserve_history", change == "preserve-history")
+    monkeypatch.setattr(pdf_dock, "_pdf_showing_missing_screen", change == "missing-screen")
+    monkeypatch.setattr(pdf_dock, "get_page", lambda *args: 3)
+    monkeypatch.setattr(pdf_dock, "get_zoom", lambda *args: 1.0)
+    monkeypatch.setattr(pdf_dock, "get_read_page", lambda *args: 0)
+    monkeypatch.setattr(pdf_dock, "show_pdf_in_dock", lambda *args, **kwargs: shown.append(args))
+
+    pdf_dock.on_pdf_question_shown(types.SimpleNamespace(id=42, nid=5))
+
+    assert shown == ([] if change == "unchanged" else [(42, note["PDF_Filename"], 3, 1.0)])
+    assert titles == (["Current title"] if change == "unchanged" else [])
+
+
 def test_non_pdf_transition_prevents_stale_pdf_restore_on_later_add(monkeypatch):
     class _FakeDock:
         def __init__(self):
@@ -2734,11 +2987,10 @@ def test_non_pdf_transition_prevents_stale_pdf_restore_on_later_add(monkeypatch)
     assert pdf_dock.current_pdf_card_id() is None
 
 
-def test_on_add_cards_did_add_note_restores_confirmed_pdf_source_after_context_clear(
-    monkeypatch,
-):
+def test_add_card_callback_does_not_reopen_a_pdf_that_was_closed(monkeypatch):
     starts = []
     sources = []
+    timers = []
 
     class _FakePage:
         def runJavaScript(self, js):
@@ -2750,7 +3002,7 @@ def test_on_add_cards_did_add_note_restores_confirmed_pdf_source_after_context_c
 
     class _FakeDock:
         def __init__(self):
-            self.visible = False
+            self.visible = True
             self.show_count = 0
             self._view = _FakeView()
 
@@ -2760,10 +3012,6 @@ def test_on_add_cards_did_add_note_restores_confirmed_pdf_source_after_context_c
         def show(self):
             self.visible = True
             self.show_count += 1
-
-    def _single_shot(_delay, callback):
-        pdf_dock._clear_current_pdf_context()
-        callback()
 
     fake_dock = _FakeDock()
     monkeypatch.setattr(pdf_dock, "_current_pdf_card_id", 55)
@@ -2788,16 +3036,20 @@ def test_on_add_cards_did_add_note_restores_confirmed_pdf_source_after_context_c
         "_reconcile_pdf_page_sources",
         lambda card_id, page: ([], {}),
     )
-    monkeypatch.setattr(pdf_dock.QTimer, "singleShot", _single_shot, raising=False)
+    monkeypatch.setattr(pdf_dock.QTimer, "singleShot", lambda _delay, callback: timers.append(callback), raising=False)
 
     pdf_dock.on_add_cards_did_add_note(types.SimpleNamespace(id=123, fields=["Front"]))
+    pdf_dock._clear_current_pdf_context()
+    fake_dock.visible = False
+    for callback in timers:
+        callback()
 
     assert sources
     assert sources[0][1]["highlight_id"] == ""
-    assert fake_dock.show_count == 1
-    assert pdf_dock.current_pdf_card_id() == 55
-    assert pdf_dock._current_pdf_filename == "source.pdf"
-    assert starts == [55]
+    assert fake_dock.show_count == 0
+    assert pdf_dock.current_pdf_card_id() is None
+    assert pdf_dock._current_pdf_filename is None
+    assert starts == []
 
 
 def test_due_review_prompt_suppression_is_one_shot_and_card_scoped(monkeypatch):
@@ -3151,3 +3403,47 @@ def test_modeless_pdf_annotation_allows_navigation_and_keeps_the_original_save_t
     if writes:
         assert writes[0][0][1:4] == ('One', 7, 'h')
         assert writes[0][1]['expected_note'] == ('Original', '<b>Original</b>')
+
+
+def test_pdf_toolbar_saves_only_valid_order_for_current_card_and_profile(monkeypatch):
+    from copy import deepcopy
+    stored = {'pdf_toolbar_by_profile': {'B': {'active': False, 'items': ['zoom']}}}
+
+    class Manager:
+        def getConfig(self, package): return deepcopy(stored)
+        def writeConfig(self, package, config): stored.update(deepcopy(config))
+
+    monkeypatch.setattr(pdf_dock, 'mw', types.SimpleNamespace(addonManager=Manager()))
+    monkeypatch.setattr(pdf_dock, '_current_pdf_card_id', 42)
+    monkeypatch.setattr(pdf_dock, '_active_profile', lambda: 'A')
+
+    def send(items, cid=42, active=True):
+        pdf_dock._handle_pdf_js_message('incremento_pdf_controls:' + json.dumps({
+            'cardId': cid, 'toolbar': {'active': active, 'items': items}}))
+
+    send(['extract', 'search'])
+    assert stored['pdf_toolbar_by_profile']['A'] == {'active': True, 'items': ['extract', 'search']}
+    send(['extract', 'search'], active=False)
+    send(['search'], cid=41)
+    for invalid in [[], ['search', 'search'], ['script'], [{}], 'search', ['zoom'] * 1000]:
+        send(invalid)
+    assert stored['pdf_toolbar_by_profile'] == {
+        'A': {'active': False, 'items': ['extract', 'search']},
+        'B': {'active': False, 'items': ['zoom']}}
+
+
+def test_pdf_toolbar_reports_failed_preference_write(monkeypatch):
+    notices = []
+    manager = types.SimpleNamespace(getConfig=lambda package: {})
+
+    def fail_write(package, config):
+        raise OSError('disk full')
+
+    manager.writeConfig = fail_write
+    monkeypatch.setattr(pdf_dock, 'mw', types.SimpleNamespace(addonManager=manager))
+    monkeypatch.setattr(pdf_dock, '_current_pdf_card_id', 42)
+    monkeypatch.setattr(pdf_dock, '_active_profile', lambda: 'A')
+    monkeypatch.setattr(pdf_dock, 'tooltip', notices.append)
+    pdf_dock._handle_pdf_js_message('incremento_pdf_controls:' + json.dumps({
+        'cardId': 42, 'toolbar': {'active': True, 'items': ['zoom']}}))
+    assert notices == [pdf_dock.t('settings_save_failed')]
