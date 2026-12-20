@@ -492,6 +492,7 @@ def test_search_and_pdf_focus_preferences_export_safe_behavior() -> None:
 
 @pytest.mark.parametrize('setting', [
     'pdf_controls_collapsed_by_profile', 'epub_controls_collapsed_by_profile',
+    'pdf_toolbar_by_profile',
     'study_layout_by_profile',
     'reader_default_highlight_color_by_profile',
     'bookshelf_sort_by_profile',

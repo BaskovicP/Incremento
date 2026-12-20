@@ -393,6 +393,7 @@ _KNOWN_CONFIG_KEYS = {
     "pdf_focus_mode",
     "epub_focus_mode",
     "pdf_controls_collapsed_by_profile",
+    "pdf_toolbar_by_profile",
     "epub_controls_collapsed_by_profile",
     "reader_default_highlight_color_by_profile",
     "study_layout_by_profile",
@@ -606,6 +607,7 @@ _ALWAYS_REDACT_CONFIG_KEYS = {
     "pdf_link_preview_zoom_by_profile",
     "pdf_link_preview_size_by_profile",
     "pdf_controls_collapsed_by_profile",
+    "pdf_toolbar_by_profile",
     "epub_controls_collapsed_by_profile",
     # Keep credentials private even if a future config migration changes the
     # stored type from text to a number or another JSON value.
