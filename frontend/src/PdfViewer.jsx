@@ -581,21 +581,34 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
   const [coverage, setCoverage] = useState(null);
   const [passageUnavailable, setPassageUnavailable] = useState(false);
   useEffect(() => {
-    window.incrementoReceiveCoverage = value => setCoverage(value);
-    return () => {delete window.incrementoReceiveCoverage;};
-  }, []);
-  useEffect(() => {
-    const report = () => {
+    // Coverage is page-based. Ignore same-page scroll events after the first
+    // visible report, but allow retries if the bridge wasn't ready or failed.
+    let retryAfter = 0;
+    window.incrementoReceiveCoverage = value => {
+      if (value?.error) retryAfter = 0;
+      else if (retryAfter) retryAfter = Infinity;
+      setCoverage(previous => previous && value && previous.error === value.error &&
+        previous.viewed_percent === value.viewed_percent && previous.marked_percent === value.marked_percent
+        ? previous : value);
+    };
+    const report = event => {
+      if (event?.type === 'visibilitychange') retryAfter = 0;
+      if (Date.now() < retryAfter || !window.pycmd) return;
       const bounds = containerRef.current?.getBoundingClientRect();
       if (document.hidden || !bounds || bounds.bottom <= 0 || bounds.top >= window.innerHeight
           || renderInfo.page !== page || renderInfo.cardId !== cardIdRef.current || !totalPages) return;
-      window.pycmd?.('incremento_reader_coverage:' + JSON.stringify({cardId: cardIdRef.current,
+      retryAfter = Date.now() + 1000;
+      window.pycmd('incremento_reader_coverage:' + JSON.stringify({cardId: cardIdRef.current,
         position: 0, start: page - 1, end: page, totalPages}));
     };
     report();
     document.addEventListener('visibilitychange', report);
     window.addEventListener('scroll', report, {passive: true});
-    return () => {document.removeEventListener('visibilitychange', report); window.removeEventListener('scroll', report);};
+    return () => {
+      delete window.incrementoReceiveCoverage;
+      document.removeEventListener('visibilitychange', report);
+      window.removeEventListener('scroll', report);
+    };
   }, [page, totalPages, renderInfo, cardIdRef, containerRef]);
   useEffect(() => {
     window.incrementoSetDocumentBackAvailable = value => setDocumentBackAvailable(value === true);

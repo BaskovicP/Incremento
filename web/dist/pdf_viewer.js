@@ -13227,17 +13227,20 @@
     const [coverage, setCoverage] = reactExports.useState(null);
     const [passageUnavailable, setPassageUnavailable] = reactExports.useState(false);
     reactExports.useEffect(() => {
-      window.incrementoReceiveCoverage = (value) => setCoverage(value);
-      return () => {
-        delete window.incrementoReceiveCoverage;
+      let retryAfter = 0;
+      window.incrementoReceiveCoverage = (value) => {
+        if (value == null ? void 0 : value.error) retryAfter = 0;
+        else if (retryAfter) retryAfter = Infinity;
+        setCoverage((previous) => previous && value && previous.error === value.error && previous.viewed_percent === value.viewed_percent && previous.marked_percent === value.marked_percent ? previous : value);
       };
-    }, []);
-    reactExports.useEffect(() => {
-      const report = () => {
-        var _a, _b;
+      const report = (event) => {
+        var _a;
+        if ((event == null ? void 0 : event.type) === "visibilitychange") retryAfter = 0;
+        if (Date.now() < retryAfter || !window.pycmd) return;
         const bounds = (_a = containerRef.current) == null ? void 0 : _a.getBoundingClientRect();
         if (document.hidden || !bounds || bounds.bottom <= 0 || bounds.top >= window.innerHeight || renderInfo.page !== page || renderInfo.cardId !== cardIdRef.current || !totalPages) return;
-        (_b = window.pycmd) == null ? void 0 : _b.call(window, "incremento_reader_coverage:" + JSON.stringify({
+        retryAfter = Date.now() + 1e3;
+        window.pycmd("incremento_reader_coverage:" + JSON.stringify({
           cardId: cardIdRef.current,
           position: 0,
           start: page - 1,
@@ -13249,6 +13252,7 @@
       document.addEventListener("visibilitychange", report);
       window.addEventListener("scroll", report, { passive: true });
       return () => {
+        delete window.incrementoReceiveCoverage;
         document.removeEventListener("visibilitychange", report);
         window.removeEventListener("scroll", report);
       };
