@@ -10,10 +10,10 @@ from concurrent.futures import CancelledError
 
 try:
     from .db import get_connection
-    from .media_review import linked_media_attachment_card_ids, load_media_review_tree_snapshot
+    from .media_review import batch_metadata_children, linked_media_attachment_card_ids, load_media_review_tree_snapshot
 except ImportError:
     from db import get_connection
-    from media_review import linked_media_attachment_card_ids, load_media_review_tree_snapshot
+    from media_review import batch_metadata_children, linked_media_attachment_card_ids, load_media_review_tree_snapshot
 
 
 def load_document_statistics(
@@ -61,12 +61,14 @@ def load_document_statistics(
         return counts
 
     tree = load_media_review_tree_snapshot(addon_dir, profile)
+    children = batch_metadata_children(col, counts, check_cancelled=check_cancelled)
     cards_by_document = {}
     for card_id, kind in documents:
         check_cancelled()
         attached = set(linked_media_attachment_card_ids(
             addon_dir, profile, card_id, col=col, media_kind=kind.casefold(),
             include_tree_descendants=True, tree_snapshot=tree,
+            metadata_note_ids=children[card_id] if children is not None else None,
         ))
         attached.discard(card_id)
         if metric == "reviews":

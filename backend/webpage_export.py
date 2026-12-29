@@ -8,8 +8,10 @@ from urllib.parse import urlsplit
 from bs4 import BeautifulSoup, Comment
 
 try:
+    from .webpage_math import freeze_webpage_math
     from .webpage_resources import resolve_webpage_reference
 except ImportError:
+    from webpage_math import freeze_webpage_math
     from webpage_resources import resolve_webpage_reference
 
 MAX_HTML_BYTES = 16 * 1024 * 1024
@@ -150,6 +152,7 @@ def prepare_export_html(html: str, base_url: str, *, style: str, include_links: 
         raise ValueError("Webpage HTML exceeds the size limit.")
     soup = BeautifulSoup(html, "html.parser")
     _materialize_streamed_content(soup)
+    freeze_webpage_math(soup)
     if style != "article":
         _materialize_embedded_styles(soup)
     title = soup.title.get_text(" ", strip=True) if soup.title else ""
@@ -169,7 +172,7 @@ def prepare_export_html(html: str, base_url: str, *, style: str, include_links: 
             heading.clear()
             heading.string = canonical_title
         for item in root.find_all("li"):
-            if not item.get_text(strip=True) and not item.find(["img", "svg"]):
+            if not item.get_text(strip=True) and not item.find(["img", "math", "svg"]):
                 item.decompose()
         for listing in root.find_all(["ul", "ol"]):
             if not listing.find("li"):

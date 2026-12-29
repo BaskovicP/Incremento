@@ -56,6 +56,10 @@ export function parsePriorityText(rawValue, fallback = DEFAULT_PRIORITY) {
   return Number(numeric.toFixed(4));
 }
 
+export function normalizeBookmarkTitle(value) {
+  return String(value ?? "").trim() || "Untitled bookmark";
+}
+
 function registerBookmark(itemsById, node, pathParts) {
   const id = String(node.id);
   Object.defineProperty(itemsById, id, {
@@ -64,7 +68,7 @@ function registerBookmark(itemsById, node, pathParts) {
     writable: true,
     value: {
       id,
-      title: String(node.title || "").trim() || "Untitled bookmark",
+      title: normalizeBookmarkTitle(node.title),
       url: String(node.url || "").trim(),
       folderPath: buildPath(pathParts),
       kind: detectKind(node.url || ""),
@@ -197,6 +201,19 @@ export function parseTags(raw) {
   );
 }
 
-export function getSelectedItems(itemsById) {
-  return Object.values(itemsById).filter((item) => item.selected);
+export function getSelectedItems(itemsById, locale) {
+  const collator = new Intl.Collator(locale);
+  return Object.values(itemsById).filter((item) => item.selected)
+    .sort((left, right) => collator.compare(left.title, right.title));
+}
+
+export function bookmarkImportItem(item, titleDraft) {
+  return {
+    id: item.id,
+    kind: item.kind,
+    url: item.url,
+    title: titleDraft?.id === item.id ? normalizeBookmarkTitle(titleDraft.value) : item.title,
+    tags: parseTags(item.tagsText),
+    priority: item.priority,
+  };
 }

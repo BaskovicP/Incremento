@@ -32,6 +32,7 @@ def test_isolated_sync_creates_a_reader_copy_without_importing_native_work_into_
     assert result['reader_path'] == str(tmp_path / 'user_files' / 'Synthetic' / 'pdf_annotations' / '42' / 'reader.pdf')
     assert result['changed'] is False and result['retry_needed'] is False
     assert result['reader_changed'] is True
+    assert result['reader_matches_managed'] is True
     assert not list(tmp_path.rglob('.incremento-worker-*'))
 
 

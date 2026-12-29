@@ -12,7 +12,7 @@ try:
     from ..backend.pdf_reference import resolve_pdf_reference
     from ..backend.epub_reference import resolve_epub_reference
     from ..backend.paths import get_user_files_dir
-    from ..backend.pdf_manager import get_page, get_scroll_ratio, get_pdf_daily_limit_status
+    from ..backend.pdf_manager import get_pdf_daily_limit_status, get_pdf_resume_position, get_pdf_side_position
     from ..backend.pdf_reader_state import maximum_reference_page
     from ..backend.epub_reference import validate_location, location_allowed
     from ..backend.epub_manager import get_epub_progress, get_epub_daily_limit_status
@@ -23,7 +23,7 @@ except ImportError:
     from backend.pdf_reference import resolve_pdf_reference
     from backend.epub_reference import resolve_epub_reference
     from backend.paths import get_user_files_dir
-    from backend.pdf_manager import get_page, get_scroll_ratio, get_pdf_daily_limit_status
+    from backend.pdf_manager import get_pdf_daily_limit_status, get_pdf_resume_position, get_pdf_side_position
     from backend.pdf_reader_state import maximum_reference_page
     from backend.epub_reference import validate_location, location_allowed
     from backend.epub_manager import get_epub_progress, get_epub_daily_limit_status
@@ -163,9 +163,14 @@ class WorkspaceSession:
         if base == 'pdf':
             snapshot = resolve_pdf_reference(_ADDON_DIR, profile, col, cid)
             status = get_pdf_daily_limit_status(_ADDON_DIR, profile, cid, count_current_page=False, persist_usage=False)
-            return {'snapshot': snapshot, 'maximum': maximum_reference_page(status),
-                    'position': {'page': get_page(_ADDON_DIR, profile, cid),
-                                 'scroll': get_scroll_ratio(_ADDON_DIR, profile, cid)}}
+            page, scroll = get_pdf_resume_position(_ADDON_DIR, profile, cid)
+            result = {'snapshot': snapshot, 'maximum': maximum_reference_page(status),
+                      'position': {'page': page, 'scroll': scroll}}
+            if kind == 'pdf_reference':
+                side = get_pdf_side_position(_ADDON_DIR, profile, cid, snapshot['filename'])
+                if side is not None:
+                    result['side_position'] = {'page': side[0], 'scroll': side[1]}
+            return result
         if base == 'epub':
             snapshot = resolve_epub_reference(_ADDON_DIR, profile, col, cid)
             section, scroll, _ = get_epub_progress(_ADDON_DIR, profile, cid)
@@ -259,9 +264,11 @@ class WorkspaceSession:
             live = getattr(reader, '_live_pdf_location', lambda cid: None)(cid)
             if (live is not None and live.get('profile') == self.profile()
                     and live.get('filename') == result['snapshot']['filename']):
-                position = {'page': live['page'], 'scroll': live['scroll_ratio']}
+                position = {'page': live['page'], 'scroll': live['scroll_ratio'],
+                            'via_link': getattr(reader, '_pdf_via_link', False),
+                            'preserve_history': getattr(reader, '_pdf_preserve_history', False)}
         page = max(1, min(position['page'], result['maximum']))
-        return {'page': page, 'scroll': position['scroll'] if page == position['page'] else 0}
+        return {**position, 'page': page, 'scroll': position['scroll'] if page == position['page'] else 0}
 
     def _epub_position(self, cid, result, window=None):
         location = result['location']
@@ -307,14 +314,19 @@ class WorkspaceSession:
             position = self._pdf_position(cid, result)
             module.show_pdf_in_dock(cid, result['snapshot']['filename'],
                 position['page'], entry.get('zoom', 1),
-                scroll_ratio_override=position['scroll'], preserve_history=True, offer_due_review_prompt=False)
+                via_link=position.get('via_link', False), preserve_history=position.get('preserve_history', False),
+                scroll_ratio_override=position['scroll'], offer_due_review_prompt=False)
             dock = module._pdf_dock
         elif kind == 'pdf_reference':
             dock = next((window for window in module._windows
                          if entry['name'] in (window.objectName(), getattr(window, '_workspace_saved_name', None))
                          and window.state.card_id == cid and not window.state.closed), None)
-            position = (result['position'] if dock is None and entry.get('resume_position')
-                        else self._pdf_position(cid, result, dock))
+            if dock is not None:
+                position = self._pdf_position(cid, result, dock)
+            elif entry.get('resume_position'):
+                position = result['position']
+            else:
+                position = result.get('side_position') or self._pdf_position(cid, result)
             page = max(1, min(position['page'], result['maximum']))
             position = {'page': page, 'scroll': position['scroll'] if page == position['page'] else 0}
             if dock is None:
@@ -330,6 +342,7 @@ class WorkspaceSession:
                 dock.state.zoom, dock.state.scroll_ratio = entry.get('zoom', 1), position['scroll']
                 dock.reload_reader(dock.reader.service._initial_pdf_annotation_result(
                     self.profile(), cid, result['snapshot']['path']))
+            dock.remember_reading_position = True
         elif kind == 'epub':
             location = self._epub_position(cid, result)
             module.show_epub_in_dock(cid, result['snapshot']['filename'], section_index=location['section'],

@@ -4,12 +4,16 @@ import base64
 from html import escape
 from pathlib import Path
 
-from aqt.qt import (QAction, QBuffer, QButtonGroup, QColor, QComboBox, QDialog, QDialogButtonBox, QFont, QHBoxLayout,
+from aqt.qt import (QAction, QBuffer, QButtonGroup, QColor, QColorDialog, QComboBox, QDialog, QDialogButtonBox, QFont, QHBoxLayout,
                     QImage, QImageReader, QInputDialog, QIODevice, QKeySequence, QLabel, QPainter, QPalette,
                     QPointF, QRectF, QPushButton, QSpinBox, Qt, QTextCharFormat, QTextCursor, QTextDocument,
                     QTextBlockFormat, QTextEdit, QTextFormat, QTextFrameFormat, QTextImageFormat, QTextListFormat,
                     QToolBar, QToolButton, QVBoxLayout, QWidget, qconnect)
 from aqt.utils import showInfo
+try:
+    from .scoped_shortcuts import bind_scoped_action
+except ImportError:
+    from scoped_shortcuts import bind_scoped_action
 try:
     from ..backend.i18n import t
     from ..backend.annotation_notes import MAX_IMAGE_BYTES, MAX_IMAGE_EDGE, image_html, image_info, normalize_note, sanitize_note_html
@@ -490,6 +494,8 @@ def _document_html(document) -> str:
                                        (fmt.fontItalic(), 'i'), (fmt.fontWeight() >= QFont.Weight.Bold, 'b')):
                     if enabled and text:
                         text = f'<{style}>{text}</{style}>'
+                if text and not fmt.isAnchor() and fmt.foreground().style() == Qt.BrushStyle.SolidPattern:
+                    text = f'<span style="color:{fmt.foreground().color().name()}">{text}</span>'
                 if fmt.isAnchor() and text:
                     try:
                         url = normalize_external_http_url(fmt.anchorHref())
@@ -575,25 +581,27 @@ class HighlightNoteDialog(QDialog):
         toolbar = QToolBar(self)
         toolbar.setAccessibleName(t('reader_note_formatting'))
         layout.addWidget(toolbar)
-        for name, symbol, shortcut, callback, checkable in (
-            ('bold', 'B', 'Ctrl+B', lambda checked: self._format('bold', checked), True),
-            ('italic', 'I', 'Ctrl+I', lambda checked: self._format('italic', checked), True),
-            ('underline', 'U', 'Ctrl+U', lambda checked: self._format('underline', checked), True),
-            ('strike', 'S', '', lambda checked: self._format('strike', checked), True),
-            ('link', '🔗', 'Ctrl+K', self._edit_link, False),
-            ('bullets', '•', '', lambda _checked: self._list(False), False),
-            ('numbers', '1.', '', lambda _checked: self._list(True), False),
-            ('clear', 'Tx', '', self._clear_formatting, False),
-            ('undo', '↶', '', self._editor.undo, False),
-            ('redo', '↷', '', self._editor.redo, False),
+        for name, symbol, configurable, callback, checkable in (
+            ('bold', 'B', True, lambda checked: self._format('bold', checked), True),
+            ('italic', 'I', True, lambda checked: self._format('italic', checked), True),
+            ('underline', 'U', True, lambda checked: self._format('underline', checked), True),
+            ('strike', 'S', False, lambda checked: self._format('strike', checked), True),
+            ('color', 'A▾', False, self._choose_color, False),
+            ('math', '∑', True, self._insert_math, False),
+            ('link', '🔗', True, self._edit_link, False),
+            ('bullets', '•', False, lambda _checked: self._list(False), False),
+            ('numbers', '1.', False, lambda _checked: self._list(True), False),
+            ('clear', 'Tx', False, self._clear_formatting, False),
+            ('undo', '↶', False, self._editor.undo, False),
+            ('redo', '↷', False, self._editor.redo, False),
         ):
             action = QAction(symbol, self)
             action.setObjectName('annotation-note-' + name)
             action.setCheckable(checkable)
             label = t('reader_note_' + name)
             action.setToolTip(label)
-            if shortcut:
-                action.setShortcut(QKeySequence(shortcut))
+            if configurable:
+                bind_scoped_action(self, "highlight_note_" + name, action)
                 action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
                 self.addAction(action)
             qconnect(action.triggered, callback)
@@ -838,6 +846,31 @@ class HighlightNoteDialog(QDialog):
             run.setCharFormat(QTextCharFormat())
         if not cursor.hasSelection():
             self._editor.setCurrentCharFormat(QTextCharFormat())
+        cursor.endEditBlock()
+        self._editor.setTextCursor(cursor)
+        self._editor.setFocus()
+
+    def _choose_color(self):
+        color = QColorDialog.getColor(self._editor.textColor(), self, t('reader_note_color'))
+        if color.isValid():
+            self._editor.setTextColor(color)
+        self._editor.setFocus()
+
+    def _insert_math(self):
+        cursor = self._editor.textCursor()
+        start, end = cursor.selectionStart(), cursor.selectionEnd()
+        cursor.beginEditBlock()
+        cursor.setPosition(end)
+        cursor.insertText(r'\)')
+        cursor.setPosition(start)
+        if start != end:
+            cursor.movePosition(QTextCursor.MoveOperation.NextCharacter)
+            first_format = cursor.charFormat()
+            cursor.setPosition(start)
+            cursor.insertText(r'\(', first_format)
+            cursor.setPosition(end + 4)
+        else:
+            cursor.insertText(r'\(')
         cursor.endEditBlock()
         self._editor.setTextCursor(cursor)
         self._editor.setFocus()

@@ -4,9 +4,45 @@ import test from 'node:test';
 import { transformWithEsbuild } from 'vite';
 import {
   installPrecisePdfSelectionDrag,
+  observePdfHandleRawMoves,
   movePdfSelectionEndpoint,
   observePdfTextSelection,
+  pdfSelectionMarkPosition,
 } from '../src/pdfSelection.mjs';
+
+test('raw handle moves suppress earlier standard samples but accept a newer fallback', () => {
+  const listeners = new globalThis.EventTarget();
+  const moves = [];
+  let captured = true;
+  const helper = observePdfHandleRawMoves({hasPointerCapture: () => captured}, 7,
+    event => moves.push(event.clientX), {document: listeners, window: {onpointerrawupdate: null}});
+  const raw = (pointerId, timeStamp, clientX) => {
+    const event = new globalThis.Event('pointerrawupdate');
+    for (const [name, value] of Object.entries({pointerId, timeStamp, clientX, buttons: 1})) {
+      Object.defineProperty(event, name, {value});
+    }
+    listeners.dispatchEvent(event);
+  };
+  assert.equal(helper.acceptPointerMove({timeStamp: 4}), true, 'use fallback before any raw input');
+  raw(8, 8, 80);
+  raw(7, 10, 13);
+  raw(7, 9, 12);
+  assert.deepEqual(moves, [13]);
+  assert.equal(helper.acceptPointerMove({timeStamp: 12, getCoalescedEvents: () => [{timeStamp: 10}]}), false);
+  assert.equal(helper.acceptPointerMove({timeStamp: 11}), true);
+  captured = false;
+  raw(7, 12, 14);
+  captured = true;
+  helper.dispose();
+  raw(7, 13, 15);
+  assert.deepEqual(moves, [13], 'uncaptured or retired gestures must not receive raw input');
+});
+
+test('readers without raw pointer support keep ordinary handle moves available', () => {
+  assert.equal(observePdfHandleRawMoves({}, 7, () => assert.fail('unexpected raw update'), {
+    document: new globalThis.EventTarget(), window: {},
+  }), null);
+});
 
 function selectionHarness() {
   const listeners = new Map();
@@ -32,20 +68,27 @@ function selectionHarness() {
     },
   };
   const document = {
+    createTreeWalker(_root) {
+      return { nextNode() { return (this.currentNode = this.currentNode.next || null); } };
+    },
     addEventListener: (name, callback) => listeners.set(name, callback),
     removeEventListener: (name, callback) => {
       assert.equal(listeners.get(name), callback);
       listeners.delete(name);
     },
   };
-  const stop = observePdfTextSelection(textLayer, rects => changes.push(rects), { document, window });
+  const {dispose: stop, paint} = observePdfTextSelection(textLayer, rects => changes.push(rects), { document, window });
   return {
-    textLayer, changes, frames, listeners, stop,
+    textLayer, changes, frames, listeners, stop, paint,
     get disconnected() { return disconnected; },
-    select(rects, ancestor = node) {
+    select(rects, ancestor = node, runs = 1) {
+      const text = {nodeType: 3};
+      let end = text;
+      for (let i = 1; i < runs; i++) end = end.next = {nodeType: 3};
       selection = {
         isCollapsed: false, rangeCount: 1,
-        getRangeAt: () => ({ commonAncestorContainer: ancestor, getClientRects: () => rects }),
+        getRangeAt: () => ({ commonAncestorContainer: ancestor, startContainer: text,
+          endContainer: end, getClientRects: () => rects }),
       };
       listeners.get('selectionchange')?.();
     },
@@ -59,6 +102,31 @@ function selectionHarness() {
     },
   };
 }
+
+test('a handle move within one text run paints before the next browser selection event', () => {
+  const harness = selectionHarness();
+  harness.flush();
+  harness.select([{left: 100, top: 40, width: 40, height: 20}]);
+  harness.paint();
+  assert.deepEqual(harness.changes.at(-1), [{x: 0, y: 0, w: 40, h: 20}]);
+  assert.equal(harness.frames.size, 0, 'the same overlay should not be painted twice');
+  harness.stop();
+});
+
+test('a handle crossing a few text runs paints immediately while long ranges remain frame-coalesced', () => {
+  const harness = selectionHarness();
+  harness.flush();
+  harness.select([{left: 100, top: 40, width: 40, height: 20}], undefined, 3);
+  harness.paint({resize: true});
+  assert.deepEqual(harness.changes.at(-1), [{x: 0, y: 0, w: 40, h: 20}]);
+  assert.equal(harness.frames.size, 0);
+  harness.select([{left: 100, top: 40, width: 80, height: 20}], undefined, 30);
+  harness.paint({resize: true});
+  assert.equal(harness.frames.size, 1);
+  harness.flush();
+  assert.equal(harness.changes.at(-1)[0].w, 80);
+  harness.stop();
+});
 
 test('dragging over fragmented PDF words paints a continuous selection per row with exact endpoints', () => {
   const harness = selectionHarness();
@@ -189,6 +257,15 @@ test('dragging a live selection handle moves only that endpoint and cannot cross
   assert.equal(extended.endOffset, 9);
   assert.equal(selected[0], extended);
 
+  const nativeEndpoints = [];
+  movePdfSelectionEndpoint(textLayer, current, 'start', 1, 10, { document, window: {
+    getSelection: () => ({
+      setBaseAndExtent: (...points) => nativeEndpoints.push(points),
+      removeAllRanges: () => assert.fail('keep the live selection in place during the update'),
+    }),
+  } });
+  assert.deepEqual(nativeEndpoints, [[textNode, 1, textNode, 6]]);
+
   const crossed = movePdfSelectionEndpoint(textLayer, extended, 'start', 10, 10, { document, window });
   assert.equal(crossed, null);
   assert.equal(selected[0], extended, 'a crossed endpoint must leave the prior selection unchanged');
@@ -271,6 +348,7 @@ test('initial trackpad drag follows the nearest character instead of accepting n
   const documentListeners = new Map();
   const selected = [];
   const activeStates = [];
+  let immediateUpdates = 0;
   const collapsedClicks = [];
   let caretNode = textNode;
   let rowScans = 0;
@@ -376,6 +454,7 @@ test('initial trackpad drag follows the nearest character instead of accepting n
     document,
     window,
     onSelectionHandlesChange: visible => activeStates.push(visible),
+    onSelectionChange: () => { immediateUpdates++; },
     onCollapsedClick: point => collapsedClicks.push([point.clientX, point.clientY]),
   });
   const down = event(2, { target: textNode });
@@ -396,6 +475,9 @@ test('initial trackpad drag follows the nearest character instead of accepting n
   assert.equal(oneCharacter.defaultPrevented, true);
   assert.equal(activeStates.at(-1), true, 'pins appear once the pointer creates a real selection');
   assert.deepEqual([selected[0].startOffset, selected[0].endOffset], [2, 3]);
+  assert.equal(immediateUpdates, 2, 'press and move queue paint directly without waiting for selectionchange');
+  documentListeners.get('pointermove')(event(3));
+  assert.equal(immediateUpdates, 2, 'repeated pointer events at the same caret need no paint');
 
   documentListeners.get('pointermove')(event(5, { clientY: 60 }));
   assert.deepEqual([selected[0].startOffset, selected[0].endOffset], [2, 5]);
@@ -467,8 +549,11 @@ test('initial trackpad drag follows the nearest character instead of accepting n
     'a caret within the magnetic threshold must snap to the nearby word boundary',
   );
   assert.equal(rowScans, 1, 'repeated clicks on unchanged text must reuse row geometry');
+  geometry = { ...geometry, top: -30 };
+  layerListeners.get('pointerdown')(event(2, { clientY: -10 }));
+  documentListeners.get('pointerup')(event(2, { clientY: -10, buttons: 0 }));
+  assert.equal(rowScans, 1, 'scrolling changes the origin without rescanning the text');
   for (const change of [
-    () => { geometry = { ...geometry, top: -30 }; },
     () => { geometry = { ...geometry, width: 200, height: 200 }; },
     () => invalidateText(),
   ]) {
@@ -491,7 +576,7 @@ const { code } = await transformWithEsbuild(readFileSync(sourceUrl, 'utf8'), sou
 });
 let previewRects = [];
 const hooks = 'data:text/javascript,' + encodeURIComponent(
-  'export const useState = initial => Array.isArray(initial) ? [globalThis.__pdfSelectionTestRects, () => {}] : [globalThis.__pdfSelectionTestDragActive ?? initial, () => {}]; export const useEffect = () => {}; export const useRef = value => ({ current: value });',
+  'export const useState = initial => Array.isArray(initial) ? [globalThis.__pdfSelectionTestRects, () => {}] : [globalThis.__pdfSelectionTestDragActive ?? initial, () => {}]; export const useEffect = () => {}; export const useCallback = callback => callback; export const useRef = value => ({ current: value });',
 );
 const resolvedCode = code.replace(/from (["'])([^"']+)\1/g, (_match, _quote, specifier) => (
   `from ${JSON.stringify(specifier === 'react' ? hooks : specifier.startsWith('.')
@@ -524,6 +609,7 @@ test('the joined live preview replaces native fragmented paint without blocking 
     });
     const handles = nodes.filter(node => node.props?.className === 'incremento-pdf-selection-resize-handle');
     assert.equal(handles.length, 2);
+    assert.ok(overlay.props.style.zIndex > 10, 'saved highlight actions must not intercept live handles');
     assert.deepEqual(handles.map(node => node.props['data-endpoint']), ['start', 'end']);
     assert.deepEqual(handles.map(node => [node.props.style.left, node.props.style.top]), [[8, 12], [294, 78]]);
     assert.ok(handles.every(node => node.props.style.pointerEvents === 'auto'));
@@ -552,4 +638,40 @@ test('temporary PDF selection pins stay hidden after clicking away from the sele
     delete globalThis.__pdfSelectionTestRects;
     delete globalThis.__pdfSelectionTestDragActive;
   }
+});
+
+test('fresh PDF text offers one-click marking without taking focus from the selection', () => {
+  globalThis.__pdfSelectionTestRects = [{x: 40, y: 80, w: 240, h: 20}];
+  try {
+    let marked = 0, preserved = false;
+    const props = {textLayerRef: {current: {}}, renderInfo: {tlLeft: 0},
+      onMarkSelection: () => marked++, markColor: 'green'};
+    const findMark = options => elements(PdfSelectionLayer(options))
+      .find(node => node.props?.['aria-label'] === 'Mark selection');
+    const button = findMark(props);
+    assert.ok(button);
+    const paths = elements(button).filter(node => node.type === 'path');
+    assert.equal(paths[0].props.fill, '#00C850');
+    assert.equal(paths[1].props.stroke, '#00C850');
+    button.props.onMouseDown({preventDefault() { preserved = true; }});
+    assert.equal(preserved, true);
+    assert.equal(marked, 0);
+    button.props.onClick();
+    assert.equal(marked, 1);
+    assert.equal(findMark({...props, onMarkSelection: null}), undefined);
+    globalThis.__pdfSelectionTestRects = [];
+    assert.equal(findMark(props), undefined);
+  } finally {
+    delete globalThis.__pdfSelectionTestRects;
+  }
+});
+
+test('the marker clears the right edge, bottom toolbar and both selection pins', () => {
+  const bounds = {left: 100, top: -50};
+  const first = {x: 40, y: 180, w: 215, h: 20};
+  const last = {x: 10, y: 210, w: 245, h: 20};
+  assert.deepEqual(pdfSelectionMarkPosition([first, last], bounds, 370, 300),
+    {left: 207, top: 236});
+  assert.deepEqual(pdfSelectionMarkPosition([first, last], bounds, 370, 190),
+    {left: 56, top: 142});
 });

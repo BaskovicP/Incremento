@@ -7,6 +7,7 @@ from datetime import date, datetime, timedelta
 from collections import defaultdict, deque
 from concurrent.futures import CancelledError
 from dataclasses import dataclass
+from itertools import chain
 from threading import Event
 
 try:
@@ -17,6 +18,7 @@ except Exception:
 
 try:
     from .db import (
+        get_knowledge_tree_branch_rows,
         get_knowledge_tree_node,
         get_knowledge_tree_nodes,
         get_connection,
@@ -37,6 +39,7 @@ try:
 except ImportError:
     from config_service import load_addon_config  # type: ignore
     from db import (  # type: ignore
+        get_knowledge_tree_branch_rows,
         get_knowledge_tree_node,
         get_knowledge_tree_nodes,
         get_connection,
@@ -892,20 +895,18 @@ def _rows_in_tree_order(rows: list[dict]) -> list[dict]:
         if parent_card_id == card_id or parent_card_id not in row_by_card_id:
             root_rows.append(row)
 
-    def visit(row: dict) -> None:
-        card_id = int(row["card_id"])
-        if card_id in seen:
-            return
-        seen.add(card_id)
-        ordered.append(row)
-        for child_row in grouped.get(card_id, []):
-            visit(child_row)
-
-    for row in root_rows:
-        visit(row)
-
-    for row in cloned_rows:
-        visit(row)
+    for root in chain(root_rows, cloned_rows):
+        if root["card_id"] in seen:
+            continue
+        pending = [root]
+        while pending:
+            row = pending.pop()
+            card_id = row["card_id"]
+            if card_id in seen:
+                continue
+            seen.add(card_id)
+            ordered.append(row)
+            pending.extend(reversed(grouped.get(card_id, [])))
 
     return ordered
 
@@ -1439,46 +1440,68 @@ def link_cards_to_tree(
 def search_linkable_cards(
     query: str,
     *,
-    exclude_card_ids: set[int] | None = None,
+    exclude_card_ids: set[int] | frozenset[int] | None = None,
     limit: int = 200,
+    col=None,
+    cancel: Event | None = None,
 ) -> list[dict]:
-    if mw is None or getattr(mw, "col", None) is None:
+    if col is None:
+        col = getattr(mw, "col", None)
+    if col is None:
         return []
 
-    exclude_card_ids = {int(card_id) for card_id in (exclude_card_ids or set())}
+    excluded = (
+        exclude_card_ids if isinstance(exclude_card_ids, frozenset)
+        else {int(cid) for cid in exclude_card_ids or ()}
+    )
     limit = max(1, int(limit))
     query = str(query or "").strip()
 
     rows = []
+    page_size = limit * 3
     for sort_field_column in ("sfld", "sf"):
-        sql = (
+        select_sql = (
             f"SELECT c.id, n.{sort_field_column}, n.mid, c.did "
             "FROM cards c "
             "JOIN notes n ON n.id = c.nid "
         )
-        params: list[object] = []
-        if query:
-            sql += f"WHERE lower(n.{sort_field_column}) LIKE lower(?) "
-            params.append(f"%{query}%")
-        sql += "ORDER BY c.id DESC LIMIT ?"
-        params.append(max(limit * 3, limit))
-
+        before_id = None
         try:
-            rows = list(mw.col.db.all(sql, *params) or [])
+            while len(rows) < limit:
+                if cancel is not None and cancel.is_set():
+                    raise CancelledError()
+                conditions = []
+                params: list[object] = []
+                if query:
+                    conditions.append(f"lower(n.{sort_field_column}) LIKE lower(?)")
+                    params.append(f"%{query}%")
+                if before_id is not None:
+                    conditions.append("c.id < ?")
+                    params.append(before_id)
+                where = "WHERE " + " AND ".join(conditions) if conditions else ""
+                page = col.db.all(
+                    f"{select_sql}{where} ORDER BY c.id DESC LIMIT ?", *params, page_size,
+                )
+                rows.extend(row for row in page if int(row[0]) not in excluded)
+                if len(page) < page_size:
+                    break
+                before_id = int(page[-1][0])
             break
+        except CancelledError:
+            raise
         except Exception:
-            rows = []
-            continue
+            if before_id is not None or sort_field_column == "sf":
+                raise
 
     results: list[dict] = []
-    for card_id, title, mid, did in rows:
+    for card_id, title, mid, did in rows[:limit]:
+        if cancel is not None and cancel.is_set():
+            raise CancelledError()
         card_id = int(card_id)
-        if card_id in exclude_card_ids:
-            continue
 
         note_type_name = ""
         try:
-            model = mw.col.models.get(mid)
+            model = col.models.get(mid)
             if model:
                 note_type_name = str(model.get("name") or "").strip()
         except Exception:
@@ -1486,7 +1509,7 @@ def search_linkable_cards(
 
         deck_name = ""
         try:
-            deck = mw.col.decks.get(did)
+            deck = col.decks.get(did)
             if deck:
                 deck_name = str(deck.get("name") or "").strip()
         except Exception:
@@ -1500,8 +1523,6 @@ def search_linkable_cards(
                 "deck_name": deck_name,
             }
         )
-        if len(results) >= limit:
-            break
 
     return results
 
@@ -1554,32 +1575,47 @@ def ancestor_card_ids(rows: list[dict], card_id: int) -> list[int]:
     return ancestors
 
 
-def subtree_node_infos(rows: list[dict], root_card_id: int) -> list[dict]:
+def subtree_node_infos(rows: list[dict], root_card_id: int, *, cancel=None) -> list[dict]:
     root_card_id = int(root_card_id)
-    row_by_card_id = {
-        int(row["card_id"]): _clone_row(row)
-        for row in rows
-    }
-    root_row = row_by_card_id.get(root_card_id)
+    root_row = None
+    children = defaultdict(list)
+    for index, row in enumerate(rows):
+        if cancel is not None and index % 128 == 0 and cancel.is_set():
+            raise CancelledError()
+        if int(row["card_id"]) == root_card_id:
+            root_row = row
+        parent_id = row.get("parent_card_id")
+        if parent_id is not None:
+            children[int(parent_id)].append(row)
     if root_row is None:
         return []
-
-    grouped = _group_rows(rows)
     infos: list[dict] = []
+    seen = {root_card_id}
     queue = deque([(root_row, 0)])
     while queue:
+        if cancel is not None and len(infos) % 128 == 0 and cancel.is_set():
+            raise CancelledError()
         row, depth = queue.popleft()
         clone = _clone_row(row)
-        clone["depth"] = int(depth)
+        clone["depth"] = depth
         infos.append(clone)
-        for child_row in grouped.get(int(clone["card_id"]), []):
-            queue.append((child_row, depth + 1))
+        siblings = children.get(clone["card_id"], [])
+        siblings.sort(key=lambda item: (int(item.get("sort_order", 0)), int(item["card_id"])))
+        for child_row in siblings:
+            child_id = int(child_row["card_id"])
+            if child_id not in seen:
+                seen.add(child_id)
+                queue.append((child_row, depth + 1))
     return infos
 
 
-def subtree_priority_stats(addon_dir: str, profile: str, root_card_id: int) -> dict:
-    rows = get_knowledge_tree_nodes(addon_dir, profile)
-    infos = subtree_node_infos(rows, int(root_card_id))
+def load_subtree_node_infos(addon_dir: str, profile: str, root_card_id: int, *, cancel=None) -> list[dict]:
+    rows = get_knowledge_tree_branch_rows(addon_dir, profile, root_card_id, cancel=cancel)
+    return subtree_node_infos(rows, root_card_id, cancel=cancel)
+
+
+def subtree_priority_stats(addon_dir: str, profile: str, root_card_id: int, *, cancel=None) -> dict:
+    infos = load_subtree_node_infos(addon_dir, profile, root_card_id, cancel=cancel)
     if not infos:
         return {
             "exists": False,
@@ -1592,14 +1628,13 @@ def subtree_priority_stats(addon_dir: str, profile: str, root_card_id: int) -> d
             "selected_priority": None,
         }
 
-    grouped = _group_rows(rows)
     stored = get_priorities(addon_dir, profile, [info["card_id"] for info in infos])
     priorities = [float(stored.get(int(info["card_id"]), 50.0)) for info in infos]
     return {
         "exists": True,
         "total_count": len(infos),
         "descendant_count": max(0, len(infos) - 1),
-        "direct_child_count": len(grouped.get(int(root_card_id), [])),
+        "direct_child_count": sum(info["depth"] == 1 for info in infos),
         "max_depth": max(int(info.get("depth", 0)) for info in infos),
         "min_priority": min(priorities) if priorities else None,
         "max_priority": max(priorities) if priorities else None,
@@ -1791,10 +1826,13 @@ def build_subset_review_rows(
     if col is None:
         return []
 
-    rows = get_knowledge_tree_nodes(addon_dir, profile)
-    infos = subtree_node_infos(rows, int(root_card_id))
-    if not include_descendants and infos:
-        infos = infos[:1]
+    if cancel is not None and cancel.is_set():
+        raise CancelledError()
+    if include_descendants:
+        infos = load_subtree_node_infos(addon_dir, profile, root_card_id, cancel=cancel)
+    else:
+        root = get_knowledge_tree_node(addon_dir, profile, root_card_id)
+        infos = [{**root, "depth": 0}] if root else []
     if not infos:
         return []
 
@@ -1812,11 +1850,14 @@ def build_subset_review_rows(
     subset_rows: list[dict] = []
 
     try:
-        from .db import get_topic_schedule, get_topic_schedules
+        from .db import get_topic_schedules
+        from .topic_scheduler import configured_default_topic_a_factor
     except ImportError:
-        from db import get_topic_schedule, get_topic_schedules  # type: ignore
+        from db import get_topic_schedules  # type: ignore
+        from topic_scheduler import configured_default_topic_a_factor  # type: ignore
 
-    schedules = get_topic_schedules(addon_dir, profile, card_ids) if explicit_col is not None else None
+    schedules = get_topic_schedules(addon_dir, profile, card_ids)
+    default_a_factor = configured_default_topic_a_factor()
     for tree_index, info in enumerate(infos, start=1):
         if cancel is not None and cancel.is_set():
             raise CancelledError()
@@ -1841,12 +1882,8 @@ def build_subset_review_rows(
         a_factor = None
         interval = max(0, int(getattr(card, "ivl", 0) or 0))
         if node_kind == NODE_KIND_TOPIC:
-            try:
-                a_factor, topic_interval = (schedules.get(card_id, (3.5, 1)) if schedules is not None
-                                            else get_topic_schedule(addon_dir, profile, card_id))
-                interval = max(interval, max(0, int(topic_interval or 0)))
-            except Exception:
-                a_factor = None
+            a_factor, topic_interval = schedules.get(card_id, (default_a_factor, 1))
+            interval = max(interval, topic_interval)
 
         next_review_text, next_review_sort = _next_review_label(card, col=col)
         last_review_text, last_review_sort = _last_review_label(latest_reviews.get(card_id))
@@ -1889,29 +1926,30 @@ def build_branch_study_scope(
     addon_dir: str,
     profile: str,
     root_card_id: int,
-    *, col=None,
+    *, col=None, cancel=None,
 ) -> dict | None:
-    if col is None:
-        rows = load_knowledge_tree_nodes(addon_dir, profile, cleanup_missing=False)
-    else:
-        rows = get_knowledge_tree_nodes(addon_dir, profile)
-    infos = subtree_node_infos(rows, int(root_card_id))
+    infos = load_subtree_node_infos(addon_dir, profile, root_card_id, cancel=cancel)
     if not infos:
         return None
 
     root_info = infos[0]
     card_ids = [int(info["card_id"]) for info in infos]
-    if col is not None:
+    if col is None:
+        live_rows = [info for info in infos if get_card_metadata(info["card_id"]) is not None]
+        card_ids = subtree_card_ids(live_rows, root_card_id)
+    else:
         live = set()
         for start in range(0, len(card_ids), 900):
+            if cancel is not None and cancel.is_set():
+                raise CancelledError()
             batch = card_ids[start:start + 900]
             marks = ",".join("?" for _ in batch)
             live.update(int(cid) for cid, in col.db.all(f"SELECT id FROM cards WHERE id IN ({marks})", *batch))
         card_ids = [cid for cid in card_ids if cid in live]
         meta = get_card_metadata(int(root_card_id), col=col) or {}
         root_info = {**root_info, "title": meta.get("title", "")}
-        if not card_ids:
-            return None
+    if not card_ids:
+        return None
     return {
         "root_card_id": int(root_card_id),
         "root_title": str(root_info.get("title") or f"Card {int(root_card_id)}"),
@@ -1927,11 +1965,9 @@ def get_card_priority_context(addon_dir: str, profile: str, card_id: int, *, col
     interval = None
 
     try:
-        from .topic_scheduler import is_topic_card
-        from .db import get_topic_schedule
+        from .topic_scheduler import effective_topic_schedule_state, is_topic_card
     except ImportError:
-        from topic_scheduler import is_topic_card  # type: ignore
-        from db import get_topic_schedule  # type: ignore
+        from topic_scheduler import effective_topic_schedule_state, is_topic_card  # type: ignore
 
     try:
         card = col.get_card(int(card_id)) if col is not None else None
@@ -1946,7 +1982,7 @@ def get_card_priority_context(addon_dir: str, profile: str, card_id: int, *, col
 
     if is_topic:
         try:
-            a_factor, interval = get_topic_schedule(addon_dir, profile, int(card_id))
+            a_factor, _, interval = effective_topic_schedule_state(addon_dir, profile, card)
         except Exception:
             a_factor = None
             interval = None
@@ -1973,25 +2009,16 @@ def set_selected_card_priority(
     col=None,
 ) -> dict:
     clamped_priority = _clamp_priority(priority)
-    set_priority(addon_dir, profile, int(card_id), clamped_priority)
-
     context = get_card_priority_context(addon_dir, profile, int(card_id), col=col)
-    if a_factor is not None and context.get("is_topic"):
-        try:
-            from .db import set_topic_schedule
-        except ImportError:
-            from db import set_topic_schedule  # type: ignore
-
-        interval = int(context.get("interval") or 1)
-        set_topic_schedule(
-            addon_dir,
-            profile,
-            int(card_id),
-            float(a_factor),
-            interval,
+    requested_factor = None if a_factor is None else round(float(a_factor), 3)
+    if context["a_factor"] is not None and requested_factor is not None and requested_factor != context["a_factor"]:
+        set_priority(
+            addon_dir, profile, int(card_id), clamped_priority,
+            a_factor=requested_factor, default_interval=context["interval"],
         )
-        context["a_factor"] = round(float(a_factor), 3)
-        context["interval"] = interval
+        context["a_factor"] = requested_factor
+    else:
+        set_priority(addon_dir, profile, int(card_id), clamped_priority)
 
     context["priority"] = clamped_priority
     return context
@@ -2004,8 +2031,7 @@ def _subtree_target_infos(
     *,
     include_root: bool = True,
 ) -> list[dict]:
-    rows = get_knowledge_tree_nodes(addon_dir, profile)
-    infos = subtree_node_infos(rows, int(root_card_id))
+    infos = load_subtree_node_infos(addon_dir, profile, root_card_id)
     if include_root:
         return infos
     return [info for info in infos if int(info.get("depth", 0)) > 0]

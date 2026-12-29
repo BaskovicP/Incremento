@@ -659,6 +659,21 @@ def test_dynamic_cleanup_captures_rendered_html_for_an_offline_editable_preview(
     assert calls[0][0] == "https://example.test/post"
 
 
+def test_dynamic_export_sends_math_snapshot_through_the_offline_renderer():
+    prepare, namespace = _offline_webpage_preparer()
+    namespace["validate_public_http_url"] = lambda url: url
+    namespace["_fetch_webpage_html"] = lambda *_a, **_kw: pytest.fail("The browser already captured the page")
+    namespace["render_browser_pdf"] = lambda *_a, **_kw: (
+        "https://example.test/final", '<article><a href="details">Math details</a><script>bad()</script></article>'
+    )
+
+    html, pdf = prepare("https://example.test/post", "", 10, style="article", dynamic=True)
+
+    assert pdf is None
+    assert 'href="https://example.test/details"' in html
+    assert "Math details" in html and "<script" not in html
+
+
 @pytest.mark.parametrize("switch_during", ["capture", "print"])
 def test_pdf_render_rejects_profile_changes_before_returning_to_importer(tmp_path, switch_during):
     path = Path(__file__).resolve().parents[1] / "frontend/webpage_dialog.py"

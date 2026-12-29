@@ -75,6 +75,25 @@ def test_done_captures_selected_tag_before_background_work(ui):
     ui.col.tags.bulk_add.assert_called_once_with([123], "reading::finished")
 
 
+def test_done_captures_the_reading_plan_and_reports_completion(ui, monkeypatch):
+    from backend.reading_plan import ReadingPlan
+
+    plan = ReadingPlan((42, 43))
+    get_plan = Mock(return_value=plan)
+    complete = Mock(return_value=SimpleNamespace(undo_step=7, reading_plan_completed=True))
+    monkeypatch.setattr(ui.controller, "_get_reading_plan", get_plan)
+    monkeypatch.setattr(ui.module, "complete_topic", complete)
+
+    ui.controller.handle_command(ui.reviewer, ui.controller.command_for(ui.reviewer))
+    get_plan.return_value = ReadingPlan((42, 99))
+    op = ui.pending[0]
+    op.on_success(op.op(ui.col))
+
+    get_plan.assert_called_once_with("Synthetic")
+    complete.assert_called_once_with(ui.col, 42, done_tag="topic/done", reading_plan=plan)
+    assert ui.controller._show_notice.call_args.args[1] == "Book marked complete in your reading plan."
+
+
 def test_more_menu_done_uses_the_same_selected_tag(ui):
     ui.done_tag[0] = "reading::finished"
     menu = Mock()

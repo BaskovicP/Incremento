@@ -2182,6 +2182,10 @@ msgstr "Local file"
 msgid "session_preview_scheduled"
 msgstr "Scheduled {count} / {target} cards."
 
+#: frontend/learn_dialog.py
+msgid "session_preview_reading_plan_waiting"
+msgstr "{title} is waiting for {prerequisite} in the reading plan."
+
 msgid "session_preview_limited"
 msgstr "Limited by current availability."
 
@@ -2793,3 +2797,6 @@ msgstr "Open writing…"
 #. Writing tabs
 msgid "writing_tab_limit"
 msgstr "Up to {count} writing tabs can stay open. Close a tab before opening another draft."
+
+msgid "hover_remove_tag_group"
+msgstr "Remove this tag group"

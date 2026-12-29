@@ -1,5 +1,7 @@
 import timer_widget
 
+from backend.study_focus import StudyClock
+
 
 class _FakeNote:
     def __init__(self, note_type_name="Basic", tags=None):
@@ -94,6 +96,28 @@ def test_reader_pages_persist_even_when_focus_timer_is_not_running():
     ]
     assert timer_widget._timer_pdf_pages == set()
     assert timer_widget._timer_epub_pages == set()
+
+
+def test_background_pages_and_answers_do_not_enter_activity_counters(monkeypatch):
+    clock = StudyClock()
+    monkeypatch.setattr(timer_widget, "study_clock", clock)
+    persisted = []
+    timer_widget.register_reading_page_callback(lambda kind, cid, page, _cutoff: persisted.append((kind, cid, page)))
+    timer_widget.begin_timer_session(25)
+
+    clock.set_focused(False)
+    timer_widget.record_pdf_page_read(10, 4)
+    timer_widget.record_epub_page_read(20, 1)
+    timer_widget.record_card_answered()
+
+    clock.set_focused(True)
+    timer_widget.record_pdf_page_read(10, 5)
+    timer_widget.record_epub_page_read(20, 2)
+    timer_widget.record_card_answered()
+
+    assert persisted == [("pdf", 10, 5), ("epub", 20, 3)]
+    daily = timer_widget.daily_activity_summary()
+    assert (daily["pdf_pages"], daily["epub_pages"], daily["cards"]) == (1, 1, 1)
 
 
 def test_timer_run_starts_without_pre_timer_activity():

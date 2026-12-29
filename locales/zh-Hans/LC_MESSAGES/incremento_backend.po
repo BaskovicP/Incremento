@@ -40,6 +40,10 @@ msgstr "安装发行版的 DjVuLibre 工具（Debian/Ubuntu：sudo apt install d
 msgid "backend_activity_failed"
 msgstr "操作失败。"
 
+#. Failure message followed by the reason supplied by Anki or SQLite
+msgid "backend_activity_failed_detail"
+msgstr "操作失败。\n\n{error}"
+
 #. Incremento UI: activity general
 msgid "backend_activity_general"
 msgstr "常规"
@@ -308,6 +312,16 @@ msgid "backend_session_start_incremento_failed"
 msgstr "无法开始 Incremento 会话：\n\n{error}"
 
 #. Incremento UI: session unavailable linked
+msgid "backend_session_filtered_decks_changed"
+msgstr "所选卡片现已移入另一个筛选牌组。请重新打开“复习全部”，确认将要清空的牌组。"
+
+msgid "backend_session_reminder_pending_zero"
+msgstr "清空此筛选牌组会更改一张待重试的预览卡片的原始到期日期。"
+
+msgid "backend_session_reminder_skipped"
+msgid_plural "backend_session_reminder_skipped_plural"
+msgstr[0] "提醒模式跳过了 {count} 张卡片，因为 Anki 预览无法将其到期值恢复为原来的 0。"
+
 msgid "backend_session_unavailable_linked"
 msgid_plural "backend_session_unavailable_linked_plural"
 msgstr[0] "{count} 张关联卡片不可用，因为 Anki 无法将已暂停、已隐藏或已在其他筛选牌组中的卡片移入此复习牌组。"

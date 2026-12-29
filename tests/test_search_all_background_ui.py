@@ -9,6 +9,81 @@ from textwrap import dedent
 import pytest
 
 
+def test_closed_search_windows_release_results_and_ignore_late_index_callbacks(tmp_path):
+    script = dedent('''
+        import ast, gc, sys, weakref
+        from pathlib import Path
+        from types import MethodType, ModuleType, SimpleNamespace
+        from aqt.main import AnkiQt
+        from aqt.qt import QApplication, QCoreApplication, QEvent, QTextBrowser, QTimer, QWidget
+        from PyQt6.QtTest import QSignalSpy
+        import aqt.operations
+        package = ModuleType('lifetime_addon')
+        package.__path__ = [str(Path.cwd())]
+        sys.modules['lifetime_addon'] = package
+        from lifetime_addon.frontend import search_all as ui
+        from lifetime_addon.frontend.search_all_results import AnnotationPreview, SearchResults
+        from lifetime_addon.backend import activity_log
+
+        app = QApplication([])
+        app.setQuitOnLastWindowClosed(False)
+        gc.disable()  # AnkiQt disables automatic GC and schedules its own main-thread collections.
+        parent = QWidget()
+        parent.col = object()
+        callbacks, collections, destroyed, snapshots, windows = [], [], [], [], []
+        parent.progress = SimpleNamespace(single_shot=lambda ms, cb, repeat: collections.append(cb))
+        parent.garbage_collect_now = gc.collect
+        parent.deferred_delete_and_garbage_collect = MethodType(AnkiQt.deferred_delete_and_garbage_collect, parent)
+        parent.taskman = SimpleNamespace(run_in_background=lambda task, done, **kw: callbacks.append(done))
+        ui.mw = parent
+        ui._active_profile = lambda: 'Temporary'
+        ui.QWebEngineView = QTextBrowser
+        class QueryOp:
+            def __init__(self, *, parent, op, success): self.success = success
+            def failure(self, callback): self.failed = callback; return self
+            def run_in_background(self): callbacks.append(self.failed)
+        aqt.operations.QueryOp = QueryOp
+        node = next(n for n in ast.parse(Path('__init__.py').read_text()).body
+                    if isinstance(n, ast.FunctionDef) and n.name == '_open_search_all')
+        namespace = dict(mw=parent, _SearchAllDialog=ui._SearchAllDialog, _ADDON_DIR=sys.argv[1],
+                         _open_pdf_card=lambda *_: None, _open_epub_card=lambda *_: None)
+        exec(compile(ast.Module([node], type_ignores=[]), 'search-entrypoint', 'exec'), namespace)
+        for documents in ([], [(10, 'temporary.pdf')], None):
+            def close():
+                dialog = app.activeModalWidget()
+                destroyed.append(QSignalSpy(dialog.destroyed))
+                windows.append(weakref.ref(dialog))
+                result = AnnotationPreview('Temporary result ' * 10000, 'passage', 'green')
+                snapshots.append(weakref.ref(result))
+                dialog._search_progress({}, SearchResults('<p>Result</p>', {'h0': result}))
+                dialog._start_pdf_index(documents)
+                dialog.reject()
+            QTimer.singleShot(0, close)
+            namespace['_open_search_all']()
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            app.processEvents()
+        assert [len(spy) for spy in destroyed] == [1, 1, 1], 'Closed Search ALL windows still own Qt controls'
+        assert not parent.findChildren(ui._SearchAllDialog)
+        assert len(callbacks) == 2
+        # The file worker completes and document discovery fails after Qt released both dialogs.
+        callbacks.pop(0)(SimpleNamespace(result=lambda: None))
+        callbacks.pop(0)(RuntimeError('retired query'))
+        app.processEvents()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        for collect in collections: collect()
+        rows = activity_log.snapshot_activities()
+        assert sorted(row['status'] for row in rows) == ['cancelled', 'cancelled', 'succeeded']
+        assert not any(row['can_retry'] or row['can_cancel'] for row in rows)
+        assert all(ref() is None for ref in snapshots), 'Activity history retained closed search results'
+        assert all(ref() is None for ref in windows), 'Activity history or collection hooks retained a dialog'
+    ''')
+    result = subprocess.run(
+        [sys.executable, '-c', script, str(tmp_path)], cwd=Path(__file__).resolve().parents[1],
+        env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen'}, capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 @pytest.mark.parametrize("media", ["pdf", "epub"])
 def test_real_result_link_hover_marks_annotation_source_instead_of_showing_plain_page(tmp_path, media):
     script = dedent(r'''

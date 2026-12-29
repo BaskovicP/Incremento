@@ -6,6 +6,7 @@ No Anki mocking needed — statistics.py has no Anki imports.
 import importlib.util
 import json
 import os
+import sqlite3
 from types import SimpleNamespace
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -556,23 +557,149 @@ class TestDeleteStats:
         save_stats(str(tmp_path), "TestProfile", {"lifetime": _empty()})
         assert (tmp_path / "user_files" / "TestProfile" / "custom_learn_stats.json").exists()
 
-    def test_delete_functions_handle_db_error_gracefully(self, tmp_path, monkeypatch):
-        """DB operations in delete functions should be best-effort (no raise)."""
-        def failing_conn(addon_dir):
-            raise Exception("DB gone")
+    def test_explicit_deletions_report_an_unavailable_database_and_keep_the_file(self, tmp_path, monkeypatch):
+        # Ordinary saves may use the canonical file alone. Destructive commands
+        # must also clear their SQLite fallback before reporting success.
+        def failing_conn(addon_dir, profile):
+            raise sqlite3.OperationalError("database unavailable")
+
         monkeypatch.setattr(_mod, "get_connection", failing_conn)
-        # Pre-populate file so the JSON path runs before DB
         stats_file = tmp_path / "user_files" / "TestProfile" / "custom_learn_stats.json"
         stats_file.parent.mkdir(parents=True)
         data = {"daily": {"date": _effective_date(), "counts": _empty()}, "lifetime": _empty()}
         stats_file.write_text(json.dumps(data), encoding="utf-8")
-        # Should not raise even if DB fails
-        delete_daily_stats(str(tmp_path), "TestProfile")
-        delete_lifetime_stats(str(tmp_path), "TestProfile")
-        delete_all_stats(str(tmp_path), "TestProfile")
+        for delete in (delete_daily_stats, delete_lifetime_stats, delete_all_stats):
+            with pytest.raises(sqlite3.OperationalError, match="database unavailable"):
+                delete(str(tmp_path), "TestProfile")
+            assert json.loads(stats_file.read_text()) == data
+
+
+@pytest.mark.parametrize("scope", ["daily", "lifetime", "all"])
+@pytest.mark.parametrize("failure", ["statement", "commit", "commit_without_file", "file"])
+def test_stats_deletion_failure_preserves_both_stores_and_can_be_retried(tmp_path, monkeypatch, scope, failure):
+    addon, profile = str(tmp_path), "Maintenance"
+    monkeypatch.setattr(_mod, "_effective_date", lambda _: "2026-10-14")
+    result = make_result(card=7)
+    result.review_seconds = 10
+    StatsManager(addon, profile).record(result, "daily", study_kind="topics")
+    _mod.record_reading_page(addon, profile, "pdf", 1, 2)
+    _mod.record_video_watch(addon, profile, 3, 12)
+    path = _mod._get_stats_path(addon, profile)
+    # Rollback also preserves the existing file formatting and unknown legacy data.
+    raw = json.loads(path.read_text())
+    raw["legacy"] = "preserve on failure"
+    path.write_text(json.dumps(raw, indent=2))
+    before = path.read_bytes()
+    if failure == "commit_without_file":
+        path.unlink()
+    conn = _mod.get_connection(addon, profile)
+    tables = ("stats", "stats_daily_history", "reading_page_history", "video_watch_history")
+
+    def snapshot():
+        return [conn.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall() for table in tables]
+
+    db_before = snapshot()
+    delete = {"daily": delete_daily_stats, "lifetime": delete_lifetime_stats, "all": delete_all_stats}[scope]
+    with monkeypatch.context() as fault:
+        if failure == "file":
+            # Fail only at publication of the canonical result.
+            publish = "unlink" if scope == "all" else "replace"
+            original = getattr(os, publish)
+
+            def fail_publish(*args, **kwargs):
+                target = args[0] if publish == "unlink" else args[1]
+                if os.fspath(target) == os.fspath(path):
+                    raise PermissionError("canonical file unavailable")
+                return original(*args, **kwargs)
+
+            fault.setattr(os, publish, fail_publish)
+        else:
+            table = "stats" if scope == "lifetime" else "video_watch_history"
+            body = "SELECT RAISE(ABORT, 'injected write failure')"
+            if failure.startswith("commit"):
+                conn.execute("PRAGMA foreign_keys=ON")
+                conn.execute("CREATE TABLE required_row(id INTEGER PRIMARY KEY)")
+                conn.execute("CREATE TABLE deferred_row(id REFERENCES required_row(id) DEFERRABLE INITIALLY DEFERRED)")
+                body = "INSERT INTO deferred_row VALUES(1)"
+            conn.execute(f"CREATE TRIGGER fail_delete AFTER DELETE ON {table} BEGIN {body}; END")
+            conn.commit()
+        with pytest.raises((sqlite3.Error, PermissionError)):
+            delete(addon, profile)
+    assert not conn.in_transaction
+    if failure == "commit_without_file":
+        assert not path.exists()
+    else:
+        assert path.read_bytes() == before
+    assert not list(path.parent.glob(f".{path.name}.*.tmp"))
+    assert snapshot() == db_before
+    if failure != "file":
+        conn.execute("DROP TRIGGER fail_delete")
+        conn.commit()
+
+    delete(addon, profile)
+    saved = load_stats(addon, profile)
+    assert _mod._load_stats_from_db(addon, profile) == saved
+    if scope == "all":
+        assert not path.exists() and snapshot() == [[], [], [], []]
+    elif scope == "daily":
+        assert "daily" not in saved and "lifetime" in saved
+        assert snapshot()[1:] == [[], [], []]
+    else:
+        assert "lifetime" not in saved and "daily" in saved
+        assert snapshot()[2:] == db_before[2:]
+
+
+@pytest.mark.parametrize("scope", ["daily", "lifetime"])
+def test_partial_delete_requires_readable_fallback_when_file_is_missing(tmp_path, scope):
+    addon, profile = str(tmp_path), "Fallback"
+    StatsManager(addon, profile).record(make_result(card=7), "daily")
+    path = _mod._get_stats_path(addon, profile)
+    path.unlink()
+    conn = _mod.get_connection(addon, profile)
+    before = conn.execute("SELECT * FROM stats").fetchall()
+
+    def deny_fallback(action, table, *args):
+        if action == sqlite3.SQLITE_READ and table == "stats":
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    conn.set_authorizer(deny_fallback)
+    try:
+        with pytest.raises(sqlite3.DatabaseError):
+            (delete_daily_stats if scope == "daily" else delete_lifetime_stats)(addon, profile)
+    finally:
+        conn.set_authorizer(None)
+    assert not path.exists()
+    assert conn.execute("SELECT * FROM stats").fetchall() == before
 
 
 class TestRecordTimeOnly:
+    @pytest.mark.parametrize("canonical", ["missing", "corrupt"])
+    def test_review_waits_for_readable_prior_state_then_records_once_on_retry(self, tmp_path, canonical):
+        addon, profile = str(tmp_path), "Fallback"
+        manager = StatsManager(addon, profile)
+        result = SimpleNamespace(card=7, card_type="items", tag=None, mode="random", review_seconds=12)
+        manager.record(result, "daily")
+        path = _mod._get_stats_path(addon, profile)
+        if canonical == "missing":
+            path.unlink()
+        else:
+            path.write_bytes(b"{partial")
+        conn = _mod.get_connection(addon, profile)
+        original = conn.execute("SELECT * FROM stats ORDER BY scope").fetchall()
+        conn.set_authorizer(lambda action, table, *_:
+                            sqlite3.SQLITE_DENY if action == sqlite3.SQLITE_READ and table == "stats" else sqlite3.SQLITE_OK)
+        try:
+            with pytest.raises(sqlite3.DatabaseError):
+                manager.record(result, "daily")
+        finally:
+            conn.set_authorizer(None)
+        assert (path.read_bytes() if path.exists() else None) == (None if canonical == "missing" else b"{partial")
+        assert conn.execute("SELECT * FROM stats ORDER BY scope").fetchall() == original
+        manager.record(result, "daily")
+        assert _mod.load_stats(addon, profile)["lifetime"]["type"] == {"items": 2}
+        assert manager.session_time["type"] == {"items": 24}
+
     def test_records_time_for_valid_card(self, tmp_path):
         sm = StatsManager(str(tmp_path), "TestProfile")
         result = make_result(card_type="topics", tag="health", mode="random")
@@ -1003,6 +1130,29 @@ class TestDailyHistory:
         assert row["counts"] == _empty()
         assert row["seconds"] == {"type": {}, "tags": {}}
         assert row["reading"] == {"pdf_pages": 0, "epub_pages": 0, "pages": 0}
+
+    def test_delete_today_before_first_review_preserves_yesterdays_activity(self, tmp_path, monkeypatch):
+        addon, profile = str(tmp_path), "TestProfile"
+        monkeypatch.setattr(_mod, "_effective_date", lambda _: "2026-04-22")
+        manager = StatsManager(addon, profile)
+        result = make_result()
+        result.review_seconds = 12.0
+        manager.record(result, "daily", study_kind="topics")
+        _mod.record_reading_page(addon, profile, "pdf", 10, 1)
+        _mod.record_video_watch(addon, profile, 20, 19.0)
+        previous = _mod.load_daily_history(addon, profile, days=1)[0]
+        aggregates = load_stats(addon, profile)
+
+        monkeypatch.setattr(_mod, "_effective_date", lambda _: "2026-04-23")
+        _mod.record_reading_page(addon, profile, "epub", 11, 1)
+        _mod.record_video_watch(addon, profile, 21, 11.0)
+        delete_daily_stats(addon, profile)
+
+        yesterday, today = _mod.load_daily_history(addon, profile, days=2)
+        assert yesterday == previous
+        assert today["reading"]["pages"] == 0
+        assert _mod.load_media_activity(addon, profile)["video_watch_seconds"] == 19.0
+        assert load_stats(addon, profile) == aggregates
 
 
 class TestStatisticsGoalsAndCsv:

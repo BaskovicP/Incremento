@@ -157,7 +157,7 @@ def _card_from_ref(card_ref, browser=None):
     return card if _is_card_like(card) else None
 
 
-def _selected_browser_card_refs(browser) -> list[object]:
+def selected_browser_card_refs(browser) -> list[object]:
     if browser is None:
         return []
 
@@ -181,6 +181,8 @@ def _selected_browser_card_refs(browser) -> list[object]:
                 continue
             seen.add(card_id)
             refs.append(card if card is not None else card_id)
+        if refs:
+            break
     return refs
 
 
@@ -221,7 +223,7 @@ def resolve_browser_priority_card(editor, browser=None):
     if browser is None:
         browser = _browser_for_editor(editor)
 
-    selected_refs = _selected_browser_card_refs(browser)
+    selected_refs = selected_browser_card_refs(browser)
     if len(selected_refs) > 1:
         return None
     if len(selected_refs) == 1:

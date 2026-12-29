@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from concurrent.futures import CancelledError
 from contextlib import contextmanager
 from dataclasses import dataclass
+import os
 from pathlib import Path
 from threading import RLock
 import time
@@ -36,6 +38,13 @@ class PdfIndexDocument:
     generation: int
 
 
+@dataclass(frozen=True)
+class PdfIndexSource:
+    card_id: int
+    filename: str
+    generation: int
+
+
 @contextmanager
 def publishing_pdf_index(addon_dir, profile, document):
     """Hold the deletion guard through the index/state transaction."""
@@ -55,21 +64,6 @@ def invalidate_pdf_index_jobs(addon_dir, profile):
         for key in tuple(_versions):
             if key[:2] == prefix:
                 _versions[key] = _generation
-
-
-def _document(addon_dir, profile, cid, note):
-    key = _key(addon_dir, profile, cid)
-    with _lock:
-        version = _versions.setdefault(key, _generation)
-        return PdfIndexDocument(
-            int(cid),
-            pdf_storage_abspath(
-                note.pdf_filename,
-                addon_dir=addon_dir,
-                profile=profile,
-            ),
-            version,
-        )
 
 
 def pdf_cards_for_notes(col, note_ids):
@@ -93,16 +87,44 @@ def pdf_cards_for_notes(col, note_ids):
     return cards
 
 
-def prepare_pdf_index_documents(addon_dir, profile, col, card_ids, *, cancel=None):
+def collect_pdf_index_sources(addon_dir, profile, col, card_ids, *, cancel=None):
+    """Snapshot filenames and ownership while Anki serializes collection reads."""
     metadata = SearchCollection(col, cancel=cancel)
     ids = tuple(dict.fromkeys(int(cid) for cid in card_ids))
     metadata.load_document_titles(ids)
-    documents = []
+    prefix = _key(addon_dir, profile, 0)[:2]
+    sources = []
     for cid in ids:
         metadata.check_cancelled()
-        if metadata.pdf_card_available(cid, addon_dir, profile):
-            documents.append(_document(addon_dir, profile, cid, metadata.notes[metadata.cards[cid]]))
+        note = metadata.notes.get(metadata.cards.get(cid))
+        if note is not None and note.pdf_filename:
+            with _lock:
+                version = _versions.setdefault((*prefix, cid), _generation)
+            sources.append(PdfIndexSource(cid, note.pdf_filename, version))
+    return sources
+
+
+def resolve_pdf_index_documents(addon_dir, profile, sources, *, cancel=None):
+    """Resolve captured filenames on disk without consulting Anki."""
+    paths = {}
+    documents = []
+    for source in sources:
+        if cancel is not None and cancel.is_set():
+            raise CancelledError()
+        if source.filename not in paths:
+            try:
+                path = pdf_storage_abspath(source.filename, addon_dir=addon_dir, profile=profile)
+                paths[source.filename] = path if path and os.path.isfile(path) else ""
+            except (OSError, ValueError, RuntimeError):
+                paths[source.filename] = ""
+        if path := paths[source.filename]:
+            documents.append(PdfIndexDocument(source.card_id, path, source.generation))
     return documents
+
+
+def prepare_pdf_index_documents(addon_dir, profile, col, card_ids, *, cancel=None):
+    sources = collect_pdf_index_sources(addon_dir, profile, col, card_ids, cancel=cancel)
+    return resolve_pdf_index_documents(addon_dir, profile, sources, cancel=cancel)
 
 
 def reconcile_pdf_search_indexes(addon_dir, profile, col, *, card_ids=None, cancel=None):

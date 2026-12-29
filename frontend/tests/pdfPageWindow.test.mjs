@@ -74,6 +74,27 @@ test('neighbor preparation warms the display renderer and cancels it before fore
   assert.equal(canvas.width * canvas.height, 0);
 });
 
+test('turning to the warming page shares its display resources until another page is requested', async () => {
+  const callbacks = [];
+  let cancels = 0, finish;
+  const neighbor = {pageNumber: 2, cleanup() {}, getViewport: ({scale}) => ({width: 600*scale, height: 800*scale}),
+    render() {return {promise: new Promise(resolve => {finish = resolve;}),
+      cancel() {cancels++; finish();}};}};
+  const window = createPdfPageWindow({numPages: 3, getPage: async () => neighbor}, {
+    schedule: callback => {callbacks.push(callback); return callback;}, cancel() {},
+    createCanvas: () => ({getContext: () => ({})}),
+  });
+  window.display({pageNumber: 1, cleanup() {}});
+  const warmup = callbacks.shift()();
+  await Promise.resolve();
+  window.pause(2);
+  assert.equal(cancels, 0, 'keep in-flight decoding for the requested page');
+  window.pause(3);
+  await warmup;
+  assert.equal(cancels, 1, 'a newer destination cancels the obsolete neighbor');
+  assert.equal(window.has(neighbor), false);
+});
+
 test('image-heavy pages stop idle decoding at the memory budget', async () => {
   const h = harness({maxBytes: 64 * 1024 * 1024, estimateBytes: () => 32 * 1024 * 1024});
   h.window.display(h.page(800)); await h.drain();

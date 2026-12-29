@@ -14,6 +14,7 @@ try:
         _effective_date,
         _normalize_number_map,
         daily_learning_outcomes_from_collection,
+        daily_tag_breakdown_from_collection,
         learning_outcome_history_from_collection,
         learning_card_states_from_collection,
     )
@@ -27,6 +28,7 @@ except ImportError:
         _effective_date,
         _normalize_number_map,
         daily_learning_outcomes_from_collection,
+        daily_tag_breakdown_from_collection,
         learning_outcome_history_from_collection,
         learning_card_states_from_collection,
     )
@@ -222,10 +224,22 @@ def request_learning_card_states(parent, profile, day_end_time, on_result, *, is
     )
 
 
-def request_daily_learning_outcomes(parent, profile, day_end_time, on_result, *, is_current):
+def request_daily_learning_outcomes(parent, profile, day_end_time, on_result, *, is_current, on_tags=None):
+    """The dialog needs both charts. The deck browser needs only the grades."""
+    def load(col, classifier):
+        grades = daily_learning_outcomes_from_collection(col, day_end_time, classifier=classifier)
+        if on_tags is None:
+            return grades
+        return grades, daily_tag_breakdown_from_collection(col, day_end_time, classifier=classifier)
+
+    def received(result):
+        if on_tags is not None:
+            result, tags = result if result is not None else (None, None)
+            on_tags(tags)
+        on_result(result)
+
     _request_learning_statistics(
-        parent, profile, day_end_time, on_result, is_current=is_current,
-        load=lambda col, classifier: daily_learning_outcomes_from_collection(col, day_end_time, classifier=classifier),
+        parent, profile, day_end_time, received, is_current=is_current, load=load,
     )
 
 

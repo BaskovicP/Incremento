@@ -35,6 +35,8 @@ def test_review_all_reminder_preserves_schedules_and_rules_across_repeated_answe
                     addon_dir = os.path.join(root, kind, state)
                     os.makedirs(addon_dir)
                     col = Collection(os.path.join(addon_dir, "synthetic.anki2"))
+                    # A due review must have a restorable home date for Reminder.
+                    col.crt -= 7 * 86400
                     profile = "SyntheticProfile"
                     try:
                         for module in (topic_scheduler, custom_schedule):

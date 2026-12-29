@@ -50,9 +50,9 @@ def _context():
             int(card.id) if getattr(mw, 'state', '') == 'review' and card is not None else 0)
 
 
-def _render_link(parent):
+def _render_link(parent, *, hover_help=True):
     data = json.dumps(dict(parent=parent, command=_command, label=t('study_parent'),
-                           unavailable=t('study_unavailable')))
+                           unavailable=t('study_unavailable'), hoverHelp=hover_help))
     mw.reviewer.web.eval("""(() => {
       const data = %s;
       document.getElementById('incremento-parent-context')?.remove();
@@ -98,10 +98,11 @@ def _render_link(parent):
       button.id = 'incremento-parent-context'; button.type = 'button';
       button.dataset.parentState = data.parent?.available ? 'available' : 'unavailable';
       button.disabled = !data.parent?.available;
-      button.title = data.label + (data.parent ? ': ' + data.parent.title : '')
+      const description = data.label + (data.parent ? ': ' + data.parent.title : '')
         + (button.disabled ? ' · ' + data.unavailable : '');
+      button.title = data.hoverHelp ? description : '';
       button.setAttribute('aria-label', data.label);
-      button.setAttribute('aria-description', button.title);
+      button.setAttribute('aria-description', description);
       button.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" '
         + 'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">'
         + '<path d="M8 3h8v7H8z M12 10v4 M5 18v-4h14v4 M2 18h6v4H2z M16 18h6v4h-6z"/></svg>';
@@ -139,7 +140,8 @@ def reviewer_shown(*_):
         return
     _review_context, _snapshot = context, None
     command = _command = _PREFIX + secrets.token_urlsafe(24)
-    _render_link(None)
+    hover_help = config.get('button_hover_help', True)
+    _render_link(None, hover_help=hover_help)
     profile, collection, card_id = context
     def work(col):
         if col is collection and _command == command:
@@ -152,7 +154,7 @@ def reviewer_shown(*_):
             if result is not None:
                 result = {key: result[key] for key in ('card_id', 'title', 'available')}
                 result['title'] = result['title'] or t('reader_card_number', number=result['card_id'])
-            _render_link(result)
+            _render_link(result, hover_help=hover_help)
     QueryOp(parent=mw, op=work, success=ready).failure(lambda _error: ready(None)).run_in_background()
 
 

@@ -81,6 +81,17 @@ def test_selected_node_shows_compact_tree_browser_layout(tmp_path, theme):
         dialog._tree.addTopLevelItem(root)
         child.setSelected(True)
         dialog._tree.setCurrentItem(child)
+        # Zero is a valid and sometimes highest priority. Reopening the editor
+        # must display the stored value, even when the user only edits the factor.
+        captured_priorities = []
+        class CapturePriority:
+            def __init__(self, **fields):
+                captured_priorities.append(fields['current_priority'])
+            def exec(self):
+                return False
+        tree.KnowledgeTreePriorityDialog = CapturePriority
+        dialog._show_priority_editor(2, {}, {'priority': 0.0}, {})
+        assert captured_priorities == [0.0], captured_priorities
         dialog.show()
         app.processEvents()
 

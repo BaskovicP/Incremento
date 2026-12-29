@@ -26,3 +26,20 @@ test('the selected import list mounts at most 100 editable rows and keeps page n
   assert.match(html, /Next page/);
   assert.equal(items.length, 10000);
 });
+
+test('a title draft keeps empty text and spaces on its original import page until committed', async () => {
+  const nodes = Array.from({length: 101}, (_, i) => ({
+    id: String(i), title: 'Book ' + String(i).padStart(3, '0'), url: 'https://example.test/' + i,
+  }));
+  const items = Object.values(buildBookmarkItems(nodes));
+  const {ImportRows} = await loadJsx(new URL('../src/bookmarks/components/ImportRows.jsx', import.meta.url));
+  for (const value of ['', 'Zebra ', '  Zebra notes  ']) {
+    const html = renderToString(React.createElement(ImportRows, {items, titleDraft: {id: '0', value}}));
+    const firstRow = html.match(/<article .*?<\/article>/s)?.[0];
+    const title = firstRow?.match(/<input type="text"[^>]*?value="([^"]*)"/)?.[1];
+    assert.equal(title, value);
+    assert.match(firstRow, /data-row-id="0"/);
+    assert.doesNotMatch(html, /data-row-id="100"/);
+  }
+  assert.equal(items[0].title, 'Book 000');
+});

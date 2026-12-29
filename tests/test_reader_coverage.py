@@ -98,10 +98,10 @@ def test_invalid_coverage_cannot_write(tmp_path, change):
 
 def test_new_reader_schema_rolls_back_every_change_with_its_ledger():
     conn = sqlite3.connect(':memory:')
-    previous = db._SCHEMA_MIGRATIONS[:-1]
+    previous = tuple(m for m in db._SCHEMA_MIGRATIONS if m[0] < 26)
     initialize_schema(conn, bootstrap=db._create_tables, migrations=previous)
     version = conn.execute('PRAGMA user_version').fetchone()[0]
-    migration = db._SCHEMA_MIGRATIONS[-1]
+    migration = next(m for m in db._SCHEMA_MIGRATIONS if m[0] == 26)
     def interrupted(c):
         migration[2](c)
         raise RuntimeError('interrupted')

@@ -67,7 +67,7 @@ def normalize_controls(value):
     return clean
 
 
-def normalize_workspace(value):
+def normalize_workspace(value, *, named=False):
     if not isinstance(value, dict) or type(value.get('version')) is not int or value['version'] != 1:
         return None
     state, geometry = _encoded(value.get('state')), _encoded(value.get('geometry'))
@@ -131,6 +131,9 @@ def normalize_workspace(value):
                 item[key] = number
         if isinstance(pane.get('controls'), dict):
             item['controls'] = normalize_controls(pane['controls'])
+        if named and kind in ('pdf', 'pdf_reference'):
+            for key in ('page', 'scroll', 'resume_position'):
+                item.pop(key, None)
         clean.append(item)
     result = {'version': 1, 'state': state, 'geometry': geometry, 'panes': clean}
     if type(value.get('open_as_tabs')) is bool:
@@ -151,7 +154,7 @@ def normalize_workspaces(value):
                 break
             if workspace_name(name) != name:
                 continue
-            snapshot = normalize_workspace(snapshot)
+            snapshot = normalize_workspace(snapshot, named=True)
             if snapshot is not None:
                 clean[name] = snapshot
         if clean:

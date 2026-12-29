@@ -82,9 +82,9 @@ PDF_TOOLBAR_REFERENCE = (
 PDF_COMPACT_REFERENCE = (
     "contents", "search", "previous_page", "page_location", "next_page",
     "zoom_out", "zoom_percent", "zoom_in",
-    "read_to_here", "extract", "bookmark", "annotate", "review_all", "review_options",
-    "more", "show_controls",
-    "clickable_links", "jump_back", "page_links", "progress_percent",
+    "read_to_here", "mark_selection", "annotate", "highlights", "extract", "bookmark",
+    "review_all", "review_options", "clickable_links", "jump_back", "page_links",
+    "progress_percent", "more", "show_controls",
 )
 
 PDF_EXPANDED_ROW_REFERENCE = (

@@ -45,6 +45,8 @@ def test_browser_pdf_includes_javascript_content_links_and_screen_or_article_lay
 
         Page.evaluate = measure_image_wait
         diagram = 'https://93.184.216.34/older/diagram.gif'
+        responsive_diagram = 'https://93.184.216.34/responsive.gif'
+        broken_variant = 'https://93.184.216.34/unavailable.webp'
         gif = base64.b64decode(
             'R0lGODlhKAAYAPABAAAA/////yH5BAAAAAAALAAAAAAoABgAAAJPjI+py+0P4wOyNoCtPrhv63nfJIoj01Fcdiqpy7bG'
             'u5inXccfjuqgfwFGeA5iUEhSQWgbI4K5Q86cFSP1p3ymttyuF/cNi7mJsfkrS6sfBQA7'
@@ -59,6 +61,8 @@ def test_browser_pdf_includes_javascript_content_links_and_screen_or_article_lay
                 'https://93.184.216.34/dynamic.js': ('text/javascript', b'setTimeout(()=>fetch("/api").then(r=>r.json()).then(data=>{const p=document.createElement("p");p.textContent=data.text;document.querySelector("article").append(p)}),200)'),
                 'https://93.184.216.34/api': ('application/json', b'{"text":"Loaded by JavaScript"}'),
                 diagram: ('image/gif', gif),
+                responsive_diagram: ('image/gif', gif),
+                broken_variant: ('text/html', b'Image unavailable'),
             }
             mime, data = body[request.full_url]
             response = io.BytesIO(data)
@@ -72,6 +76,8 @@ def test_browser_pdf_includes_javascript_content_links_and_screen_or_article_lay
                 '<p class="screen-only">Screen appearance text</p><a href="/reference">A reference</a>'
                 '<details><summary>More</summary><p>Expanded detail text</p></details>'
                 '<img data-src="/older/diagram.gif"><img data-src="/older/diagram.gif">'
+                '<picture><source type="image/webp" srcset="/unavailable.webp">'
+                '<img src="/responsive.gif" alt="Responsive diagram"></picture>'
                 '</article><script src="/dynamic.js"></script></body></html>')
         for style in ('website', 'article'):
             request = dict(url='https://93.184.216.34/article', html=html, style=style,
@@ -81,6 +87,7 @@ def test_browser_pdf_includes_javascript_content_links_and_screen_or_article_lay
             Path(sys.argv[4], style + '.pdf').write_bytes(pdf)
         assert calls.count('https://93.184.216.34/dynamic.js') == 2, calls
         assert calls.count('https://93.184.216.34/api') == 2, calls
+        assert calls.count(broken_variant) == calls.count(responsive_diagram) == 2, calls
         assert len(image_wait_budgets) == 3, image_wait_budgets
         assert image_wait_budgets[0] > 20000, image_wait_budgets
         assert all(budget <= 20000 for budget in image_wait_budgets[1:]), image_wait_budgets
@@ -105,7 +112,7 @@ def test_browser_pdf_includes_javascript_content_links_and_screen_or_article_lay
                 assert 'https://93.184.216.34/reference' in links, links
                 assert 'https://93.184.216.34/reference' in text, text
                 sizes = [(image['width'], image['height']) for page in doc for image in page.get_image_info()]
-                assert sizes.count((40, 24)) == 2, sizes
+                assert sizes.count((40, 24)) == 3, sizes
                 doc[0].get_pixmap().save(Path(sys.argv[1]) / (style + '.png'))
     ''')
     result = subprocess.run([sys.executable, "-c", inspect, str(tmp_path)], capture_output=True, text=True, timeout=15)

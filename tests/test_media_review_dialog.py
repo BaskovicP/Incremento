@@ -13,7 +13,7 @@ import pytest
 _ADDON_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 
 
-def test_reminder_checkbox_changes_launch_mode_without_changing_selected_cards():
+def test_reminder_checkbox_excludes_only_cards_whose_home_due_date_cannot_be_restored():
     script = dedent(
         r"""
         import os
@@ -33,7 +33,10 @@ def test_reminder_checkbox_changes_launch_mode_without_changing_selected_cards()
                 None, media_label=media_kind.upper(), media_kind=media_kind,
                 preview_rows=[{
                     "card_id": 30, "card_label": "Synthetic future topic",
-                    "is_topic": True, "is_due": False, "media_position": 3,
+                    "is_topic": True, "is_due": False, "media_position": 3, "reminder_home_due_zero": False,
+                }, {
+                    "card_id": 31, "card_label": "Synthetic day-zero item",
+                    "is_topic": False, "media_position": 4, "reminder_home_due_zero": True,
                 }], current_position=7,
             )
             checkbox = next(
@@ -43,24 +46,28 @@ def test_reminder_checkbox_changes_launch_mode_without_changing_selected_cards()
             assert not checkbox.isChecked()
             assert dialog.selected_options()["reschedule"] is True
             original_selection = dialog.selection_summary()
-            assert original_selection["selected_count"] == 1
+            assert original_selection["card_ids"] == [30, 31]
 
             checkbox.click()
             assert dialog.selected_options()["reschedule"] is False
-            assert dialog.selection_summary() == original_selection
+            assert dialog.selection_summary()["card_ids"] == [30]
+            assert dialog._excluded_tree.topLevelItem(0).text(3) == "Anki Preview cannot restore this card’s original due value of zero."
             assert dialog._review_button.text() == "Preview 1 Card"
             assert "unchanged" in dialog._preview_label.text()
             saved = dialog.selected_options()
 
             checkbox.click()
             assert dialog.selected_options()["reschedule"] is True
-            assert dialog._review_button.text() == "Review 1 Card"
+            assert dialog._review_button.text() == "Review 2 Cards"
+            assert dialog.selection_summary()["card_ids"] == original_selection["card_ids"]
             reopened = MediaAttachedReviewDialog(
                 None, media_label=media_kind.upper(), media_kind=media_kind,
-                preview_rows=[], initial_options=saved,
+                preview_rows=[{"card_id": 32, "reminder_blocked_deck": True}], initial_options=saved,
             )
             assert reopened.selected_options()["reschedule"] is False
             assert not reopened._review_button.isEnabled()
+            assert "pending Reminder" in reopened._excluded_tree.topLevelItem(0).text(3)
+            assert "1 blocked by a pending Reminder" in reopened._preview_label.text()
             reopened.close()
             dialog.close()
         print("Reminder checkbox: ok")
@@ -93,9 +100,10 @@ def _load_dialog_module(monkeypatch):
             imports.setattr(qt_module, name, type(name, (), {}), raising=False)
         imports.setattr(qt_module, "QDialog", _DialogBase, raising=False)
         imports.setattr(qt_module, "qconnect", lambda *_args: None, raising=False)
-        imports.setattr(aqt, "mw", object(), raising=False)
+        imports.setattr(aqt, "mw", types.SimpleNamespace(col=object()), raising=False)
 
         session_stub = types.ModuleType("session")
+        session_stub.ExplicitReviewSelection = types.SimpleNamespace
         session_stub.start_explicit_review_from_selector = lambda *_args, **_kwargs: True
         session_stub.record_media_review_inspection_started = lambda *_args: None
         session_stub.record_media_review_inspection_finished = lambda *_args: None
@@ -111,6 +119,7 @@ def _load_dialog_module(monkeypatch):
         module = importlib.util.module_from_spec(spec)
         imports.setitem(sys.modules, module_name, module)
         spec.loader.exec_module(module)
+    monkeypatch.setattr(module, "get_active_profile", lambda: "Profile")
     return module
 
 
@@ -173,6 +182,60 @@ def test_filtered_deck_confirmation_localizes_buttons_and_defaults_to_no(monkeyp
     assert module._confirm_filtered_deck_release(None, "Deck impact") is True
 
 
+@pytest.mark.parametrize("phase", ["inspection", "preview", "accept", "deferred_start"])
+def test_media_review_drops_replaced_collection_at_each_launch_boundary(monkeypatch, phase):
+    from concurrent.futures import CancelledError
+
+    module = _load_dialog_module(monkeypatch)
+    collection, replacement = object(), object()
+    operations, dialogs, builds, deferred, notices = [], [], [], [], []
+    window = types.SimpleNamespace(col=collection, state="review", moveToState=lambda _state: None)
+    monkeypatch.setattr(module, "mw", window)
+    monkeypatch.setattr(module, "get_active_profile", lambda: "Profile", raising=False)
+    monkeypatch.setattr(module, "_run_media_review_query", lambda **kw: operations.append(kw))
+    monkeypatch.setattr(module, "inspect_linked_media_review_rows", lambda *args, **kw: [{"card_id": 7}])
+    monkeypatch.setattr(module, "start_explicit_review_from_selector", lambda *args, **kw: builds.append(kw))
+    monkeypatch.setattr(module, "showInfo", notices.append)
+    monkeypatch.setattr(module, "QTimer", types.SimpleNamespace(singleShot=lambda _ms, fn: deferred.append(fn)))
+
+    class Dialog:
+        def __init__(self, *args, **kw):
+            dialogs.append(self)
+
+        def exec(self):
+            if phase == "accept":
+                window.col = replacement
+            return True
+
+        def selected_options(self):
+            return {**module._default_options(), "include_filtered": True}
+
+        def selection_summary(self):
+            return {"card_ids": [7], "filtered_decks": []}
+
+    monkeypatch.setattr(module, "MediaAttachedReviewDialog", Dialog)
+    assert module.start_attached_media_review(
+        addon_dir="/addon", profile="Profile", source_card_id=1, media_label="PDF", deck_name="Review")
+    op = operations[0]
+    if phase == "inspection":
+        window.col = replacement
+        with pytest.raises(CancelledError):
+            op["op"](replacement)
+    else:
+        rows = op["op"](collection)
+        if phase == "preview":
+            window.col = replacement
+        op["success"](rows)
+        if phase == "deferred_start":
+            assert len(deferred) == 1
+            window.col = replacement
+        for callback in deferred:
+            callback()
+    op["failure"](RuntimeError("obsolete"))
+    assert len(dialogs) == int(phase in {"accept", "deferred_start"})
+    assert builds == [] and notices == []
+
+
 @pytest.mark.parametrize("media_kind", ["pdf", "epub", "video"])
 @pytest.mark.parametrize("reschedule", [True, False], ids=["review", "reminder"])
 def test_launcher_previews_then_passes_all_selected_options_to_background_card_selector(
@@ -181,7 +244,10 @@ def test_launcher_previews_then_passes_all_selected_options_to_background_card_s
     module = _load_dialog_module(monkeypatch)
     query_calls = []
     inspection_calls = []
-    resolver_calls = []
+    live_rows = [
+        {"card_id": cid, "is_topic": True, "is_due": True, "media_position": 1}
+        for cid in (30, 20)
+    ]
     review_calls = []
     diagnostic_calls = []
     classifier = object()
@@ -197,6 +263,9 @@ def test_launcher_previews_then_passes_all_selected_options_to_background_card_s
 
         def exec(self):
             return True
+
+        def selection_summary(self):
+            return {"card_ids": [30, 20], "filtered_decks": [{"deck_id": 90}]}
 
         def selected_options(self):
             return {
@@ -215,12 +284,9 @@ def test_launcher_previews_then_passes_all_selected_options_to_background_card_s
     monkeypatch.setattr(
         module,
         "inspect_linked_media_review_rows",
-        lambda *args, **kwargs: inspection_calls.append((args, kwargs)) or [{"card_id": 30}],
-    )
-    monkeypatch.setattr(
-        module,
-        "linked_media_review_card_ids",
-        lambda *args, **kwargs: resolver_calls.append((args, kwargs)) or [30, 20],
+        lambda *args, **kwargs: inspection_calls.append((args, kwargs)) or (
+            [{"card_id": 30}] if len(inspection_calls) == 1 else live_rows
+        ),
     )
     monkeypatch.setattr(
         module,
@@ -264,35 +330,42 @@ def test_launcher_previews_then_passes_all_selected_options_to_background_card_s
     ) is True
 
     assert review_calls == []
-    fake_col = object()
+    fake_col = module.mw.col
     preview_rows = query_calls[0]["op"](fake_col)
     query_calls[0]["success"](preview_rows)
     assert inspection_calls[0][1]["topic_classifier"] is classifier
     assert diagnostic_calls == [("started", media_kind), ("finished", media_kind, 1)]
 
     selector, review_kwargs = review_calls[0]
-    assert selector(fake_col) == [30, 20]
-    resolver_kwargs = resolver_calls[0][1]
-    assert resolver_calls[0][0] == ("/addon", "Profile", 55)
-    assert resolver_kwargs["col"] is fake_col
-    assert resolver_kwargs["media_kind"] == media_kind
-    assert "reschedule" not in resolver_kwargs
-    assert resolver_kwargs["order"] == media_review.MEDIA_REVIEW_ORDER_CREATED_NEWEST
-    assert resolver_kwargs["card_kind"] == media_review.MEDIA_REVIEW_CARD_KIND_TOPICS
-    assert resolver_kwargs["tree_scope"] == media_review.MEDIA_REVIEW_TREE_DIRECT
-    assert resolver_kwargs["media_range"] == media_review.MEDIA_REVIEW_RANGE_TO_CURRENT
-    assert resolver_kwargs["state"] == media_review.MEDIA_REVIEW_STATE_DUE
-    assert resolver_kwargs["limit"] == 12
-    assert resolver_kwargs["include_filtered"] is True
-    assert resolver_kwargs["current_position"] == 7
-    assert resolver_kwargs["linked_note_ids"] == (101, 102)
-    assert resolver_kwargs["linked_card_ids"] == (201,)
-    assert resolver_kwargs["include_tree_descendants"] is True
-    assert resolver_kwargs["topic_classifier"] is classifier
+    selection = selector(fake_col)
+    assert selection.card_ids == [30, 20]
+    assert not selection.notice
+    live_rows[0]["reminder_home_due_zero"] = True
+    partial = selector(fake_col)
+    if reschedule:
+        assert partial.card_ids == [30, 20]
+        assert not partial.notice
+    else:
+        assert partial.card_ids == [20]
+        assert "Reminder skipped 1 card" in partial.notice
+    live_rows[1]["reminder_blocked_deck"] = True
+    blocked = selector(fake_col)
+    assert blocked.card_ids == ([30] if reschedule else [])
+    assert "1 blocked by a pending Reminder" in blocked.notice
+    assert ("Reminder skipped 1 card" in blocked.notice) != reschedule
+    inspect_args, inspect_kwargs = inspection_calls[1]
+    assert inspect_args == ("/addon", "Profile", 55)
+    assert inspect_kwargs["col"] is fake_col
+    assert inspect_kwargs["media_kind"] == media_kind
+    assert inspect_kwargs["linked_note_ids"] == (101, 102)
+    assert inspect_kwargs["linked_card_ids"] == (201,)
+    assert inspect_kwargs["include_tree_descendants"] is True
+    assert inspect_kwargs["topic_classifier"] is classifier
     assert review_kwargs["deck_name"] == f"Incremento {media_kind.upper()} Review"
     assert review_kwargs["reschedule"] is reschedule
     assert review_kwargs["preserve_order"] is True
     assert review_kwargs["release_from_other_filtered_decks"] is True
+    assert review_kwargs["confirmed_filtered_deck_ids"] == {90}
     assert "Topic/Item" in review_kwargs["empty_message"]
     assert review_kwargs["diagnostic_source"] == "media_review"
     assert review_kwargs["diagnostic_content_kind"] == media_kind
@@ -329,6 +402,9 @@ def test_reclaiming_filtered_cards_leaves_active_reviewer_before_deck_mutation(
         def exec(self):
             return True
 
+        def selection_summary(self):
+            return {"card_ids": [30], "filtered_decks": []}
+
         def selected_options(self):
             return {
                 "order": "attached",
@@ -361,7 +437,7 @@ def test_reclaiming_filtered_cards_leaves_active_reviewer_before_deck_mutation(
         module,
         "mw",
         types.SimpleNamespace(
-            state="review",
+            state="review", col=object(),
             moveToState=lambda state: moved.append(state),
         ),
     )
@@ -383,7 +459,7 @@ def test_reclaiming_filtered_cards_leaves_active_reviewer_before_deck_mutation(
         deck_name="Incremento PDF Review",
         parent=object(),
     )
-    preview_rows = query_calls[0]["op"](object())
+    preview_rows = query_calls[0]["op"](module.mw.col)
     query_calls[0]["success"](preview_rows)
 
     assert moved == ["overview"]

@@ -33,6 +33,7 @@ class ProfileConnectionManager:
         self._lock = threading.RLock()
         self._local = threading.local()
         self._records: dict[tuple[int, int], _ConnectionRecord] = {}
+        self._open_locks: weakref.WeakValueDictionary = weakref.WeakValueDictionary()
         self._generation = 0
         self._profile_generations = {}
 
@@ -82,25 +83,30 @@ class ProfileConnectionManager:
             if current is not None:
                 self._close_record(thread_key, current)
             generation = (self._generation, self._profile_generations.get(cache_key, 0))
+            open_lock = self._open_locks.setdefault(cache_key, threading.Lock())
 
-        # SQLite serializes schema work for each database itself. A slow first
-        # open must not hold the registry lock used by unrelated ready workers.
-        db_path.parent.mkdir(parents=True, exist_ok=True)
-        connection = sqlite3.connect(
-            str(db_path), timeout=max(0.001, self._busy_timeout_ms / 1000.0),
-            check_same_thread=False,
-        )
-        try:
-            identity = self._file_identity(db_path)
-            connection.execute(f"PRAGMA busy_timeout={self._busy_timeout_ms}")
-            connection.execute("PRAGMA journal_mode=WAL")
-            connection.execute("PRAGMA synchronous=NORMAL")
-            initialize(connection)
-            if identity is None or identity != self._file_identity(db_path):
-                raise RuntimeError("Database changed during initialization.")
-        except Exception:
-            connection.close()
-            raise
+        # Migrations span multiple transactions. Only one worker may decide
+        # which versions to apply at a time, including the switch to WAL.
+        with open_lock:
+            with self._lock:
+                if generation != (self._generation, self._profile_generations.get(cache_key, 0)):
+                    raise RuntimeError("Database initialization retired during shutdown.")
+            db_path.parent.mkdir(parents=True, exist_ok=True)
+            connection = sqlite3.connect(
+                str(db_path), timeout=max(0.001, self._busy_timeout_ms / 1000.0),
+                check_same_thread=False,
+            )
+            try:
+                identity = self._file_identity(db_path)
+                connection.execute(f"PRAGMA busy_timeout={self._busy_timeout_ms}")
+                connection.execute("PRAGMA journal_mode=WAL")
+                connection.execute("PRAGMA synchronous=NORMAL")
+                initialize(connection)
+                if identity is None or identity != self._file_identity(db_path):
+                    raise RuntimeError("Database changed during initialization.")
+            except Exception:
+                connection.close()
+                raise
         with self._lock:
             if generation != (self._generation, self._profile_generations.get(cache_key, 0)):
                 connection.close()

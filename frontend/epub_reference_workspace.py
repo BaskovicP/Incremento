@@ -160,6 +160,7 @@ class EpubReferenceWindow(QDockWidget):
         self.search.setMaximumWidth(180)
         self.search.setPlaceholderText(t('reader_find'))
         self.search.returnPressed.connect(lambda: self.view.findText(self.search.text()))
+        reader.bind_epub_view_shortcuts(self.view, self.page, self.search.setFocus, self.zoom)
         flow.addWidget(self.search)
         button(t('reader_extract'), lambda: self.js('window.incrementoFillEpubField(0);'))
         self.style_combo = QComboBox(toolbar)
@@ -725,6 +726,7 @@ def show_connections(location, *, owner=None, is_current=lambda: True):
             return
         snapshot, rows = result
         dialog = QDialog(mw)
+        dialog.setProperty("incrementoButtonHints", True)
         alive = [True]
         dialog.finished.connect(lambda *_: alive.__setitem__(0, False))
         def valid():

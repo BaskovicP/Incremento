@@ -167,6 +167,22 @@ def test_browser_cancel_kills_owned_process_and_removes_temporary_files(tmp_path
     assert list(tmp_path.iterdir()) == []
 
 
+def test_dynamic_pdf_worker_can_return_a_snapshot_for_offline_math(monkeypatch):
+    options = []
+    snapshot = r"<p>\[ \frac14 \]</p>"
+    final_url = "https://example.test/final"
+    monkeypatch.setattr(browser, "validate_public_http_url", lambda url: url)
+    monkeypatch.setattr(browser, "_run_browser_capture", lambda *_a, **kw: (
+        options.append(kw["output_kind"]) or f"{final_url}\n{snapshot}".encode()
+    ))
+
+    result = browser.render_browser_pdf("https://example.test/original", "", style="website", include_links=False,
+                                       links_heading="Links", timeout_sec=2, math_snapshot_fallback=True)
+
+    assert result == (final_url, snapshot)
+    assert options == ["pdf_or_html"]
+
+
 def test_runtime_discovery_rejects_incomplete_or_escaping_installation(tmp_path, monkeypatch):
     import json
     monkeypatch.setattr(browser, "_runtime_dir", lambda: tmp_path)

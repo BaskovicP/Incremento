@@ -79,7 +79,6 @@ try:
         _normalize_counts_block,
         _normalize_time_block,
         _normalize_tag_breakdown_block,
-        daily_tag_breakdown_from_collection,
         UNTAGGED_STATS_TAG,
     )
     from ..backend.paths import get_active_profile as _active_profile
@@ -99,7 +98,6 @@ except ImportError:
         _normalize_counts_block,
         _normalize_time_block,
         _normalize_tag_breakdown_block,
-        daily_tag_breakdown_from_collection,
         UNTAGGED_STATS_TAG,
     )
     from paths import get_active_profile as _active_profile  # type: ignore
@@ -1357,6 +1355,7 @@ class StatsDialog(QDialog):
         self._session_time = _normalize_time_block(session_time or _empty_time())
         self._profile = _active_profile()
         self._learning_outcomes = None
+        self._daily_tags = None
         self._learning_loading = True
         self._learning_generation = 0
         self._learning_date = _effective_date(day_end_time)
@@ -1403,9 +1402,11 @@ class StatsDialog(QDialog):
         logical_date = _effective_date(self._day_end_time)
         self._learning_date = logical_date
         self._learning_outcomes = None
+        self._daily_tags = None
         self._learning_loading = True
         request_daily_learning_outcomes(
             self, self._profile, self._day_end_time, self._receive_learning_outcomes,
+            on_tags=self._receive_daily_tags,
             is_current=lambda: not self._closed and self._learning_date == logical_date and self._learning_generation == generation,
         )
 
@@ -1453,6 +1454,10 @@ class StatsDialog(QDialog):
         self._learning_history = history
         self._learning_history_loading = False
         self._refresh()
+
+    def _receive_daily_tags(self, tags) -> None:
+        # The paired grades callback refreshes both charts together.
+        self._daily_tags = tags
 
     def _receive_learning_outcomes(self, outcomes) -> None:
         self._learning_outcomes = outcomes
@@ -1505,12 +1510,8 @@ class StatsDialog(QDialog):
         if not isinstance(raw, dict):
             raw = {}
         if scope == "daily":
-            live = daily_tag_breakdown_from_collection(
-                getattr(mw, "col", None),
-                self._day_end_time,
-            )
-            if live is not None:
-                return _normalize_tag_breakdown_block(live)
+            if self._daily_tags is not None:
+                return _normalize_tag_breakdown_block(self._daily_tags)
             daily = raw.get("daily")
             if (
                 isinstance(daily, dict)

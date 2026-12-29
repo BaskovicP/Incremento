@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from html import unescape
+from itertools import islice
 import json
 from pathlib import Path
 import re
@@ -69,13 +70,13 @@ def is_incremento_card(addon_dir, profile, collection, card, *, config=None):
                 or any(note_field(note, field) for field in
                        INCREMENTO_METADATA_FIELDS + INCREMENTO_OPTIONAL_METADATA_FIELDS)):
             return True
-        return bool(
-            get_knowledge_tree_node(addon_dir, profile, int(card.id))
-            or list_document_links(addon_dir, profile, int(card.id))
-            or source_locations(addon_dir, profile, collection, int(card.id))
-            or _VIDEO.search(_note_text(note))
-            or list_recording_links(addon_dir, profile, source=dict(kind='card', card_id=int(card.id)))
-        )
+        card_id = int(card.id)
+        if (get_knowledge_tree_node(addon_dir, profile, card_id)
+                or list_document_links(addon_dir, profile, card_id)):
+            return True
+        text = _note_text(note)
+        return bool(_VIDEO.search(text) or _source_locations(addon_dir, profile, card.nid, text, ())
+                    or list_recording_links(addon_dir, profile, source=dict(kind='card', card_id=card_id)))
     except Exception:
         # Missing/deleted cards and unavailable stores must not decorate normal review.
         return False
@@ -144,13 +145,23 @@ def list_recordings(addon_dir, profile, collection):
 
 def _note_text(note):
     # Existing citations are data. No HTML or Python/JavaScript is executed.
-    return unescape("\n".join(str(v)[:200_000] for v in list(note.fields)[:80])[:400_000]).replace('\\"', '"')
+    remaining = 400_000
+    parts = []
+    for field in islice(note.fields, 80):
+        if parts:
+            remaining -= 1  # newline between fields
+        part = str(field)[:min(200_000, remaining)]
+        parts.append(part)
+        remaining -= len(part)
+        if remaining == 0:
+            break
+    return unescape("\n".join(parts)).replace('\\"', '"')
 
 
 def inline_locations(text):
     result = []
     prefix = "incremento_open_pdf_ref:"
-    for part in text.split(prefix)[1:MAX_RESOURCES + 1]:
+    for part in text.split(prefix, MAX_RESOURCES)[1:]:
         try:
             data, _ = json.JSONDecoder().raw_decode(part)
             result.append(normalize_source(dict(kind="pdf", card_id=data["card_id"], page=data["page"],
@@ -158,7 +169,7 @@ def inline_locations(text):
                 quote=str(data.get("excerpt") or "")[:2000], passage=data.get("passage"))))
         except (ValueError, TypeError, KeyError):
             continue
-    for part in text.split('incremento_open_epub:')[1:MAX_RESOURCES + 1]:
+    for part in text.split('incremento_open_epub:', MAX_RESOURCES)[1:]:
         if not part.startswith('{'):
             continue
         try:
@@ -167,12 +178,12 @@ def inline_locations(text):
                 offset=data['focus_offset'], scroll=data.get('scroll_ratio', 0), passage=data.get('passage'))))
         except (ValueError, TypeError, KeyError):
             continue
-    for match in list(_OLD_PDF.finditer(text))[:MAX_RESOURCES]:
+    for match in islice(_OLD_PDF.finditer(text), MAX_RESOURCES):
         try:
             result.append(normalize_source(dict(kind="pdf", card_id=int(match[1]), page=int(match[2]))))
         except ValueError:
             continue
-    for match in list(_EPUB.finditer(text))[:MAX_RESOURCES]:
+    for match in islice(_EPUB.finditer(text), MAX_RESOURCES):
         try:
             result.append(normalize_source(dict(kind="epub", card_id=int(match[1]), section=int(match[2]),
                 offset=int(match[3]), scroll=float(match[4] or 0))))
@@ -184,21 +195,26 @@ def inline_locations(text):
 def source_locations(addon_dir, profile, collection, card_id):
     card = collection.get_card(card_id)
     note = collection.get_note(card.nid)
+    return _source_locations(addon_dir, profile, card.nid, _note_text(note),
+                             list_document_links(addon_dir, profile, card_id))
+
+
+def _source_locations(addon_dir, profile, note_id, note_text, document_links):
     sources = []
     conn = get_connection(addon_dir, profile)
-    for row in list_document_links(addon_dir, profile, card_id):
+    for row in document_links:
         if row["target_card_id"] > 0:
             sources.append(dict(kind="pdf", card_id=row["target_card_id"], page=row["target_page"],
                                 scroll=row["target_scroll"], page_y=row.get("target_y"), quote=row["quote"], passage=row.get("target_passage")))
-    sources.extend(inline_locations(_note_text(note)))
+    sources.extend(inline_locations(note_text))
     for cid, page, quote in conn.execute(
         "SELECT pdf_card_id,page,excerpt FROM pdf_card_sources WHERE note_id=? ORDER BY id LIMIT ?",
-        (card.nid, MAX_RESOURCES),
+        (note_id, MAX_RESOURCES),
     ).fetchall():
         sources.append(dict(kind="pdf", card_id=cid, page=page, quote=str(quote)[:2000]))
     for cid, section, quote in conn.execute(
         "SELECT epub_card_id,section_index,excerpt FROM epub_card_sources WHERE note_id=? ORDER BY id LIMIT ?",
-        (card.nid, MAX_RESOURCES),
+        (note_id, MAX_RESOURCES),
     ).fetchall():
         sources.append(dict(kind="epub", card_id=cid, section=section, quote=str(quote)[:2000]))
     result, seen = [], set()
@@ -272,8 +288,11 @@ def load_card_hierarchy(addon_dir, profile, collection, card_id):
 
 
 def load_card_resources(addon_dir, profile, collection, card_id):
-    sources = source_locations(addon_dir, profile, collection, card_id)
+    card = collection.get_card(card_id)
+    note = collection.get_note(card.nid)
+    text = _note_text(note)
     saved_documents = list_document_links(addon_dir, profile, card_id)
+    sources = _source_locations(addon_dir, profile, card.nid, text, saved_documents)
     direct = dict(kind="card", card_id=card_id)
     documents, recordings = [], list_recording_links(addon_dir, profile, source=direct)
     for source in sources:
@@ -296,8 +315,7 @@ def load_card_resources(addon_dir, profile, collection, card_id):
                 scroll=row['target_scroll'], page_y=row.get('target_y')), title='', available=False,
                 link_id=row['id'], owner_card_id=card_id, label=row['quote']))
     # Video extracts already contain exact source timestamps; retain those too.
-    note = collection.get_note(collection.get_card(card_id).nid)
-    for match in list(_VIDEO.finditer(_note_text(note)))[:MAX_RESOURCES]:
+    for match in islice(_VIDEO.finditer(text), MAX_RESOURCES):
         try:
             start, _ = validate_segment(float(match[2]))
             recordings.append(dict(id=0, source=normalize_source(direct), recording_card_id=int(match[1]),

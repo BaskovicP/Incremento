@@ -776,6 +776,7 @@ def _sync_locked(addon_dir, profile, card_id, filename, source_path, cancel, dea
     # Text marks and Incremento snapshot frames have one painter: the reader's
     # interactive layer. Other annotation kinds retain their native appearances.
     reader_temp = None
+    reader_matches_managed = False
     reuse_reader = reader.is_file() and not reader.is_symlink()
     if reuse_reader:
         try:
@@ -796,9 +797,12 @@ def _sync_locked(addon_dir, profile, card_id, filename, source_path, cancel, dea
             reuse_reader = False
     if not reuse_reader:
         managed_doc = documents[0]
+        reader_matches_managed = not any(target == managed for _, target, _ in writes)
         snapshot_names = {row['pdf_annotation']['name'] for row in merged.values() if row.get('color') == 'snapshot'}
         for page in managed_doc:
             xrefs = [a.xref for a in (page.annots() or []) if a.type[1] in MARKUP_KINDS or a.info.get('id') in snapshot_names]
+            if xrefs:
+                reader_matches_managed = False
             for xref in xrefs:
                 page.delete_annot(page.load_annot(xref))
         managed_doc.xref_set_key(managed_doc.pdf_catalog(), 'IncrementoReaderAppearanceVersion', '1')
@@ -847,6 +851,7 @@ def _sync_locked(addon_dir, profile, card_id, filename, source_path, cancel, dea
                      (str(source or ''), digest, baseline_json, card_id))
     return {'reader_path': str(reader), 'source_path': str(source or ''), 'conflicts': conflicts,
             'reader_changed': reader_temp is not None,
+            'reader_matches_managed': reader_matches_managed,
             'changed': bool(writes), 'retry_needed': retry_needed,
             'appearance_changed': appearance_changed,
             'imported': len(set(merged) - set(local))}

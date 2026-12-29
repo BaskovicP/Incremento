@@ -1718,3 +1718,27 @@ msgstr "Removed: {count}"
 #: frontend/webpage_snapshot_preview.py frontend/webpage_document_dialog.py
 msgid "imports_webpage_preview_failed"
 msgstr "Could not read the preview. Capture the page again."
+
+msgid "reviewer_hover_postpone"
+msgstr "Temporarily hide this topic without grading it."
+
+msgid "reviewer_hover_skip"
+msgstr "Temporarily hide this item so it can return later."
+
+msgid "reviewer_hover_more"
+msgstr "Ask Incremento to show this topic more often"
+
+msgid "reviewer_hover_same"
+msgstr "Keep this topic’s current review frequency"
+
+msgid "reviewer_hover_less"
+msgstr "Ask Incremento to show this topic less often"
+
+msgid "reviewer_hover_fail"
+msgstr "Record Again and let Anki reschedule this card"
+
+msgid "reviewer_hover_pass"
+msgstr "Record Good and let Anki schedule the next review"
+
+msgid "hover_quick_tags"
+msgstr "Apply a saved set of tags to the selected notes"

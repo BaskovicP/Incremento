@@ -62,10 +62,12 @@ except ImportError:
 try:
     from ..backend.scheduler_config import load_scheduler_config
     from ..backend.statistics import _effective_date, record_video_watch
+    from ..backend.study_focus import study_clock
     from .video_watch_meter import VideoWatchMeter
 except ImportError:
     from backend.scheduler_config import load_scheduler_config
     from backend.statistics import _effective_date, record_video_watch
+    from backend.study_focus import study_clock
     from video_watch_meter import VideoWatchMeter
 
 try:
@@ -386,6 +388,7 @@ def _build_video_dock():
     overflow_btn = QToolButton(toolbar)
     overflow_btn.setObjectName("incremento_video_overflow_button")
     overflow_btn.setText("\u2022\u2022\u2022")
+    overflow_btn.setToolTip(_tr("reader_hover_video_more"))
     overflow_menu = QMenu(overflow_btn)
     overflow_menu.setObjectName("incremento_video_overflow_menu")
     overflow_menu.setMinimumWidth(250)
@@ -507,8 +510,10 @@ def _build_video_dock():
     local_layout.setContentsMargins(8, 0, 8, 8)
 
     back_btn = QPushButton("−10s")
+    back_btn.setAccessibleName(_tr("reader_video_jump_back_ten"))
     play_btn = QPushButton(_tr("reader_video_pause"))
     fwd_btn = QPushButton("+10s")
+    fwd_btn.setAccessibleName(_tr("reader_hover_video_forward_ten"))
     rate_combo = QComboBox()
     rate_combo.addItems(["0.75x", "1.0x", "1.25x", "1.5x", "2.0x"])
     rate_combo.setCurrentText("1.0x")
@@ -2205,6 +2210,7 @@ def _on_video_time(t, *, expected_card_id=None, expected_profile=None, expected_
                 time.monotonic(),
                 paused=paused if isinstance(paused, bool) else None,
                 has_video=bool(status.get("hasVideo", True)),
+                focused_since=study_clock.focused_since,
             )
         except Exception:
             pass
@@ -2312,6 +2318,7 @@ def _show_mobile_video_clip_dialog(
         end_default = start_default + 30.0
 
     dialog = QDialog(mw)
+    dialog.setProperty("incrementoButtonHints", True)
     dialog.setWindowTitle(_tr("reader_video_clip_title"))
     dialog.setMinimumWidth(390)
     layout = QVBoxLayout(dialog)
@@ -2794,6 +2801,7 @@ def _split_hms(total_seconds: int) -> tuple[int, int, int]:
 
 def _show_browser_stop_time_dialog(default_sec: int) -> tuple[bool, int]:
     dlg = QDialog(mw)
+    dlg.setProperty("incrementoButtonHints", True)
     dlg.setWindowTitle(_tr("reader_video_sync_stop_time"))
     layout = QVBoxLayout(dlg)
 

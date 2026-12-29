@@ -570,6 +570,15 @@ def _next_interval_and_afactor(
     )
 
 
+def effective_topic_schedule_state(addon_dir: str, profile: str, card, *, config: dict | None = None):
+    """Read the factor and intervals the scheduler would use for the next answer."""
+    return get_topic_schedule_state(
+        addon_dir, profile, card.id,
+        default_a_factor=configured_default_topic_a_factor(config),
+        default_interval=max(1.0, float(getattr(card, "ivl", 0) or 1.0)),
+    )
+
+
 def topic_due_labels(card, review_button_eases, *, config: dict | None = None) -> dict[int, str]:
     """Preview several choices using one read of the topic's scheduling state."""
     if card is None or not review_button_eases:
@@ -582,13 +591,8 @@ def topic_due_labels(card, review_button_eases, *, config: dict | None = None) -
     try:
         config = _resolved_config(config)
         profile = _active_profile()
-        a_factor, precise_interval, _last_interval = get_topic_schedule_state(
-            _ADDON_DIR,
-            profile,
-            card.id,
-            default_a_factor=configured_default_topic_a_factor(config),
-            default_interval=max(1.0, float(getattr(card, "ivl", 0) or 1.0)),
-        )
+        a_factor, precise_interval, _last_interval = effective_topic_schedule_state(
+            _ADDON_DIR, profile, card, config=config)
         maximum_interval = effective_topic_maximum_interval_days(card, config)
         more_adjustment = configured_topic_more_adjustment_percent(config)
         less_adjustment = configured_topic_less_adjustment_percent(config)
@@ -626,7 +630,7 @@ def topic_due_label(card, review_button_ease: int) -> str:
     return topic_due_labels(card, (ease,)).get(ease, "")
 
 
-def sync_card_review_interval(card_id: int, interval_days: int) -> None:
+def sync_card_review_interval(card_id: int, interval_days: int, *, collection=None) -> None:
     """Keep Anki's card interval aligned after manually setting a due date.
 
     Anki's set_due_date() reliably moves the due day, but on existing review
@@ -639,7 +643,8 @@ def sync_card_review_interval(card_id: int, interval_days: int) -> None:
         return
 
     try:
-        card = mw.col.get_card(normalized_card_id)
+        col = mw.col if collection is None else collection
+        card = col.get_card(normalized_card_id)
     except Exception:
         card = None
     if card is None:
@@ -648,7 +653,7 @@ def sync_card_review_interval(card_id: int, interval_days: int) -> None:
     try:
         if int(getattr(card, "ivl", 0) or 0) != normalized_interval:
             card.ivl = normalized_interval
-            mw.col.update_card(card)
+            col.update_card(card)
     except Exception:
         pass
 

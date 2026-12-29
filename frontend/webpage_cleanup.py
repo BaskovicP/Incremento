@@ -232,6 +232,7 @@ def create_cleanup_preview(page, parent=None):
         from backend.i18n import t
 
     dialog = QDialog(parent)
+    dialog.setProperty("incrementoButtonHints", True)
     dialog.setWindowModality(Qt.WindowModality.WindowModal)
     dialog.setWindowTitle(t("imports_webpage_cleanup_title"))
     dialog.resize(1100, 800)

@@ -107,6 +107,25 @@ def test_soft_mode_selection_tracks_counts_and_meta():
     assert result.stats.session["tags"] == {"math": 1}
 
 
+def test_rejected_admission_releases_its_quota_without_retrying_the_cached_candidate():
+    cfg = SchedulerConfig(topics_rate=0, random_rate=0, use_tags=True, tag_weights={"work": 1.0})
+    with patch("session_selection.StatsManager", _FakeStats), patch.multiple(
+        session_selection.card_utils,
+        get_item_cards_by_tag=lambda *_args, **_kwargs: [11, 12, 13],
+        sort_cards_for_priority_mode=lambda ids, **_: list(ids),
+        get_document_card_type=lambda *_args, **_kwargs: None,
+    ):
+        picker = session_selection.SessionPicker(cfg, "/tmp/unused")
+        assert picker.pick_until(2) == [11, 12]
+        picker.discard_unavailable([12])
+        assert picker.selected_ids == [11] and set(picker.picked_meta) == {11}
+        assert picker.session_counts == {"type": {"items": 1}, "tags": {"work": 1}, "mode": {"priority": 1}}
+        snapshot = picker.snapshot()
+        assert picker.pick_until(2) == [13]
+        picker._restore_snapshot(snapshot)
+        assert picker.pick_until(2) == [13]
+
+
 def test_strict_content_type_phase_forces_requested_card_type():
     cfg = SchedulerConfig(
         session_card_count=2,
@@ -285,12 +304,8 @@ def test_branch_scope_restricts_all_scheduler_pools_to_subtree_card_ids():
         )
 
     assert result.selected_ids == [10]
-    assert "cid:10" in captured["topics_filter"]
-    assert "cid:11" in captured["topics_filter"]
-    assert "cid:12" in captured["items_filter"]
-    assert "cid:10" in captured["pdf_filter"]
-    assert "cid:10" in captured["youtube_filter"]
-    assert "cid:10" in captured["webpage_filter"]
+    for pool in ("topics_filter", "items_filter", "pdf_filter", "youtube_filter", "webpage_filter"):
+        assert "cid:10,11,12" in captured[pool]
 
 
 def test_empty_branch_scope_returns_no_selected_cards():
@@ -545,6 +560,28 @@ def test_ordered_priority_entries_are_ignored_when_disabled():
     mock_tag_pool.assert_not_called()
 
 
+@pytest.mark.parametrize("strict", [True, False], ids=["strict", "soft"])
+def test_disabling_saved_priority_order_restores_the_normal_tag_pool(strict):
+    cfg = SchedulerConfig(
+        session_card_count=1, topics_rate=0, random_rate=0, use_tags=True,
+        tag_weights={"biology": 1.0}, include_rest=False, enforce_priority=strict,
+        phase_order=["type"], priority_order_enabled=False,
+        priority_order_entries=[{"kind": "tag", "value": "biology", "order": 1}],
+    )
+    with patch("session_selection.StatsManager", _FakeStats), patch.multiple(
+        session_selection.card_utils,
+        get_item_cards_by_tag=lambda tag, **_: [7] if tag == "biology" else [],
+        get_all_item_cards=lambda **_: [],
+        get_document_card_type=lambda *_, **__: None,
+        sort_cards_for_priority_mode=lambda ids, **_: list(ids),
+    ):
+        result = session_selection.select_session_cards(cfg, addon_dir="/tmp/unused")
+
+    assert result.selected_ids == [7]
+    assert result.picked_meta[7]["selection_stage"] == "scheduler"
+    assert result.stats.session["tags"] == {"biology": 1}
+
+
 def test_ordered_priority_tags_dedupe_cards_across_multiple_tags():
     cfg = SchedulerConfig(
         session_card_count=3,
@@ -594,6 +631,24 @@ def test_ordered_priority_tags_dedupe_cards_across_multiple_tags():
     assert result.selected_ids == [101, 102]
     assert result.picked_meta[101]["tag"] == "alpha"
     assert result.picked_meta[102]["tag"] == "beta"
+
+
+def test_shared_cards_get_credit_for_the_ordered_tag_that_still_needs_a_card():
+    cfg = SchedulerConfig(
+        session_card_count=2, topics_rate=1, random_rate=0, use_tags=True,
+        tag_weights={"alpha": 0.5, "beta": 0.5}, include_rest=False, priority_order_enabled=True,
+        priority_order_entries=[{"kind": "tag", "value": tag, "order": 1} for tag in ("alpha", "beta")],
+    )
+    def candidates(_cfg, *, tag, **_kwargs):
+        return {cid: ("topics", tag) for cid in (101, 102)}
+
+    with patch("session_selection.StatsManager", _FakeStats), patch(
+        "session_selection._collect_tag_priority_candidates", side_effect=candidates,
+    ), patch("session_selection.card_utils.sort_cards_for_priority_mode", side_effect=lambda ids, **_: sorted(ids)):
+        result = session_selection.select_session_cards(cfg, addon_dir="/tmp/unused")
+    assert result.selected_ids == [101, 102]
+    assert result.picked_meta[102]["priority_order_value"] == "beta"
+    assert result.stats.session["tags"] == {"alpha": 1, "beta": 1}
 
 
 def test_ordered_priority_same_tier_tag_and_content_dedupe_and_priority_sort():
@@ -731,8 +786,7 @@ def test_ordered_priority_tags_use_branch_scope_in_queries():
     assert result.selected_ids == [10]
     assert any(
         entry["tag"] == "medicine"
-        and "cid:10" in entry["topics_filter"]
-        and "cid:11" in entry["topics_filter"]
+        and "cid:10,11" in entry["topics_filter"]
         for entry in seen_kwargs
     )
 

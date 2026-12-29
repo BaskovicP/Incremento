@@ -5,6 +5,8 @@ import html
 import os
 import re
 import unicodedata
+from collections.abc import Iterator
+from dataclasses import dataclass
 from html.parser import HTMLParser
 
 try:
@@ -207,89 +209,64 @@ def _entry_debug_summary(entry: dict[str, object]) -> dict[str, object]:
     }
 
 
-def _page_candidates(parsed_page: int | None, page_count: int) -> list[int]:
-    if page_count <= 0:
-        return []
+def _page_candidates(parsed_page: int | None, page_count: int) -> Iterator[int]:
     if parsed_page is None or parsed_page <= 0 or parsed_page > page_count:
-        return list(range(page_count))
+        yield from range(page_count)
+        return
     exact = parsed_page - 1
-    ordered = [exact]
-    for delta in (1, 2):
-        for candidate in (exact - delta, exact + delta):
-            if 0 <= candidate < page_count and candidate not in ordered:
-                ordered.append(candidate)
-    for page_index in range(page_count):
-        if page_index not in ordered:
-            ordered.append(page_index)
-    return ordered
+    yield exact
+    yield from (page for page in (exact - 1, exact + 1, exact - 2, exact + 2)
+                if 0 <= page < page_count)
+    yield from range(max(0, exact - 2))
+    yield from range(exact + 3, page_count)
 
 
-def _build_page_word_data(page, page_index: int) -> dict[str, object]:
-    raw_words = list(page.get_text("words", sort=True) or [])
-    token_entries: list[dict[str, object]] = []
+@dataclass
+class _PageWords:
+    raw_words: list[tuple]
+    tokens: list[str]
+    word_indexes: list[int]
+
+
+def _build_page_word_data(page) -> _PageWords:
+    raw_words = page.get_text("words", sort=True) or []
+    tokens: list[str] = []
+    word_indexes: list[int] = []
     for word_index, word in enumerate(raw_words):
-        word_text = str(word[4] or "")
-        for token in _tokenize(word_text):
-            token_entries.append(
-                {
-                    "token": token,
-                    "word_index": word_index,
-                    "page_index": page_index,
-                }
-            )
-    return {"raw_words": raw_words, "token_entries": token_entries}
+        word_tokens = _tokenize(str(word[4] or ""))
+        tokens.extend(word_tokens)
+        word_indexes.extend([word_index] * len(word_tokens))
+    return _PageWords(raw_words, tokens, word_indexes)
 
 
-def _find_token_matches(token_entries: list[dict[str, object]], text: str) -> list[dict[str, object]]:
-    tokens = _tokenize(text)
+def _first_page_match(page: _PageWords, tokens: list[str]) -> list[int]:
     if not tokens:
         return []
-    haystack = [str(entry.get("token") or "") for entry in token_entries]
-    results: list[dict[str, object]] = []
-    limit = len(haystack) - len(tokens) + 1
-    for start in range(max(0, limit)):
-        if haystack[start : start + len(tokens)] != tokens:
-            continue
-        matched_entries = token_entries[start : start + len(tokens)]
-        word_refs: list[tuple[int, int]] = []
-        seen: set[tuple[int, int]] = set()
-        for entry in matched_entries:
-            page_index = int(entry.get("page_index") or 0)
-            word_index = int(entry.get("word_index") or 0)
-            ref = (page_index, word_index)
-            if ref in seen:
-                continue
-            seen.add(ref)
-            word_refs.append(ref)
-        results.append(
-            {
-                "token_start": start,
-                "token_end": start + len(tokens),
-                "word_refs": word_refs,
-            }
-        )
-    return results
+    stop = len(page.tokens) - len(tokens) + 1
+    start = 0
+    while start < stop:
+        try:
+            start = page.tokens.index(tokens[0], start, stop)
+        except ValueError:
+            break
+        end = start + len(tokens)
+        if page.tokens[start:end] == tokens:
+            return list(dict.fromkeys(page.word_indexes[start:end]))
+        start += 1
+    return []
 
 
-def _find_page_matches(page_data: dict[str, object], text: str) -> list[dict[str, object]]:
-    token_entries = list(page_data.get("token_entries") or [])
-    return _find_token_matches(token_entries, text)
-
-
-def _find_cross_page_matches(
-    start_page_data: dict[str, object],
-    next_page_data: dict[str, object],
-    text: str,
-) -> list[dict[str, object]]:
-    combined = list(start_page_data.get("token_entries") or []) + list(next_page_data.get("token_entries") or [])
-    start_page_index = int((combined[0].get("page_index") if combined else 0) or 0)
-    results = []
-    for match in _find_token_matches(combined, text):
-        pages = {page_index for page_index, _word_index in list(match.get("word_refs") or [])}
-        if len(pages) < 2 or start_page_index not in pages:
-            continue
-        results.append(match)
-    return results
+def _first_cross_page_match(page: _PageWords, following: _PageWords, tokens: list[str]) -> list[int]:
+    # Only starts in the tail of the first page can cross this boundary.
+    size = len(page.tokens)
+    earliest = max(0, size - len(tokens) + 1)
+    stop = min(size, size + len(following.tokens) - len(tokens) + 1)
+    for start in range(earliest, stop):
+        from_first = size - start
+        from_next = len(tokens) - from_first
+        if page.tokens[start:] == tokens[:from_first] and following.tokens[:from_next] == tokens[from_first:]:
+            return list(dict.fromkeys(page.word_indexes[start:]))
+    return []
 
 
 def _rects_for_match(raw_words: list[tuple], word_indexes: list[int]) -> list[dict[str, float]]:
@@ -435,71 +412,51 @@ def import_notebook_citations(
                 str(row.get("id") or ""): dict(row)
                 for row in existing_rows
             }
-            page_cache: dict[int, dict[str, object]] = {}
-            imported_targets: list[dict[str, object]] = []
+            page_cache: dict[int, _PageWords] = {}
+            targets_by_page: dict[object, list[tuple[int, str]]] = {}
             any_searchable_text = False
+            page_count = len(doc)
 
-            def _page_data(page_index: int) -> dict[str, object]:
+            def _page_data(page_index: int) -> _PageWords:
                 nonlocal any_searchable_text
                 cached = page_cache.get(page_index)
                 if cached is not None:
                     return cached
-                data = _build_page_word_data(doc.load_page(page_index), page_index)
-                if data["token_entries"]:
+                data = _build_page_word_data(doc.load_page(page_index))
+                if data.tokens:
                     any_searchable_text = True
                 page_cache[page_index] = data
                 return data
 
             for entry in highlight_entries:
                 parsed_page = entry.get("page")
+                quote = str(entry.get("text") or "")
+                tokens = _tokenize(quote)
                 candidates = _page_candidates(
                     int(parsed_page) if parsed_page is not None else None,
-                    len(doc),
+                    page_count,
                 )
-                matched = None
                 for page_index in candidates:
-                    page_matches = _find_page_matches(_page_data(page_index), str(entry.get("text") or ""))
-                    if not page_matches:
-                        if page_index + 1 < len(doc):
-                            cross_matches = _find_cross_page_matches(
-                                _page_data(page_index),
-                                _page_data(page_index + 1),
-                                str(entry.get("text") or ""),
-                            )
-                            if cross_matches:
-                                matched = (page_index, cross_matches[0], cross_matches, True)
-                                break
-                        continue
-                    matched = (page_index, page_matches[0], page_matches, False)
-                    break
-                if matched is None:
+                    page_data = _page_data(page_index)
+                    word_indexes = _first_page_match(page_data, tokens)
+                    if not word_indexes and page_index + 1 < page_count:
+                        word_indexes = _first_cross_page_match(page_data, _page_data(page_index + 1), tokens)
+                    if word_indexes:
+                        break
+                else:
                     pdf_report["unmatched_highlights"] += 1
                     pdf_report["unmatched_highlight_entries"].append(_entry_debug_summary(entry))
                     continue
-                page_index, chosen_match, page_matches, _cross_page = matched
-                page_data = _page_data(page_index)
-                raw_words = list(page_data.get("raw_words") or [])
-                word_indexes = [
-                    word_index
-                    for ref_page_index, word_index in list(chosen_match.get("word_refs") or [])
-                    if int(ref_page_index) == page_index
-                ]
-                rects = _rects_for_match(raw_words, word_indexes)
-                signature, occurrence = highlight_identity_by_ordinal.get(
-                    int(entry.get("ordinal") or 0),
-                    (_highlight_signature(entry), 0),
-                )
-                highlight_id = _highlight_id(
-                    signature,
-                    occurrence,
-                    card_id,
-                    page_matches.index(chosen_match),
-                )
+                rects = _rects_for_match(page_data.raw_words, word_indexes)
+                ordinal = int(entry.get("ordinal") or 0)
+                signature, occurrence = highlight_identity_by_ordinal[ordinal]
+                # The importer has always used the first matching occurrence.
+                highlight_id = _highlight_id(signature, occurrence, card_id, 0)
                 highlight = {
                     "id": highlight_id,
                     "page": page_index + 1,
                     "color": _normalize_color(str(entry.get("color") or "")),
-                    "text": str(entry.get("text") or ""),
+                    "text": quote,
                     "note": str(existing_by_id.get(highlight_id, {}).get("note") or ""),
                     "rects": rects,
                 }
@@ -509,13 +466,8 @@ def import_notebook_citations(
                 else:
                     pdf_report["created"] += 1
                 existing_by_id[highlight_id] = highlight
-                imported_targets.append(
-                    {
-                        "highlight_id": highlight_id,
-                        "source_page": entry.get("page"),
-                        "ordinal": int(entry.get("ordinal") or 0),
-                    }
-                )
+                if parsed_page is not None:
+                    targets_by_page.setdefault(parsed_page, []).append((ordinal, highlight_id))
 
             for entry in note_entries:
                 parsed_page = entry.get("page")
@@ -523,23 +475,13 @@ def import_notebook_citations(
                     pdf_report["unattached_notes"] += 1
                     pdf_report["unattached_note_entries"].append(_entry_debug_summary(entry))
                     continue
-                same_page = [
-                    target
-                    for target in imported_targets
-                    if target.get("source_page") == parsed_page
-                ]
+                same_page = targets_by_page.get(parsed_page)
                 if not same_page:
                     pdf_report["unattached_notes"] += 1
                     pdf_report["unattached_note_entries"].append(_entry_debug_summary(entry))
                     continue
-                same_page.sort(
-                    key=lambda target: (
-                        abs(int(target.get("ordinal") or 0) - int(entry.get("ordinal") or 0)),
-                        int(target.get("ordinal") or 0),
-                    )
-                )
-                target = same_page[0]
-                highlight_id = str(target.get("highlight_id") or "")
+                ordinal = int(entry.get("ordinal") or 0)
+                _, highlight_id = min(same_page, key=lambda target: (abs(target[0] - ordinal), target[0]))
                 highlight = dict(existing_by_id.get(highlight_id) or {})
                 if not highlight:
                     pdf_report["unattached_notes"] += 1

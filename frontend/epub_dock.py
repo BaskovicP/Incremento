@@ -54,11 +54,14 @@ from aqt.qt import (
     QWidget,
     Qt,
     QUrl,
-    QEvent,
     qconnect,
 )
 from aqt.utils import showInfo, tooltip
-from PyQt6.QtCore import QObject
+
+try:
+    from .reading_plan_actions import apply_reading_plan_action, reading_plan_action
+except ImportError:
+    from reading_plan_actions import apply_reading_plan_action, reading_plan_action
 from PyQt6.QtWebEngineCore import (
     QWebEnginePage,
     QWebEngineProfile,
@@ -261,9 +264,6 @@ _cb_epub_view_started = None
 _cb_epub_view_stopped = None
 _cb_open_current_document_search_results = None
 _cb_reading_queue_next = None
-_epub_shortcuts_registered = False
-_epub_shortcuts = []
-_epub_key_filter = None
 
 _PYCMD_BRIDGE = "__incremento_epub__:"
 _MSG_FILL_FIELD = "incremento_epub_fill_field:"
@@ -780,9 +780,37 @@ def register_reading_queue_next_callback(open_fn) -> None:
 
 
 def refresh_epub_reading_queue() -> None:
-    button = getattr(_epub_dock, "_read_next_book_btn", None)
-    if button is not None:
-        button.setVisible(bool(reading_queue_candidates(_config(), _active_profile(), current_epub_card_id())))
+    dock = _epub_dock
+    queue_button = getattr(dock, "_read_next_book_btn", None)
+    plan_button = getattr(dock, "_plan_complete_btn", None)
+    if queue_button is None and plan_button is None:
+        return
+    config, profile, card_id = _config(), _active_profile(), current_epub_card_id()
+    has_queue = bool(reading_queue_candidates(config, profile, card_id))
+    plan_action = reading_plan_action(config, profile, card_id, col=getattr(mw, "col", None))
+    if queue_button is not None:
+        queue_button.setVisible(has_queue)
+    if plan_button is not None:
+        dock._plan_completion_target = (profile, card_id, plan_action["complete"]) if plan_action else None
+        if plan_action:
+            plan_button.setText(plan_action["label"])
+            plan_button.setAccessibleName(plan_action["label"])
+        plan_button.setVisible(plan_action is not None)
+        dock._finished_status.setVisible(plan_action is None)
+        if getattr(dock, "_book_actions", None) is not None:
+            dock._book_actions.setVisible(has_queue or plan_action is not None)
+
+
+def _toggle_epub_plan_completion() -> None:
+    target = getattr(_epub_dock, "_plan_completion_target", None)
+    if target is None or not _epub_reader_is_visible():
+        return
+    profile, card_id, complete = target
+    if profile != _active_profile() or card_id != current_epub_card_id():
+        return
+    apply_reading_plan_action(mw.addonManager, _ADDON_PKG, profile, card_id,
+                              complete=complete, col=getattr(mw, "col", None))
+    refresh_epub_reading_queue()
 
 
 def _read_next_epub_queued_book() -> None:
@@ -3659,7 +3687,7 @@ def _build_page_script(
 
       document.removeEventListener('keydown', window._incrementoEpubKeyListener, true);
       window._incrementoEpubKeyListener = function(event) {{
-        if (!event.isTrusted) return;
+        if (window._incrementoNativeReaderShortcuts || !event.isTrusted) return;
         const key = String(event.key || '');
         if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && /^[1-4]$/.test(key)) {{
           if (window.incrementoFillEpubField(Number(key) - 1)) {{
@@ -3667,13 +3695,13 @@ def _build_page_script(
           }}
           return;
         }}
-        if (event.altKey && !event.metaKey && !event.ctrlKey && /^h$/i.test(key)) {{
+        if (event.altKey && !event.metaKey && !event.ctrlKey && (event.code === 'KeyH' || /^h$/i.test(key))) {{
           if (window.incrementoAddEpubHighlight()) {{
             event.preventDefault();
           }}
           return;
         }}
-        if (event.altKey && !event.metaKey && !event.ctrlKey && /^s$/i.test(key)) {{
+        if (event.altKey && !event.metaKey && !event.ctrlKey && (event.code === 'KeyS' || /^s$/i.test(key))) {{
           if (window.incrementoSnapshotEpubSelection && window.incrementoSnapshotEpubSelection()) {{
             event.preventDefault();
           }}
@@ -3975,6 +4003,7 @@ def reset_for_profile_switch():
     if _epub_find_jobs is not None:
         _epub_find_jobs.close()
         _epub_find_jobs = None
+    _clear_epub_find_state()
     global _epub_dock, _current_epub_card_id, _current_epub_filename, _epub_link_back_history
     try:
         from .epub_reference_workspace import reset_for_profile_switch as reset_references
@@ -4035,6 +4064,15 @@ def _make_epub_toggle(parent, text: str, *, checked: bool = False) -> QCheckBox:
     return toggle
 
 
+def _compact_cluster(parent, *buttons):
+    """Wrap related controls as a unit unless the entire pane is narrower."""
+    cluster = QWidget(parent)
+    flow = _FlowLayout(cluster, margin=0, h_spacing=2, v_spacing=4)
+    for button in buttons:
+        flow.addWidget(button)
+    return cluster
+
+
 def _make_epub_toolbar_stack(parent, title: str, *widgets: QWidget) -> QWidget:
     """Keep related actions inline, with a quiet optional subgroup label."""
     stack = QWidget(parent)
@@ -4089,11 +4127,11 @@ def _make_epub_compound_group(parent, title: str, *stacks: QWidget) -> QWidget:
     frame.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
     frame.setStyleSheet(
         "QFrame#incremento_epub_toolbar_group {"
-        " background: #252527; border: 1px solid #3b3b3e; border-radius: 8px;"
+        " border-top: 1px solid #39393e;"
         " }"
     )
     outer = _FlowLayout(frame, h_spacing=12, v_spacing=8)
-    outer.setContentsMargins(12, 9, 12, 9)
+    outer.setContentsMargins(8, 6, 8, 6)
     heading = QLabel(title, frame)
     heading.setStyleSheet("color: #c7c7cd; font-size: 11px; font-weight: 600;")
     heading.setFixedSize(110, 30)
@@ -4203,6 +4241,9 @@ def _set_epub_controls_collapsed(collapsed: bool, *, remember: bool = True) -> N
     _epub_dock._controls_compact.setVisible(is_collapsed)
     if hasattr(_epub_dock, '_expanded_control_actions'):
         _epub_dock._expanded_control_actions.setVisible(not is_collapsed)
+        for button in (_epub_dock._highlights_btn, _epub_dock._extract_btn,
+                       _epub_dock._bookmark_add_btn, _epub_dock._all_review_btn):
+            button.setVisible(not is_collapsed)
         _epub_dock._compact_options.setVisible(False)
         for button in _epub_dock._compact_drawer_buttons.values():
             button.setChecked(False)
@@ -4235,8 +4276,39 @@ def _make_epub_action_proxy(parent, original: QToolButton) -> QToolButton:
     return proxy
 
 
+def apply_epub_button_hints(config: dict | None = None) -> None:
+    dock = _epub_dock
+    if dock is None:
+        return
+    try:
+        from .button_hints import document_button_hints
+    except ImportError:
+        from button_hints import document_button_hints
+    hints = document_button_hints(_config(config), "epub")
+    for action, button_names in (
+        ("contents", ("_contents_btn", "_compact_contents_btn")),
+        ("search", ("_search_btn", "_compact_search_btn")),
+        ("previous", ("_prev_btn", "_compact_prev_btn")),
+        ("next", ("_next_btn", "_compact_next_btn")),
+        ("zoom_out", ("_text_smaller_btn",)),
+        ("zoom_in", ("_text_larger_btn",)),
+        ("mark_read", ("_read_to_here_btn",)),
+        ("extract", ("_extract_btn",)),
+        ("bookmark", ("_bookmark_add_btn",)),
+        ("review_all", ("_all_review_btn",)),
+        ("highlight", ("_highlight_btn",)),
+        ("snapshot", ("_snapshot_btn",)),
+    ):
+        for name in button_names:
+            button = getattr(dock, name)
+            tooltip = hints.get(action, "")
+            button.setToolTip(tooltip)
+            for proxy in getattr(button, "_compact_proxies", ()):
+                proxy.setToolTip(tooltip)
+
+
 def _sync_epub_compact_action_states() -> None:
-    for name in ('_read_to_here_btn', '_extract_btn', '_bookmark_add_btn', '_all_review_btn',
+    for name in ('_highlight_btn', '_highlights_btn', '_read_to_here_btn', '_extract_btn', '_bookmark_add_btn', '_all_review_btn',
                  '_text_smaller_btn', '_text_larger_btn', '_read_marker_btn', '_limit_btn', '_cover_btn'):
         original = getattr(_epub_dock, name, None)
         for proxy in getattr(original, '_compact_proxies', ()):
@@ -4244,6 +4316,9 @@ def _sync_epub_compact_action_states() -> None:
             proxy.setEnabled(original.isEnabled())
             proxy.setChecked(original.isChecked())
             proxy.setToolTip(original.toolTip())
+            if name == '_highlights_btn':
+                proxy.setText(original.text().removeprefix('📑 '))
+                proxy.setAccessibleName(proxy.text())
             proxy.blockSignals(False)
 
 
@@ -4251,6 +4326,7 @@ def _show_epub_control_chooser() -> None:
     if _epub_dock is None:
         return
     dialog = QDialog(mw)
+    dialog.setProperty("incrementoButtonHints", True)
     dialog.setWindowTitle(t("reader_customize_epub_controls"))
     dialog.setModal(True)
     dialog.setAccessibleName(t("reader_customize_epub_accessible"))
@@ -4323,7 +4399,7 @@ def _sync_epub_link_back_buttons() -> None:
 
 
 def _build_epub_dock() -> None:
-    global _epub_dock, _epub_shortcuts_registered, _epub_key_filter
+    global _epub_dock
 
     _refresh_epub_toolbar_text()
 
@@ -4336,13 +4412,6 @@ def _build_epub_dock() -> None:
     layout = QVBoxLayout(container)
     layout.setContentsMargins(6, 6, 6, 6)
     layout.setSpacing(6)
-
-    if _epub_key_filter is None:
-        _epub_key_filter = _EpubShortcutFilter(mw)
-    app = QApplication.instance()
-    if app is not None:
-        app.installEventFilter(_epub_key_filter)
-    mw.installEventFilter(_epub_key_filter)
 
     # Retain legacy programmatic controls without letting unlaid Qt children
     # float at the dock origin over Anki's native Close/Float buttons.
@@ -4611,10 +4680,19 @@ def _build_epub_dock() -> None:
     controls_layout.setContentsMargins(6, 5, 6, 6)
     controls_layout.setSpacing(5)
     queue_next_label = t("reader_bookshelf_queue_next")
-    dock._read_next_book_btn = _make_epub_button(controls_host, queue_next_label, queue_next_label)
+    dock._book_actions = QWidget(controls_host)
+    book_flow = _FlowLayout(dock._book_actions, margin=0, h_spacing=6, v_spacing=4)
+    dock._read_next_book_btn = _make_epub_button(dock._book_actions, queue_next_label, queue_next_label)
     dock._read_next_book_btn.hide()
     qconnect(dock._read_next_book_btn.clicked, _read_next_epub_queued_book)
-    controls_layout.addWidget(dock._read_next_book_btn, 0, Qt.AlignmentFlag.AlignLeft)
+    book_flow.addWidget(dock._read_next_book_btn)
+    plan_label = t("reader_bookshelf_plan_mark_complete")
+    dock._plan_complete_btn = _make_epub_button(dock._book_actions, plan_label, t("reader_bookshelf_plan"))
+    dock._plan_complete_btn.hide()
+    qconnect(dock._plan_complete_btn.clicked, _toggle_epub_plan_completion)
+    book_flow.addWidget(dock._plan_complete_btn)
+    dock._book_actions.hide()
+    controls_layout.addWidget(dock._book_actions)
 
     controls_expanded = QWidget(controls_host)
     expanded_layout = QVBoxLayout(controls_expanded)
@@ -4715,7 +4793,7 @@ def _build_epub_dock() -> None:
         dock._page_cards_btn,
         dock._add_card_btn,
     )
-    status_stack = _make_epub_toolbar_stack(
+    dock._finished_status = _make_epub_toolbar_stack(
         groups_host,
         t("reader_status"),
         dock._finished_btn,
@@ -4724,7 +4802,7 @@ def _build_epub_dock() -> None:
         "navigation": _make_epub_compound_group(groups_host, t("reader_navigation"), navigate_stack, zoom_stack, appearance_stack),
         "reading": _make_epub_compound_group(groups_host, t("reader_reading"), reading_stack, progress_meter),
         "annotation": _make_epub_compound_group(groups_host, t("reader_annotation_capture"), annotate_stack, capture_stack),
-        "review": _make_epub_compound_group(groups_host, t("reader_review_cards"), review_stack, cards_stack, status_stack),
+        "review": _make_epub_compound_group(groups_host, t("reader_review_cards"), review_stack, cards_stack, dock._finished_status),
     }
     if tuple(control_groups) != tuple(group_id for group_id, _label, _sections in toolbar_spec):
         raise RuntimeError("EPUB toolbar groups no longer match the PDF reference contract.")
@@ -4818,10 +4896,12 @@ def _build_epub_dock() -> None:
     dock._compact_search_btn.clicked.connect(open_current_document_find)
     dock._compact_smaller_btn = _make_epub_action_proxy(controls_compact, dock._text_smaller_btn)
     dock._compact_larger_btn = _make_epub_action_proxy(controls_compact, dock._text_larger_btn)
-    for widget in (dock._compact_contents_btn, dock._compact_search_btn, dock._compact_prev_btn,
-                   dock._compact_location_btn, dock._compact_next_btn, dock._compact_smaller_btn,
-                   dock._compact_scale_lbl, dock._compact_larger_btn):
-        compact_layout.addWidget(widget)
+    compact_layout.addWidget(dock._compact_contents_btn)
+    compact_layout.addWidget(dock._compact_search_btn)
+    compact_layout.addWidget(_compact_cluster(compact_navigation, dock._compact_prev_btn,
+                                             dock._compact_location_btn, dock._compact_next_btn))
+    compact_layout.addWidget(_compact_cluster(compact_navigation, dock._compact_smaller_btn,
+                                             dock._compact_scale_lbl, dock._compact_larger_btn))
 
     compact_actions = QWidget(controls_compact)
     actions_flow = _FlowLayout(compact_actions, margin=0, h_spacing=6, v_spacing=4)
@@ -4829,6 +4909,16 @@ def _build_epub_dock() -> None:
     dock._compact_read_btn = _make_epub_action_proxy(compact_actions, dock._read_to_here_btn)
     dock._compact_read_btn.setStyleSheet(dock._read_to_here_btn.styleSheet()
         + 'QToolButton { background: #17452e; border-color: #328059; color: #9ce7b7; }')
+    dock._compact_highlight_btn = _make_epub_action_proxy(compact_actions, dock._highlight_btn)
+    dock._compact_highlight_btn.setText(dock._annotation_style_combo.currentText())
+    dock._compact_highlight_btn.setAccessibleName(dock._annotation_style_combo.currentText())
+    dock._compact_highlight_btn.setAccessibleDescription(t('reader_mark_selection'))
+    dock._compact_highlight_btn.setIcon(dock._default_color_btn.icon())
+    dock._compact_highlight_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+    dock._annotation_style_combo.currentTextChanged.connect(dock._compact_highlight_btn.setText)
+    dock._annotation_style_combo.currentTextChanged.connect(dock._compact_highlight_btn.setAccessibleName)
+    dock._compact_highlights_btn = _make_epub_action_proxy(compact_actions, dock._highlights_btn)
+    dock._compact_highlights_btn.setText(t('reader_highlights_count', count=0))
     dock._compact_extract_btn = _make_epub_action_proxy(compact_actions, dock._extract_btn)
     dock._compact_bookmark_btn = _make_epub_action_proxy(compact_actions, dock._bookmark_add_btn)
     dock._compact_bookmark_btn.setText(f"☆ {t('reader_bookmark')}")
@@ -4842,9 +4932,9 @@ def _build_epub_dock() -> None:
         'review': dock._compact_review_options_btn, 'more': dock._compact_more_btn}
     for name, button in dock._compact_drawer_buttons.items():
         button.clicked.connect(lambda _checked=False, panel=name: _toggle_epub_compact_panel(panel))
-    for widget in (dock._compact_read_btn, dock._compact_extract_btn, dock._compact_bookmark_btn,
-                   dock._compact_annotate_btn, dock._compact_review_btn, dock._compact_review_options_btn,
-                   dock._compact_more_btn, dock._show_controls_btn):
+    for widget in (dock._compact_read_btn, dock._compact_highlight_btn, dock._compact_annotate_btn,
+                   dock._compact_highlights_btn, dock._compact_extract_btn, dock._compact_bookmark_btn,
+                   _compact_cluster(compact_actions, dock._compact_review_btn, dock._compact_review_options_btn)):
         actions_flow.addWidget(widget)
 
     compact_status = QWidget(controls_compact)
@@ -4870,7 +4960,18 @@ def _build_epub_dock() -> None:
     progress_column.addWidget(dock._compact_progress_lbl)
     progress_column.addWidget(dock._compact_progress)
     status_flow.addWidget(progress)
-
+    status_flow.addWidget(_compact_cluster(compact_status, dock._compact_more_btn, dock._show_controls_btn))
+    # Keep emphasis on the current marking tool, read state and palette.
+    emphasized = (dock._compact_read_btn, dock._compact_highlight_btn, dock._read_to_here_btn,
+                  dock._finished_btn, dock._highlight_btn, *dock._highlight_color_buttons.values())
+    for button in controls_compact.findChildren(QToolButton) + groups_host.findChildren(QToolButton):
+        if button in emphasized:
+            continue
+        button.setStyleSheet(button.styleSheet() + (
+            'QToolButton { padding: 3px 8px; border-radius: 6px; }'
+            'QToolButton:!checked:!hover:!pressed:!focus { background: transparent; border-color: transparent; }'
+            'QToolButton:focus { border: 1px solid #79baff; }'
+        ))
     dock._compact_options = QWidget(controls_compact)
     options_flow = _FlowLayout(dock._compact_options, margin=0, h_spacing=6, v_spacing=6)
     compact_column.addWidget(dock._compact_options)
@@ -4973,8 +5074,7 @@ def _build_epub_dock() -> None:
             position,
         ),
     )
-    view.installEventFilter(_epub_key_filter)
-    page.installEventFilter(_epub_key_filter)
+    bind_epub_view_shortcuts(view, page, open_current_document_find, _adjust_epub_text_scale)
     dock._epub_profile = profile
     dock._epub_request_interceptor = interceptor
     dock._view = view
@@ -5100,29 +5200,8 @@ def _build_epub_dock() -> None:
     qconnect(view.loadFinished, _on_load_finished)
     qconnect(view.urlChanged, _on_view_url_changed)
 
-    if not _epub_shortcuts_registered:
-        for idx in range(4):
-            def _make_handler(field_idx: int):
-                return lambda: _trigger_epub_extract_shortcut(field_idx)
-
-            for seq in (f"Ctrl+{idx + 1}", f"Meta+{idx + 1}"):
-                sc = QShortcut(QKeySequence(seq), mw)
-                sc.setContext(Qt.ShortcutContext.ApplicationShortcut)
-                sc.activated.connect(_make_handler(idx))
-                _epub_shortcuts.append(sc)
-        for seq, delta in (("Ctrl+-", -0.1), ("Meta+-", -0.1), ("Ctrl+=", 0.1), ("Meta+=", 0.1)):
-            sc = QShortcut(QKeySequence(seq), mw)
-            sc.setContext(Qt.ShortcutContext.ApplicationShortcut)
-            sc.activated.connect(lambda d=delta: _adjust_epub_text_scale(d))
-            _epub_shortcuts.append(sc)
-        for seq in ("Ctrl+F", "Meta+F"):
-            sc = QShortcut(QKeySequence(seq), mw)
-            sc.setContext(Qt.ShortcutContext.ApplicationShortcut)
-            sc.activated.connect(open_current_document_find)
-            _epub_shortcuts.append(sc)
-        _epub_shortcuts_registered = True
-
     _epub_dock = dock
+    apply_epub_button_hints()
     saved_collapsed = configured_epub_controls_collapsed(_config(), dock._controls_profile)
     _set_epub_controls_collapsed(saved_collapsed if saved_collapsed is not None else True, remember=False)
     _sync_epub_link_back_buttons()
@@ -5160,13 +5239,19 @@ def _sync_epub_find_bar() -> None:
         _epub_dock._find_next_btn.setEnabled(enabled)
 
 
-def _close_epub_find_bar() -> None:
+def _clear_epub_find_state() -> None:
     global _current_epub_search_query, _current_epub_search_hits, _current_epub_search_hit_index
-    if _epub_dock is None:
-        return
+    if _epub_find_jobs is not None:
+        _epub_find_jobs.cancel()
     _current_epub_search_query = ""
     _current_epub_search_hits = []
     _current_epub_search_hit_index = -1
+
+
+def _close_epub_find_bar() -> None:
+    if _epub_dock is None:
+        return
+    _clear_epub_find_state()
     _epub_dock._find_bar.setVisible(False)
     _sync_epub_find_bar()
     _refresh_epub_dock_minimum_width()
@@ -5247,7 +5332,7 @@ def _open_epub_search_hit(index: int, *, offer_due_review_prompt: bool = False) 
         str(_current_epub_filename or ""),
         section_index=int(hit.get("sectionIndex", 0) or 0),
         scroll_ratio=0.0,
-        focus_offset=int(hit.get("focusOffset", -1) or -1),
+        focus_offset=int(hit["focusOffset"]) if hit.get("focusOffset") is not None else -1,
         search_query=_current_epub_search_query,
         offer_due_review_prompt=offer_due_review_prompt,
         preserve_link_history=True, **({'preserve_resume': True} if _epub_passage_visit else {}),
@@ -5261,39 +5346,25 @@ def _step_epub_search(delta: int) -> None:
     _open_epub_search_hit(base_index + int(delta), offer_due_review_prompt=False)
 
 
-def open_current_epub_search_hit(hit: dict, index: int, query: str) -> bool:
+def open_current_epub_search_hit(hit: dict, index: int, query: str, *, hits: list[dict] | None = None) -> bool:
+    global _current_epub_search_query, _current_epub_search_hits
     card_id = current_epub_card_id()
     if card_id is None:
         return False
-    hits = current_card_epub_search_hits(int(card_id), query) if str(query or "").strip() else []
-    resolved_index = int(index)
-    if hits:
-        matched = next(
-            (
-                idx
-                for idx, candidate in enumerate(hits)
-                if int(candidate.get("sectionIndex", -1) or -1)
-                == int(hit.get("sectionIndex", -2) or -2)
-                and int(candidate.get("focusOffset", -1) or -1)
-                == int(hit.get("focusOffset", -2) or -2)
-            ),
-            -1,
-        )
-        if matched >= 0:
-            resolved_index = matched
-        elif resolved_index < 0 or resolved_index >= len(hits):
-            resolved_index = 0
-    selected_hit = hits[resolved_index] if hits and 0 <= resolved_index < len(hits) else hit
-    show_epub_in_dock(
-        int(card_id),
-        str(_current_epub_filename or ""),
-        section_index=int(selected_hit.get("sectionIndex", 0) or 0),
-        scroll_ratio=0.0,
-        focus_offset=int(selected_hit.get("focusOffset", -1) or -1),
-        search_query=str(query or ""),
-        offer_due_review_prompt=False,
-        preserve_link_history=True, **({'preserve_resume': True} if _epub_passage_visit else {}),
-    )
+    if hits is None:
+        # Older callers provide a single hit without the result list.
+        hits = current_card_epub_search_hits(int(card_id), query)
+        if hit in hits:
+            index = hits.index(hit)
+        elif not 0 <= index < len(hits):
+            hits, index = [hit], 0
+    elif not 0 <= index < len(hits) or hits[index] != hit:
+        return False
+    if _epub_find_jobs is not None:
+        _epub_find_jobs.cancel()
+    _current_epub_search_query = str(query or "").strip()
+    _current_epub_search_hits = list(hits)
+    _open_epub_search_hit(index)
     return True
 
 
@@ -5535,6 +5606,7 @@ def _toggle_epub_sources_panel(scope: str = "all") -> None:
     _epub_dock._highlights_btn.blockSignals(True)
     _epub_dock._highlights_btn.setChecked(visible and resolved_scope == "highlights")
     _epub_dock._highlights_btn.blockSignals(False)
+    _sync_epub_compact_action_states()
 
 
 def _open_epub_bookmark_link(url: QUrl) -> None:
@@ -5797,44 +5869,23 @@ def _trigger_epub_extract_shortcut(idx: int) -> None:
         pass
 
 
-class _EpubShortcutFilter(QObject):
-    def eventFilter(self, watched, event):
-        try:
-            if event.type() not in (
-                QEvent.Type.ShortcutOverride,
-                QEvent.Type.KeyPress,
-            ):
-                return False
-            if _epub_dock is None or not _epub_reader_is_visible():
-                return False
-            mods = event.modifiers()
-            if not (
-                mods
-                & (
-                    Qt.KeyboardModifier.MetaModifier
-                    | Qt.KeyboardModifier.ControlModifier
-                )
-            ):
-                return False
-            key_to_idx = {
-                Qt.Key.Key_1: 0,
-                Qt.Key.Key_Exclam: 0,
-                Qt.Key.Key_2: 1,
-                Qt.Key.Key_At: 1,
-                Qt.Key.Key_3: 2,
-                Qt.Key.Key_NumberSign: 2,
-                Qt.Key.Key_4: 3,
-                Qt.Key.Key_Dollar: 3,
-            }
-            idx = key_to_idx.get(event.key())
-            if idx is None:
-                return False
-            event.accept()
-            if event.type() == QEvent.Type.KeyPress:
-                _trigger_epub_extract_shortcut(idx)
-            return True
-        except Exception:
-            return False
+def bind_epub_view_shortcuts(view, page, find, zoom) -> None:
+    try:
+        from .scoped_shortcuts import bind_reader_extraction, bind_scoped_shortcut, use_native_reader_shortcuts
+    except ImportError:
+        from scoped_shortcuts import bind_reader_extraction, bind_scoped_shortcut, use_native_reader_shortcuts
+
+    use_native_reader_shortcuts(page)
+
+    def js(script):
+        _run_epub_javascript(page, script)
+
+    bind_reader_extraction(view, lambda idx: js(f"window.incrementoFillEpubField?.({idx});"))
+    bind_scoped_shortcut(view, "reader_highlight_selection", lambda: js("window.incrementoAddEpubHighlight?.();"))
+    bind_scoped_shortcut(view, "epub_snapshot_selection", lambda: js("window.incrementoSnapshotEpubSelection?.();"))
+    bind_scoped_shortcut(view, "epub_text_smaller", lambda: zoom(-0.1))
+    bind_scoped_shortcut(view, "epub_text_larger", lambda: zoom(0.1))
+    bind_scoped_shortcut(view, "search_current_document", find)
 
 
 try:
@@ -5905,6 +5956,7 @@ def _handle_epub_snapshot(msg: str) -> None:
             scaled = snapshot.scaledToHeight(180, Qt.TransformationMode.SmoothTransformation)
 
         picker = QDialog(mw)
+        picker.setProperty("incrementoButtonHints", True)
         picker.setWindowTitle(t("reader_insert_snapshot_title"))
         picker.setFixedWidth(340)
         layout = QVBoxLayout(picker)
@@ -6210,6 +6262,7 @@ def _update_sources_panel() -> None:
     _epub_dock._highlights_btn.setToolTip(
         t("reader_epub_highlights_section_tooltip", count=highlight_count)
     )
+    _sync_epub_compact_action_states()
     _epub_dock._page_cards_btn.setText(
         _EPUB_TOOLBAR_TEXT["page_cards"].format(count=count)
     )
@@ -6710,6 +6763,9 @@ def show_epub_in_dock(
         int(_current_epub_card_id or 0) == int(card_id)
         and str(_current_epub_filename or "") == str(filename or "").strip()
     )
+    requested_query = str(search_query or "").strip()
+    if not same_document or (requested_query and requested_query != _current_epub_search_query):
+        _clear_epub_find_state()
     if not same_document:
         _clear_epub_metadata_cache()
     popup = getattr(_epub_dock, "_contents_popup", None)
@@ -6742,8 +6798,8 @@ def show_epub_in_dock(
         if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_link_fragment)
         else raw_link_fragment
     )
-    if str(search_query or "").strip():
-        _current_epub_search_query = str(search_query or "").strip()
+    if requested_query:
+        _current_epub_search_query = requested_query
     _pending_explicit_navigation = True
     _last_selection_meta = {}
     _, _, _current_epub_finished = get_epub_progress(_ADDON_DIR, _active_profile(), _current_epub_card_id)
@@ -6862,6 +6918,7 @@ def _open_epub_page_jump_dialog() -> None:
     if _epub_dock is None or _current_epub_card_id is None or _current_epub_total_pages <= 0:
         return
     dialog = QDialog(mw)
+    dialog.setProperty("incrementoButtonHints", True)
     dialog.setWindowTitle(t("reader_epub_go_to_page"))
     dialog.setModal(True)
     form = QFormLayout(dialog)
@@ -7016,6 +7073,7 @@ def refresh_default_highlight_color(profile: str, color: str) -> None:
             except ImportError:
                 from highlight_color_dialog import set_default_color_button
             set_default_color_button(button, color)
+            _epub_dock._compact_highlight_btn.setIcon(button.icon())
     try:
         from .epub_reference_workspace import refresh_default_highlight_color as refresh_references
     except ImportError:

@@ -20,6 +20,19 @@ _BUTTONS = (
 _STYLE_ID = "incremento-reviewer-button-visibility"
 
 
+def build_answer_button_hints_js(descriptions: Mapping[int, str], hints: Mapping[int, str]) -> str:
+    return """(() => {
+  const descriptions = %s;
+  const hints = %s;
+  for (const button of document.querySelectorAll('button[data-ease]')) {
+    const ease = button.dataset.ease;
+    if (!descriptions[ease]) continue;
+    button.title = hints[ease] || "";
+    button.setAttribute('aria-description', descriptions[ease]);
+  }
+})();""" % (json.dumps(descriptions), json.dumps(hints))
+
+
 def add_reviewer_button_visibility_menu(
     menu: object,
     visibility: Mapping[str, bool],
@@ -86,24 +99,27 @@ def build_reviewer_button_visibility_js(visibility: Mapping[str, bool]) -> str:
 })();""" % (json.dumps(_STYLE_ID), json.dumps(css))
 
 
-def build_topic_postpone_button_js(command: str | None, due: str = "") -> str:
+def build_topic_postpone_button_js(command: str | None, due: str = "", *, hover_help: bool = True) -> str:
     """Place Postpone beside the native question or answer controls."""
     return _build_timed_button_js(
         command, due, cell_id="incremento-topic-postpone-cell", button_id="incremento-postpone-but",
         anchor="#middle :is(#ansbut, button[data-ease])", label=t("settings_postpone"),
+        description=t("reviewer_hover_postpone"), hover_help=hover_help,
     )
 
 
-def build_item_skip_button_js(command: str | None, due: str = "") -> str:
+def build_item_skip_button_js(command: str | None, due: str = "", *, hover_help: bool = True) -> str:
     """Place Skip beside Show Answer on an item question."""
     return _build_timed_button_js(
         command, due, cell_id="incremento-item-skip-cell", button_id="incremento-item-skip-but",
         anchor="#middle #ansbut", label=t("root_reviewer_skip"),
+        description=t("reviewer_hover_skip"), hover_help=hover_help,
     )
 
 
 def _build_timed_button_js(
     command: str | None, due: str, *, cell_id: str, button_id: str, anchor: str, label: str,
+    description: str, hover_help: bool,
 ) -> str:
     return """(() => {
   const command = %s;
@@ -121,6 +137,8 @@ def _build_timed_button_js(
   button.id = %s;
   button.type = "button";
   button.textContent = %s;
+  button.title = %s;
+  button.setAttribute("aria-description", %s);
   button.onclick = () => pycmd(command);
   const duration = document.createElement("span");
   duration.className = "stattxt";
@@ -130,5 +148,6 @@ def _build_timed_button_js(
   row.insertBefore(cell, row.querySelector("#incremento-reviewer-extract-cell"));
 })();""" % (
         json.dumps(command), json.dumps(cell_id), json.dumps(anchor),
-        json.dumps(button_id), json.dumps(label), json.dumps(due),
+        json.dumps(button_id), json.dumps(label), json.dumps(description if hover_help else ""),
+        json.dumps(description), json.dumps(due),
     )

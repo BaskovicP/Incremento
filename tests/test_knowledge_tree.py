@@ -1,3 +1,4 @@
+import sqlite3
 import tempfile
 from datetime import date, datetime, timedelta
 from types import SimpleNamespace
@@ -744,6 +745,23 @@ def test_search_linkable_cards_uses_anki_sort_field_and_excludes_linked_cards():
             "deck_name": "Archive",
         },
     ]
+
+
+def test_link_search_finds_older_matches_after_many_already_linked_cards(monkeypatch):
+    col = _FakeLinkSearchCol()
+    with sqlite3.connect(":memory:") as database:
+        database.execute("CREATE TABLE notes (id INTEGER PRIMARY KEY, sfld TEXT, mid INTEGER)")
+        database.execute("CREATE TABLE cards (id INTEGER PRIMARY KEY, nid INTEGER, did INTEGER)")
+        database.executemany("INSERT INTO notes VALUES (?, ?, 100)",
+                             [(i, "Physics" if i != 3 else "Unrelated") for i in range(1, 20)])
+        database.executemany("INSERT INTO cards VALUES (?, ?, 200)", [(i, i) for i in range(1, 20)])
+        col.db = SimpleNamespace(all=lambda sql, *args: database.execute(sql, args).fetchall())
+        monkeypatch.setattr(knowledge_tree, "mw", SimpleNamespace(col=col))
+        linked_ids = set(range(5, 20))
+
+        results = knowledge_tree.search_linkable_cards("physics", exclude_card_ids=linked_ids, limit=2)
+        assert [row["card_id"] for row in results] == [4, 2]
+        assert knowledge_tree.search_linkable_cards("missing", exclude_card_ids=linked_ids, limit=2) == []
 
 
 def test_search_knowledge_tree_nodes_title_only_matches_tree_titles_in_tree_order():
@@ -1607,3 +1625,59 @@ def test_bulk_branch_priority_shift_uses_one_atomic_write(tmp_path, monkeypatch)
     connection.set_trace_callback(None)
     assert len(commits) == 1
     assert set(dict(connection.execute("SELECT card_id,priority FROM priorities")).values()) == {55.0}
+
+
+def test_priority_only_edit_of_unseen_topic_preserves_anki_interval_and_no_schedule(tmp_path, monkeypatch):
+    addon = str(tmp_path)
+    col = SimpleNamespace(get_card=lambda cid: SimpleNamespace(id=cid, ivl=47))
+    monkeypatch.setattr(topic_scheduler, "is_topic_card", lambda *args, **kwargs: True)
+    monkeypatch.setattr(topic_scheduler, "configured_default_topic_a_factor", lambda config=None: 2.125)
+
+    context = knowledge_tree.set_selected_card_priority(addon, "P", 10, 0.0, a_factor=2.125, col=col)
+
+    assert context == {"priority": 0.0, "is_topic": True, "a_factor": 2.125, "interval": 47}
+    assert not db.topic_schedule_exists(addon, "P", 10)
+    knowledge_tree.set_selected_card_priority(addon, "P", 10, 5.0, a_factor=2.75, col=col)
+    assert db.get_topic_schedule_state(addon, "P", 10) == (2.75, 47.0, 47)
+
+
+def test_tree_factor_edit_preserves_precise_topic_interval(tmp_path, monkeypatch):
+    addon = str(tmp_path)
+    db.set_topic_schedule(addon, "P", 10, 2.5, 7, precise_interval=7.375)
+    col = SimpleNamespace(get_card=lambda cid: SimpleNamespace(id=cid, ivl=7))
+    monkeypatch.setattr(topic_scheduler, "is_topic_card", lambda *args, **kwargs: True)
+
+    knowledge_tree.set_selected_card_priority(addon, "P", 10, 50.0, a_factor=2.75, col=col)
+
+    assert db.get_topic_schedule_state(addon, "P", 10) == (2.75, 7.375, 7)
+
+
+def test_tree_priority_and_factor_roll_back_together(tmp_path, monkeypatch):
+    import sqlite3
+    import pytest
+
+    addon = str(tmp_path)
+    connection = db.get_connection(addon, "P")
+    with connection:
+        connection.execute("INSERT INTO priorities(card_id, priority) VALUES (10, 20)")
+        connection.execute("""CREATE TRIGGER reject_factor BEFORE INSERT ON topic_schedule
+                              BEGIN SELECT RAISE(ABORT, 'factor write failed'); END""")
+    col = SimpleNamespace(get_card=lambda cid: SimpleNamespace(id=cid, ivl=7))
+    monkeypatch.setattr(topic_scheduler, "is_topic_card", lambda *_args, **_kwargs: True)
+    with pytest.raises(sqlite3.IntegrityError, match="factor write failed"):
+        knowledge_tree.set_selected_card_priority(addon, "P", 10, 75.0, a_factor=1.75, col=col)
+    assert knowledge_tree.get_priority(addon, "P", 10) == 20
+    assert not db.topic_schedule_exists(addon, "P", 10)
+
+
+def test_subset_shows_configured_factor_for_unseen_topic_without_seeding_a_schedule(tmp_path, monkeypatch):
+    addon = str(tmp_path)
+    db.set_knowledge_tree_structure(addon, "P", [{"card_id": 10, "node_kind": "topic"}])
+    col = _FakeSubsetCol({10: _FakeSubsetCard(10, ivl=25, due=105, reps=1, lapses=0)}, {}, today=100)
+    monkeypatch.setattr(topic_scheduler, "configured_default_topic_a_factor", lambda: 2.125)
+    monkeypatch.setattr(knowledge_tree, "get_card_metadata", lambda *args, **kwargs: {"title": "Topic"})
+
+    row, = knowledge_tree.build_subset_review_rows(addon, "P", 10, col=col)
+
+    assert (row["a_factor"], row["interval"]) == (2.125, 25)
+    assert not db.topic_schedule_exists(addon, "P", 10)

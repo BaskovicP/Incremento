@@ -120,7 +120,140 @@ def test_session_start_freezes_scheduler_selection_and_supplies_native_tracking(
         assert len(col.find_cards('did:'+calls[0]['deck_id']))==2
         restart();call('undo_change',undo_id=changed['undo_id'])
         assert col.decks.by_name('Incremento Session') is None
+
+        stale=call('preview_operation',action='session_start',parameters={'count':2,'anki_query':f'cid:{cid},{other}'})
+        col.remove_notes([col.get_card(other).nid])
+        rejected(lambda:call('apply_advanced_plan',plan_id=stale['plan_id']))
+        assert col.decks.by_name('Incremento Session') is None
     """,
+    )
+
+
+def test_review_all_reminder_previews_and_starts_only_cards_with_restorable_home_due(tmp_path):
+    native(
+        tmp_path,
+        """
+        from backend.pdf_manager import ensure_pdf_note_type
+        ensure_pdf_note_type(col)
+        book, source = seed('Attached book', 'Incremento PDF')
+        def attach(title, due):
+            note, cid = seed(title)
+            card = col.get_card(cid)
+            card.type = card.queue = 2
+            card.ivl = 7
+            card.due = due
+            col.update_card(card)
+            db.add_pdf_card_source(str(root), 'A', source, 1, note.id)
+            return cid
+        blocked = attach('First Anki day', 0)
+        calls = []
+        def runtime(action, p):
+            if action == 'session':
+                calls.append(p['deck_id'])
+            return {'screen': 'deckBrowser', 'deck_id': '1', 'card_id': None, 'side': 'question'}
+        svc = McpService(str(root), 'A', 'context', config={}, alive=lambda: True, runtime=runtime)
+        options = {'card_id': str(source), 'reminder': True}
+        def preview(**overrides):
+            return call('preview_operation', action='review_all', parameters={**options, **overrides})
+        try:
+            preview()
+        except ToolError as exc:
+            assert 'home due' in str(exc).lower(), exc
+        else:
+            raise AssertionError('All-blocked reminders must explain why a deck cannot be started.')
+        assert calls == [] and col.decks.by_name('Incremento MCP Review All') is None
+        safe = attach('Positive home due', 3)
+        normal = preview(reminder=False)
+        assert normal['cards'] == 2
+        plan = preview()
+        assert plan['cards'] == 1 and plan['reminder_skipped'] == 1
+        assert calls == [] and col.decks.by_name('Incremento MCP Review All') is None
+        applied = call('apply_advanced_plan', plan_id=plan['plan_id'])
+        assert applied['cards'] == 1 and applied['reminder_skipped'] == 1 and applied['reminder']
+        assert calls == [applied['deck_id']]
+        assert col.find_cards('did:' + applied['deck_id']) == [safe]
+        assert col.get_card(blocked).did == 1 and col.get_card(blocked).due == 0
+        col.sched.empty_filtered_deck(int(applied['deck_id']))
+        assert col.get_card(safe).did == 1 and col.get_card(safe).due == 3
+        # Older releases could leave an unrelated zero-home-due retry in this deck.
+        # Anki would overwrite its schedule even when rebuilding only the attached cards.
+        _, retry = seed('Existing reminder retry')
+        card = col.get_card(retry)
+        card.did = int(applied['deck_id'])
+        card.odid = 1
+        card.queue = 4
+        card.type = 2
+        card.due = 1800000000
+        card.odue = 0
+        col.update_card(card)
+        before = col.db.first('select * from cards where id=?', retry)
+        for reminder in (False, True):
+            try:
+                preview(reminder=reminder)
+            except ToolError as exc:
+                assert 'pending' in str(exc).lower() and 'due' in str(exc).lower(), exc
+            else:
+                raise AssertionError('Review All must report the pending retry before offering a rebuild.')
+        assert col.db.first('select * from cards where id=?', retry) == before
+        assert calls == [applied['deck_id']]
+        """,
+    )
+
+
+def test_explicit_filtered_deck_operations_reject_a_pending_zero_home_due_retry(tmp_path):
+    native(
+        tmp_path,
+        """
+        _, safe = seed("Available card")
+        _, retry = seed("Pending Preview retry")
+        name = "Explicit native Preview"
+        did = col.decks.new_filtered(name)
+        fdu = col.sched.get_or_create_filtered_deck(did)
+        fdu.config.reschedule = False
+        fdu.config.search_terms[0].search = f'cid:{safe}'
+        col.sched.add_or_update_filtered_deck(fdu)
+        card = col.get_card(retry)
+        card.did, card.odid, card.type, card.queue = did, 1, 2, 4
+        card.due, card.odue = 1800000000, 0
+        col.update_card(card)
+        before = col.db.all('select id,did,odid,queue,due,odue from cards order by id')
+        for action, params in (
+            ('filtered_empty', {'deck_id': str(did)}),
+            ('filtered_rebuild', {'deck_id': str(did)}),
+            ('filtered_build', {'name': name, 'anki_query': f'cid:{safe}'}),
+        ):
+            try:
+                call('preview_operation', action=action, parameters=params)
+            except ToolError as exc:
+                assert 'pending' in str(exc).lower() and 'due' in str(exc).lower(), exc
+            else:
+                raise AssertionError(f'{action} offered a destructive transition')
+            assert col.db.all('select id,did,odid,queue,due,odue from cards order by id') == before
+        """,
+    )
+
+
+def test_review_all_random_order_preserves_the_reviewed_subset_through_apply(tmp_path):
+    native(
+        tmp_path,
+        """
+        import random
+        from backend.pdf_manager import ensure_pdf_note_type
+        ensure_pdf_note_type(col)
+        _, source = seed('Book', 'Incremento PDF')
+        for page in range(1, 9):
+            note, cid = seed(str(page))
+            db.add_pdf_card_source(str(root), 'A', source, page, note.id)
+        svc.runtime = lambda action, p: {'screen': 'deckBrowser', 'deck_id': '1', 'card_id': None, 'side': 'question'}
+        random.seed(10)
+        plan = call('preview_operation', action='review_all',
+                    parameters={'card_id': str(source), 'order': 'random', 'limit': 3})
+        random.seed(20)
+        applied = call('apply_advanced_plan', plan_id=plan['plan_id'])
+        assert applied['cards'] == 3
+        actual = col.find_cards('did:' + applied['deck_id'], order='c.due')
+        assert list(map(str, actual)) == plan['card_ids']
+        """,
     )
 
 

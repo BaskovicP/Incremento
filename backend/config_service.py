@@ -11,9 +11,11 @@ from typing import Any, Mapping
 try:
     from .i18n import normalize_language_choice
     from .highlight_colors import normalize_highlight_color
+    from .reading_plan import READING_PLANS_KEY, normalize_reading_plans, reading_plan_from_config
 except ImportError:
     from i18n import normalize_language_choice
     from highlight_colors import normalize_highlight_color
+    from reading_plan import READING_PLANS_KEY, normalize_reading_plans, reading_plan_from_config
 
 try:
     from .backup_schedule import normalize_policy
@@ -46,6 +48,7 @@ _BOOLEAN_DEFAULTS = {
     "study_workspace_enabled": True,
     "priority_lower_is_more_important": True,
     "reviewer_button_group_visible": True,
+    "button_hover_help": True,
     "reviewer_parent_context_enabled": True,
     "remember_browser_card_scroll": True,
     "show_priority_dialog_after_answer": False,
@@ -120,13 +123,24 @@ def normalize_bookshelf_sort_preferences(value: Any) -> dict:
     return result
 
 
-def normalize_bookshelf_reading_queues(value: Any) -> dict[str, list[int]]:
+def normalize_bookshelf_selected_lists(value: Any) -> dict[str, str | int]:
     if not isinstance(value, Mapping):
         return {}
     return {
-        profile: list(dict.fromkeys(card_id for card_id in queue if type(card_id) is int and 0 < card_id < 2**63))
-        for profile, queue in value.items()
-        if isinstance(profile, str) and 0 < len(profile) <= 255 and isinstance(queue, list)
+        profile: scope for profile, scope in value.items()
+        if isinstance(profile, str) and 0 < len(profile) <= 255
+        and ((type(scope) is int and 0 < scope < 2**63)
+             or (isinstance(scope, str) and scope in ('all', 'unlisted', 'no_reason')))
+    }
+
+
+def _normalize_ordered_ids_by_profile(value: Any) -> dict[str, list[int]]:
+    if not isinstance(value, Mapping):
+        return {}
+    return {
+        profile: list(dict.fromkeys(item_id for item_id in order if type(item_id) is int and 0 < item_id < 2**63))
+        for profile, order in value.items()
+        if isinstance(profile, str) and 0 < len(profile) <= 255 and isinstance(order, list)
     }
 
 
@@ -141,6 +155,41 @@ def normalize_pdf_controls_preferences(value: Any) -> dict:
         choices = {key: readers[key] for key in ('main', 'side') if type(readers.get(key)) is bool}
         if choices:
             result[profile] = choices
+    return result
+
+
+PDF_TOOLBAR_ITEMS = frozenset("""
+    contents search page zoom fit_width
+    pdf_appearance read_to_here exact_read_marker links_back page_links
+    read_progress annotation_style mark_selection default_annotation_color palette
+    more_colors highlight_when_extracting extract snapshot show_highlights
+    bookmark show_bookmarks review_due review_all reading_limit
+    regenerate_cover open_all_in_browser page_cards add_card finished_reading
+""".split())
+
+
+def normalize_pdf_toolbar(value: Any) -> dict | None:
+    if not isinstance(value, Mapping) or type(value.get('active')) is not bool:
+        return None
+    items = value.get('items')
+    if (not isinstance(items, list) or not 1 <= len(items) <= len(PDF_TOOLBAR_ITEMS)
+            or not all(isinstance(item, str) and item in PDF_TOOLBAR_ITEMS for item in items)
+            or len(set(items)) != len(items)):
+        return None
+    breaks = value.get('breaks', [])
+    sizes = value.get('sizes', {})
+    if (not isinstance(breaks, list) or len(breaks) >= len(items)
+            or not all(isinstance(key, str) and key in items[1:] for key in breaks)
+            or len(set(breaks)) != len(breaks)
+            or not isinstance(sizes, Mapping) or len(sizes) > len(items)
+            or not all(key in items and type(size) is int and 80 <= size <= 150
+                       for key, size in sizes.items())):
+        return None
+    result = {'active': value['active'], 'items': list(items)}
+    if breaks:
+        result['breaks'] = [key for key in items if key in breaks]
+    if sizes:
+        result['sizes'] = dict(sizes)
     return result
 
 
@@ -477,17 +526,22 @@ def normalize_pdf_snapshot_auto_fields(value: Any) -> dict[str, str]:
 
 def normalize_config(raw: Mapping[str, Any] | None) -> dict:
     """Return a validated config while preserving forward-compatible keys."""
-    config = copy.deepcopy(dict(raw or {}))
+    source = dict(raw or {})
+    # Dialog normalization and the preset alias each make their own copies.
+    config = copy.deepcopy({key: value for key, value in source.items()
+                            if key not in {"dialog", "profiles", "scheduler_presets"}})
     config["companion_browser"] = configured_companion_browser(config)
     config["web_search_engine"] = configured_web_search_engine(config)
     config["search_remember_logins"] = configured_search_remember_logins(config)
-    config["day_end_time"] = configured_day_end_time(config)
+    config["day_end_time"] = configured_day_end_time(source)
     config["ui_language"] = normalize_language_choice(config.get("ui_language"))
     config['study_workspace_enabled'] = configured_study_workspace_enabled(config)
     config['bookshelf_caption_fields'] = normalize_bookshelf_caption_fields(config.get('bookshelf_caption_fields'))
     config['bookshelf_sort_by_profile'] = normalize_bookshelf_sort_preferences(config.get('bookshelf_sort_by_profile'))
-    config['bookshelf_reading_queue_by_profile'] = normalize_bookshelf_reading_queues(
-        config.get('bookshelf_reading_queue_by_profile'))
+    config['bookshelf_selected_list_by_profile'] = normalize_bookshelf_selected_lists(config.get('bookshelf_selected_list_by_profile'))
+    for key in ('bookshelf_reading_queue_by_profile', 'bookshelf_list_order_by_profile'):
+        config[key] = _normalize_ordered_ids_by_profile(config.get(key))
+    config[READING_PLANS_KEY] = normalize_reading_plans(config.get(READING_PLANS_KEY))
     config["config_schema_version"] = CONFIG_SCHEMA_VERSION
     config["extract_default_type"] = configured_extract_default_type(config)
     config["topic_done_tag"] = configured_topic_done_tag(config)
@@ -497,6 +551,12 @@ def normalize_config(raw: Mapping[str, Any] | None) -> dict:
         config["learning_leech_tag"],
     ) = configured_learning_leech(config)
     config["pdf_default_appearance"] = configured_pdf_default_appearance(config)
+    toolbars = config.get('pdf_toolbar_by_profile')
+    config['pdf_toolbar_by_profile'] = {
+        profile: choice for profile, raw_toolbar in toolbars.items()
+        if isinstance(profile, str) and 0 < len(profile) <= 255
+        and (choice := normalize_pdf_toolbar(raw_toolbar)) is not None
+    } if isinstance(toolbars, Mapping) else {}
     config['pdf_controls_collapsed_by_profile'] = normalize_pdf_controls_preferences(
         config.get('pdf_controls_collapsed_by_profile'))
     config['epub_controls_collapsed_by_profile'] = normalize_pdf_controls_preferences(
@@ -523,6 +583,7 @@ def normalize_config(raw: Mapping[str, Any] | None) -> dict:
     config["pdf_citation_page_numbering"] = configured_pdf_citation_page_numbering(config)
     config["pdf_force_default_appearance"] = configured_pdf_force_default_appearance(config)
     config.setdefault("pdf_focus_mode", False)
+    config.setdefault("button_hover_help", True)
     config["pdf_snapshot_auto_field_enabled"] = (
         configured_pdf_snapshot_auto_field_enabled(config)
     )
@@ -563,14 +624,14 @@ def normalize_config(raw: Mapping[str, Any] | None) -> dict:
                 config.get(key), number_default, minimum, maximum, cast
             )
 
-    config["dialog"] = _normalize_dialog(config.get("dialog"))
+    config["dialog"] = _normalize_dialog(source.get("dialog"))
 
     # "profiles" was the historical name for scheduler presets and was often
     # confused with Anki profiles. Keep a synchronized compatibility alias
     # while new code and exported config use the explicit name.
-    presets = config.get("scheduler_presets")
+    presets = source.get("scheduler_presets")
     if not isinstance(presets, Mapping):
-        presets = config.get("profiles")
+        presets = source.get("profiles")
     normalized_presets = {
         str(name): _normalize_dialog(values)
         for name, values in (presets.items() if isinstance(presets, Mapping) else [])
@@ -618,6 +679,21 @@ def save_addon_config(addon_manager, addon_package: str, config: Mapping[str, An
         return config
     addon_manager.writeConfig(addon_package, normalized)
     return normalized
+
+
+def set_reading_plan_book_complete(
+    addon_manager, addon_package: str, profile: str, card_id: int, *, complete: bool, col=None,
+) -> bool | None:
+    """Set explicit completion for a current plan member. Return whether it changed."""
+    config = load_addon_config(addon_manager, addon_package)
+    plan = reading_plan_from_config(config, profile)
+    if card_id not in plan.order:
+        return None
+    if complete == (card_id in plan.completed_books((card_id,), col=col)):
+        return False
+    config[READING_PLANS_KEY][profile] = plan.with_completion(card_id, complete=complete).record()
+    save_addon_config(addon_manager, addon_package, config)
+    return True
 
 
 def migrate_persisted_config(addon_manager, addon_package: str) -> tuple[dict, bool]:

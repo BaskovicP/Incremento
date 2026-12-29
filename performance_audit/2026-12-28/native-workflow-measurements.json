@@ -1,0 +1,1184 @@
+{
+  "epub-1100": [
+    [
+      {
+        "kind": "epub-1100",
+        "iteration": 1,
+        "version": "before",
+        "block": 0,
+        "status": "no-due-tooltip",
+        "click_to_paint_ms": 11.908625,
+        "count": 0,
+        "text": "No due extracted cards from this EPUB up to the current section.",
+        "lookup_start_ms": 3.492125,
+        "lookup_end_ms": 5.518833
+      },
+      {
+        "kind": "epub-1100",
+        "iteration": 1,
+        "version": "after",
+        "block": 0,
+        "status": "prompt",
+        "click_to_paint_ms": 28.713083,
+        "count": 4397,
+        "digest": "a1bb81cb97db02814ebcb476ebd0194f680b4d76522bf806486f22ba944b419f",
+        "lookup_start_ms": 1.908625,
+        "lookup_end_ms": 10.097333
+      }
+    ],
+    [
+      {
+        "kind": "epub-1100",
+        "iteration": 1,
+        "version": "before",
+        "block": 1,
+        "status": "no-due-tooltip",
+        "click_to_paint_ms": 33.340667,
+        "count": 0,
+        "text": "No due extracted cards from this EPUB up to the current section.",
+        "lookup_start_ms": 12.019209,
+        "lookup_end_ms": 13.982792
+      },
+      {
+        "kind": "epub-1100",
+        "iteration": 1,
+        "version": "after",
+        "block": 1,
+        "status": "prompt",
+        "click_to_paint_ms": 50.683666,
+        "count": 4397,
+        "digest": "a1bb81cb97db02814ebcb476ebd0194f680b4d76522bf806486f22ba944b419f",
+        "lookup_start_ms": 9.418041,
+        "lookup_end_ms": 18.093666
+      }
+    ],
+    [
+      {
+        "kind": "epub-1100",
+        "iteration": 1,
+        "version": "before",
+        "block": 2,
+        "status": "no-due-tooltip",
+        "click_to_paint_ms": 40.275625,
+        "count": 0,
+        "text": "No due extracted cards from this EPUB up to the current section.",
+        "lookup_start_ms": 14.025,
+        "lookup_end_ms": 16.665708
+      },
+      {
+        "kind": "epub-1100",
+        "iteration": 1,
+        "version": "after",
+        "block": 2,
+        "status": "prompt",
+        "click_to_paint_ms": 50.719875,
+        "count": 4397,
+        "digest": "a1bb81cb97db02814ebcb476ebd0194f680b4d76522bf806486f22ba944b419f",
+        "lookup_start_ms": 10.392041,
+        "lookup_end_ms": 19.214583
+      }
+    ],
+    [
+      {
+        "kind": "epub-1100",
+        "iteration": 1,
+        "version": "before",
+        "block": 3,
+        "status": "no-due-tooltip",
+        "click_to_paint_ms": 44.029,
+        "count": 0,
+        "text": "No due extracted cards from this EPUB up to the current section.",
+        "lookup_start_ms": 9.195708,
+        "lookup_end_ms": 10.848041
+      },
+      {
+        "kind": "epub-1100",
+        "iteration": 1,
+        "version": "after",
+        "block": 3,
+        "status": "prompt",
+        "click_to_paint_ms": 44.207625,
+        "count": 4397,
+        "digest": "a1bb81cb97db02814ebcb476ebd0194f680b4d76522bf806486f22ba944b419f",
+        "lookup_start_ms": 8.3615,
+        "lookup_end_ms": 16.023625
+      }
+    ]
+  ],
+  "epub-450": [
+    [
+      {
+        "kind": "epub-450",
+        "iteration": 1,
+        "version": "before",
+        "block": 0,
+        "status": "prompt",
+        "click_to_paint_ms": 58.968625,
+        "count": 1797,
+        "digest": "ee9f6480b0e0a9e5f94d569cdc73247c049c1a42c596838ded93c2e0fe7bbf6b",
+        "lookup_start_ms": 9.578958,
+        "lookup_end_ms": 26.862875
+      },
+      {
+        "kind": "epub-450",
+        "iteration": 1,
+        "version": "after",
+        "block": 0,
+        "status": "prompt",
+        "click_to_paint_ms": 48.060916,
+        "count": 1797,
+        "digest": "ee9f6480b0e0a9e5f94d569cdc73247c049c1a42c596838ded93c2e0fe7bbf6b",
+        "lookup_start_ms": 10.100708,
+        "lookup_end_ms": 14.182916
+      }
+    ],
+    [
+      {
+        "kind": "epub-450",
+        "iteration": 2,
+        "version": "before",
+        "block": 0,
+        "status": "prompt",
+        "click_to_paint_ms": 75.218875,
+        "count": 1797,
+        "digest": "ee9f6480b0e0a9e5f94d569cdc73247c049c1a42c596838ded93c2e0fe7bbf6b",
+        "lookup_start_ms": 11.121792,
+        "lookup_end_ms": 29.430875
+      },
+      {
+        "kind": "epub-450",
+        "iteration": 2,
+        "version": "after",
+        "block": 0,
+        "status": "prompt",
+        "click_to_paint_ms": 39.56375,
+        "count": 1797,
+        "digest": "ee9f6480b0e0a9e5f94d569cdc73247c049c1a42c596838ded93c2e0fe7bbf6b",
+        "lookup_start_ms": 9.671917,
+        "lookup_end_ms": 13.298125
+      }
+    ],
+    [
+      {
+        "kind": "epub-450",
+        "iteration": 1,
+        "version": "before",
+        "block": 1,
+        "status": "prompt",
+        "click_to_paint_ms": 39.82875,
+        "count": 1797,
+        "digest": "ee9f6480b0e0a9e5f94d569cdc73247c049c1a42c596838ded93c2e0fe7bbf6b",
+        "lookup_start_ms": 1.667375,
+        "lookup_end_ms": 18.954375
+      },
+      {
+        "kind": "epub-450",
+        "iteration": 1,
+        "version": "after",
+        "block": 1,
+        "status": "prompt",
+        "click_to_paint_ms": 30.3425,
+        "count": 1797,
+        "digest": "ee9f6480b0e0a9e5f94d569cdc73247c049c1a42c596838ded93c2e0fe7bbf6b",
+        "lookup_start_ms": 2.087458,
+        "lookup_end_ms": 6.052333
+      }
+    ],
+    [
+      {
+        "kind": "epub-450",
+        "iteration": 2,
+        "version": "before",
+        "block": 1,
+        "status": "prompt",
+        "click_to_paint_ms": 60.432125,
+        "count": 1797,
+        "digest": "ee9f6480b0e0a9e5f94d569cdc73247c049c1a42c596838ded93c2e0fe7bbf6b",
+        "lookup_start_ms": 10.585791,
+        "lookup_end_ms": 28.436333
+      },
+      {
+        "kind": "epub-450",
+        "iteration": 2,
+        "version": "after",
+        "block": 1,
+        "status": "prompt",
+        "click_to_paint_ms": 48.944125,
+        "count": 1797,
+        "digest": "ee9f6480b0e0a9e5f94d569cdc73247c049c1a42c596838ded93c2e0fe7bbf6b",
+        "lookup_start_ms": 9.270708,
+        "lookup_end_ms": 12.776917
+      }
+    ],
+    [
+      {
+        "kind": "epub-450",
+        "iteration": 1,
+        "version": "before",
+        "block": 2,
+        "status": "prompt",
+        "click_to_paint_ms": 41.496833,
+        "count": 1797,
+        "digest": "ee9f6480b0e0a9e5f94d569cdc73247c049c1a42c596838ded93c2e0fe7bbf6b",
+        "lookup_start_ms": 1.765083,
+        "lookup_end_ms": 17.91725
+      },
+      {
+        "kind": "epub-450",
+        "iteration": 1,
+        "version": "after",
+        "block": 2,
+        "status": "prompt",
+        "click_to_paint_ms": 32.863208,
+        "count": 1797,
+        "digest": "ee9f6480b0e0a9e5f94d569cdc73247c049c1a42c596838ded93c2e0fe7bbf6b",
+        "lookup_start_ms": 3.310375,
+        "lookup_end_ms": 7.960958
+      }
+    ],
+    [
+      {
+        "kind": "epub-450",
+        "iteration": 2,
+        "version": "before",
+        "block": 2,
+        "status": "prompt",
+        "click_to_paint_ms": 53.741375,
+        "count": 1797,
+        "digest": "ee9f6480b0e0a9e5f94d569cdc73247c049c1a42c596838ded93c2e0fe7bbf6b",
+        "lookup_start_ms": 9.22875,
+        "lookup_end_ms": 25.040084
+      },
+      {
+        "kind": "epub-450",
+        "iteration": 2,
+        "version": "after",
+        "block": 2,
+        "status": "prompt",
+        "click_to_paint_ms": 47.004542,
+        "count": 1797,
+        "digest": "ee9f6480b0e0a9e5f94d569cdc73247c049c1a42c596838ded93c2e0fe7bbf6b",
+        "lookup_start_ms": 9.295209,
+        "lookup_end_ms": 12.549625
+      }
+    ],
+    [
+      {
+        "kind": "epub-450",
+        "iteration": 1,
+        "version": "before",
+        "block": 3,
+        "status": "prompt",
+        "click_to_paint_ms": 57.906125,
+        "count": 1797,
+        "digest": "ee9f6480b0e0a9e5f94d569cdc73247c049c1a42c596838ded93c2e0fe7bbf6b",
+        "lookup_start_ms": 1.646917,
+        "lookup_end_ms": 18.968167
+      },
+      {
+        "kind": "epub-450",
+        "iteration": 1,
+        "version": "after",
+        "block": 3,
+        "status": "prompt",
+        "click_to_paint_ms": 29.356125,
+        "count": 1797,
+        "digest": "ee9f6480b0e0a9e5f94d569cdc73247c049c1a42c596838ded93c2e0fe7bbf6b",
+        "lookup_start_ms": 1.891583,
+        "lookup_end_ms": 5.953375
+      }
+    ],
+    [
+      {
+        "kind": "epub-450",
+        "iteration": 2,
+        "version": "before",
+        "block": 3,
+        "status": "prompt",
+        "click_to_paint_ms": 54.674167,
+        "count": 1797,
+        "digest": "ee9f6480b0e0a9e5f94d569cdc73247c049c1a42c596838ded93c2e0fe7bbf6b",
+        "lookup_start_ms": 7.61875,
+        "lookup_end_ms": 24.099375
+      },
+      {
+        "kind": "epub-450",
+        "iteration": 2,
+        "version": "after",
+        "block": 3,
+        "status": "prompt",
+        "click_to_paint_ms": 35.046208,
+        "count": 1797,
+        "digest": "ee9f6480b0e0a9e5f94d569cdc73247c049c1a42c596838ded93c2e0fe7bbf6b",
+        "lookup_start_ms": 7.448166,
+        "lookup_end_ms": 11.376375
+      }
+    ]
+  ],
+  "kindle": [
+    [
+      {
+        "kind": "kindle",
+        "iteration": 1,
+        "version": "before",
+        "block": 0,
+        "status": "summary",
+        "click_to_paint_ms": 633.107,
+        "count": 400,
+        "digest": "c964abef53cff28733d38bd61bfd1a9204dc036d7308bbf9202ce0a02fa80612",
+        "work_start_ms": 2.77525,
+        "work_end_ms": 629.875125
+      },
+      {
+        "kind": "kindle",
+        "iteration": 1,
+        "version": "after",
+        "block": 0,
+        "status": "summary",
+        "click_to_paint_ms": 576.410208,
+        "count": 400,
+        "digest": "c964abef53cff28733d38bd61bfd1a9204dc036d7308bbf9202ce0a02fa80612",
+        "work_start_ms": 2.970833,
+        "work_end_ms": 572.380208
+      }
+    ],
+    [
+      {
+        "kind": "kindle",
+        "iteration": 2,
+        "version": "before",
+        "block": 0,
+        "status": "summary",
+        "click_to_paint_ms": 610.885375,
+        "count": 400,
+        "digest": "c964abef53cff28733d38bd61bfd1a9204dc036d7308bbf9202ce0a02fa80612",
+        "work_start_ms": 2.565834,
+        "work_end_ms": 608.281542
+      },
+      {
+        "kind": "kindle",
+        "iteration": 2,
+        "version": "after",
+        "block": 0,
+        "status": "summary",
+        "click_to_paint_ms": 542.562625,
+        "count": 400,
+        "digest": "c964abef53cff28733d38bd61bfd1a9204dc036d7308bbf9202ce0a02fa80612",
+        "work_start_ms": 2.737958,
+        "work_end_ms": 540.908458
+      }
+    ],
+    [
+      {
+        "kind": "kindle",
+        "iteration": 1,
+        "version": "before",
+        "block": 1,
+        "status": "summary",
+        "click_to_paint_ms": 661.689084,
+        "count": 400,
+        "digest": "c964abef53cff28733d38bd61bfd1a9204dc036d7308bbf9202ce0a02fa80612",
+        "work_start_ms": 4.828709,
+        "work_end_ms": 657.752584
+      },
+      {
+        "kind": "kindle",
+        "iteration": 1,
+        "version": "after",
+        "block": 1,
+        "status": "summary",
+        "click_to_paint_ms": 562.554625,
+        "count": 400,
+        "digest": "c964abef53cff28733d38bd61bfd1a9204dc036d7308bbf9202ce0a02fa80612",
+        "work_start_ms": 3.257083,
+        "work_end_ms": 559.90525
+      }
+    ],
+    [
+      {
+        "kind": "kindle",
+        "iteration": 2,
+        "version": "before",
+        "block": 1,
+        "status": "summary",
+        "click_to_paint_ms": 619.887709,
+        "count": 400,
+        "digest": "c964abef53cff28733d38bd61bfd1a9204dc036d7308bbf9202ce0a02fa80612",
+        "work_start_ms": 2.212459,
+        "work_end_ms": 612.957084
+      },
+      {
+        "kind": "kindle",
+        "iteration": 2,
+        "version": "after",
+        "block": 1,
+        "status": "summary",
+        "click_to_paint_ms": 562.223125,
+        "count": 400,
+        "digest": "c964abef53cff28733d38bd61bfd1a9204dc036d7308bbf9202ce0a02fa80612",
+        "work_start_ms": 3.198083,
+        "work_end_ms": 557.855542
+      }
+    ],
+    [
+      {
+        "kind": "kindle",
+        "iteration": 1,
+        "version": "before",
+        "block": 2,
+        "status": "summary",
+        "click_to_paint_ms": 633.707042,
+        "count": 400,
+        "digest": "c964abef53cff28733d38bd61bfd1a9204dc036d7308bbf9202ce0a02fa80612",
+        "work_start_ms": 2.517625,
+        "work_end_ms": 630.804417
+      },
+      {
+        "kind": "kindle",
+        "iteration": 1,
+        "version": "after",
+        "block": 2,
+        "status": "summary",
+        "click_to_paint_ms": 598.317708,
+        "count": 400,
+        "digest": "c964abef53cff28733d38bd61bfd1a9204dc036d7308bbf9202ce0a02fa80612",
+        "work_start_ms": 2.940792,
+        "work_end_ms": 593.573333
+      }
+    ],
+    [
+      {
+        "kind": "kindle",
+        "iteration": 2,
+        "version": "before",
+        "block": 2,
+        "status": "summary",
+        "click_to_paint_ms": 643.235042,
+        "count": 400,
+        "digest": "c964abef53cff28733d38bd61bfd1a9204dc036d7308bbf9202ce0a02fa80612",
+        "work_start_ms": 2.56275,
+        "work_end_ms": 639.768
+      },
+      {
+        "kind": "kindle",
+        "iteration": 2,
+        "version": "after",
+        "block": 2,
+        "status": "summary",
+        "click_to_paint_ms": 552.124875,
+        "count": 400,
+        "digest": "c964abef53cff28733d38bd61bfd1a9204dc036d7308bbf9202ce0a02fa80612",
+        "work_start_ms": 2.853292,
+        "work_end_ms": 550.253959
+      }
+    ],
+    [
+      {
+        "kind": "kindle",
+        "iteration": 1,
+        "version": "before",
+        "block": 3,
+        "status": "summary",
+        "click_to_paint_ms": 714.141667,
+        "count": 400,
+        "digest": "c964abef53cff28733d38bd61bfd1a9204dc036d7308bbf9202ce0a02fa80612",
+        "work_start_ms": 2.756042,
+        "work_end_ms": 710.628959
+      },
+      {
+        "kind": "kindle",
+        "iteration": 1,
+        "version": "after",
+        "block": 3,
+        "status": "summary",
+        "click_to_paint_ms": 584.845167,
+        "count": 400,
+        "digest": "c964abef53cff28733d38bd61bfd1a9204dc036d7308bbf9202ce0a02fa80612",
+        "work_start_ms": 2.314209,
+        "work_end_ms": 580.382625
+      }
+    ],
+    [
+      {
+        "kind": "kindle",
+        "iteration": 2,
+        "version": "before",
+        "block": 3,
+        "status": "summary",
+        "click_to_paint_ms": 662.351667,
+        "count": 400,
+        "digest": "c964abef53cff28733d38bd61bfd1a9204dc036d7308bbf9202ce0a02fa80612",
+        "work_start_ms": 3.149875,
+        "work_end_ms": 659.0135
+      },
+      {
+        "kind": "kindle",
+        "iteration": 2,
+        "version": "after",
+        "block": 3,
+        "status": "summary",
+        "click_to_paint_ms": 565.522875,
+        "count": 400,
+        "digest": "c964abef53cff28733d38bd61bfd1a9204dc036d7308bbf9202ce0a02fa80612",
+        "work_start_ms": 2.437625,
+        "work_end_ms": 562.899541
+      }
+    ]
+  ],
+  "pdf-1100": [
+    [
+      {
+        "kind": "pdf-1100",
+        "iteration": 1,
+        "version": "before",
+        "block": 0,
+        "status": "no-due-tooltip",
+        "click_to_paint_ms": 11.7945,
+        "count": 0,
+        "text": "No due extracted cards from this PDF up to the current page.",
+        "lookup_start_ms": 2.047917,
+        "lookup_end_ms": 3.986459
+      },
+      {
+        "kind": "pdf-1100",
+        "iteration": 1,
+        "version": "after",
+        "block": 0,
+        "status": "prompt",
+        "click_to_paint_ms": 34.730625,
+        "count": 4397,
+        "digest": "755243e700ac8862eeaac82cc47cc134bf7d52e41bf87e360c0210ef1dfa2d35",
+        "lookup_start_ms": 5.985333,
+        "lookup_end_ms": 14.154375
+      }
+    ],
+    [
+      {
+        "kind": "pdf-1100",
+        "iteration": 1,
+        "version": "before",
+        "block": 1,
+        "status": "no-due-tooltip",
+        "click_to_paint_ms": 8.909083,
+        "count": 0,
+        "text": "No due extracted cards from this PDF up to the current page.",
+        "lookup_start_ms": 1.406625,
+        "lookup_end_ms": 3.940583
+      },
+      {
+        "kind": "pdf-1100",
+        "iteration": 1,
+        "version": "after",
+        "block": 1,
+        "status": "prompt",
+        "click_to_paint_ms": 26.525167,
+        "count": 4397,
+        "digest": "755243e700ac8862eeaac82cc47cc134bf7d52e41bf87e360c0210ef1dfa2d35",
+        "lookup_start_ms": 1.082,
+        "lookup_end_ms": 8.697375
+      }
+    ],
+    [
+      {
+        "kind": "pdf-1100",
+        "iteration": 1,
+        "version": "before",
+        "block": 2,
+        "status": "no-due-tooltip",
+        "click_to_paint_ms": 8.07775,
+        "count": 0,
+        "text": "No due extracted cards from this PDF up to the current page.",
+        "lookup_start_ms": 1.060834,
+        "lookup_end_ms": 2.866417
+      },
+      {
+        "kind": "pdf-1100",
+        "iteration": 1,
+        "version": "after",
+        "block": 2,
+        "status": "prompt",
+        "click_to_paint_ms": 26.715542,
+        "count": 4397,
+        "digest": "755243e700ac8862eeaac82cc47cc134bf7d52e41bf87e360c0210ef1dfa2d35",
+        "lookup_start_ms": 1.054917,
+        "lookup_end_ms": 9.240375
+      }
+    ],
+    [
+      {
+        "kind": "pdf-1100",
+        "iteration": 1,
+        "version": "before",
+        "block": 3,
+        "status": "no-due-tooltip",
+        "click_to_paint_ms": 12.002125,
+        "count": 0,
+        "text": "No due extracted cards from this PDF up to the current page.",
+        "lookup_start_ms": 2.723792,
+        "lookup_end_ms": 5.778917
+      },
+      {
+        "kind": "pdf-1100",
+        "iteration": 1,
+        "version": "after",
+        "block": 3,
+        "status": "prompt",
+        "click_to_paint_ms": 41.84775,
+        "count": 4397,
+        "digest": "755243e700ac8862eeaac82cc47cc134bf7d52e41bf87e360c0210ef1dfa2d35",
+        "lookup_start_ms": 9.438333,
+        "lookup_end_ms": 18.35
+      }
+    ]
+  ],
+  "pdf-450": [
+    [
+      {
+        "kind": "pdf-450",
+        "iteration": 1,
+        "version": "before",
+        "block": 0,
+        "status": "prompt",
+        "click_to_paint_ms": 46.9885,
+        "count": 1797,
+        "digest": "227ec07e58a0860e52be46d08c4669b1bd6753db94c007bfafca13e7ec971033",
+        "lookup_start_ms": 1.374708,
+        "lookup_end_ms": 18.714208
+      },
+      {
+        "kind": "pdf-450",
+        "iteration": 1,
+        "version": "after",
+        "block": 0,
+        "status": "prompt",
+        "click_to_paint_ms": 25.214333,
+        "count": 1797,
+        "digest": "227ec07e58a0860e52be46d08c4669b1bd6753db94c007bfafca13e7ec971033",
+        "lookup_start_ms": 1.143916,
+        "lookup_end_ms": 4.673666
+      }
+    ],
+    [
+      {
+        "kind": "pdf-450",
+        "iteration": 2,
+        "version": "before",
+        "block": 0,
+        "status": "prompt",
+        "click_to_paint_ms": 52.743459,
+        "count": 1797,
+        "digest": "227ec07e58a0860e52be46d08c4669b1bd6753db94c007bfafca13e7ec971033",
+        "lookup_start_ms": 6.626292,
+        "lookup_end_ms": 26.465
+      },
+      {
+        "kind": "pdf-450",
+        "iteration": 2,
+        "version": "after",
+        "block": 0,
+        "status": "prompt",
+        "click_to_paint_ms": 36.052167,
+        "count": 1797,
+        "digest": "227ec07e58a0860e52be46d08c4669b1bd6753db94c007bfafca13e7ec971033",
+        "lookup_start_ms": 6.028584,
+        "lookup_end_ms": 10.437417
+      }
+    ],
+    [
+      {
+        "kind": "pdf-450",
+        "iteration": 1,
+        "version": "before",
+        "block": 1,
+        "status": "prompt",
+        "click_to_paint_ms": 40.203375,
+        "count": 1797,
+        "digest": "227ec07e58a0860e52be46d08c4669b1bd6753db94c007bfafca13e7ec971033",
+        "lookup_start_ms": 2.05425,
+        "lookup_end_ms": 18.2465
+      },
+      {
+        "kind": "pdf-450",
+        "iteration": 1,
+        "version": "after",
+        "block": 1,
+        "status": "prompt",
+        "click_to_paint_ms": 24.923459,
+        "count": 1797,
+        "digest": "227ec07e58a0860e52be46d08c4669b1bd6753db94c007bfafca13e7ec971033",
+        "lookup_start_ms": 2.451709,
+        "lookup_end_ms": 5.636292
+      }
+    ],
+    [
+      {
+        "kind": "pdf-450",
+        "iteration": 2,
+        "version": "before",
+        "block": 1,
+        "status": "prompt",
+        "click_to_paint_ms": 36.577125,
+        "count": 1797,
+        "digest": "227ec07e58a0860e52be46d08c4669b1bd6753db94c007bfafca13e7ec971033",
+        "lookup_start_ms": 1.005667,
+        "lookup_end_ms": 17.417792
+      },
+      {
+        "kind": "pdf-450",
+        "iteration": 2,
+        "version": "after",
+        "block": 1,
+        "status": "prompt",
+        "click_to_paint_ms": 31.800875,
+        "count": 1797,
+        "digest": "227ec07e58a0860e52be46d08c4669b1bd6753db94c007bfafca13e7ec971033",
+        "lookup_start_ms": 3.423792,
+        "lookup_end_ms": 7.266625
+      }
+    ],
+    [
+      {
+        "kind": "pdf-450",
+        "iteration": 1,
+        "version": "before",
+        "block": 2,
+        "status": "prompt",
+        "click_to_paint_ms": 39.118083,
+        "count": 1797,
+        "digest": "227ec07e58a0860e52be46d08c4669b1bd6753db94c007bfafca13e7ec971033",
+        "lookup_start_ms": 3.243458,
+        "lookup_end_ms": 20.141333
+      },
+      {
+        "kind": "pdf-450",
+        "iteration": 1,
+        "version": "after",
+        "block": 2,
+        "status": "prompt",
+        "click_to_paint_ms": 27.887833,
+        "count": 1797,
+        "digest": "227ec07e58a0860e52be46d08c4669b1bd6753db94c007bfafca13e7ec971033",
+        "lookup_start_ms": 3.026542,
+        "lookup_end_ms": 6.796292
+      }
+    ],
+    [
+      {
+        "kind": "pdf-450",
+        "iteration": 2,
+        "version": "before",
+        "block": 2,
+        "status": "prompt",
+        "click_to_paint_ms": 54.5135,
+        "count": 1797,
+        "digest": "227ec07e58a0860e52be46d08c4669b1bd6753db94c007bfafca13e7ec971033",
+        "lookup_start_ms": 2.229708,
+        "lookup_end_ms": 18.80975
+      },
+      {
+        "kind": "pdf-450",
+        "iteration": 2,
+        "version": "after",
+        "block": 2,
+        "status": "prompt",
+        "click_to_paint_ms": 32.597083,
+        "count": 1797,
+        "digest": "227ec07e58a0860e52be46d08c4669b1bd6753db94c007bfafca13e7ec971033",
+        "lookup_start_ms": 1.318666,
+        "lookup_end_ms": 5.193333
+      }
+    ],
+    [
+      {
+        "kind": "pdf-450",
+        "iteration": 1,
+        "version": "before",
+        "block": 3,
+        "status": "prompt",
+        "click_to_paint_ms": 39.41125,
+        "count": 1797,
+        "digest": "227ec07e58a0860e52be46d08c4669b1bd6753db94c007bfafca13e7ec971033",
+        "lookup_start_ms": 3.133917,
+        "lookup_end_ms": 19.886084
+      },
+      {
+        "kind": "pdf-450",
+        "iteration": 1,
+        "version": "after",
+        "block": 3,
+        "status": "prompt",
+        "click_to_paint_ms": 26.643417,
+        "count": 1797,
+        "digest": "227ec07e58a0860e52be46d08c4669b1bd6753db94c007bfafca13e7ec971033",
+        "lookup_start_ms": 2.320708,
+        "lookup_end_ms": 6.809958
+      }
+    ],
+    [
+      {
+        "kind": "pdf-450",
+        "iteration": 2,
+        "version": "before",
+        "block": 3,
+        "status": "prompt",
+        "click_to_paint_ms": 52.529917,
+        "count": 1797,
+        "digest": "227ec07e58a0860e52be46d08c4669b1bd6753db94c007bfafca13e7ec971033",
+        "lookup_start_ms": 6.338,
+        "lookup_end_ms": 24.886084
+      },
+      {
+        "kind": "pdf-450",
+        "iteration": 2,
+        "version": "after",
+        "block": 3,
+        "status": "prompt",
+        "click_to_paint_ms": 46.04975,
+        "count": 1797,
+        "digest": "227ec07e58a0860e52be46d08c4669b1bd6753db94c007bfafca13e7ec971033",
+        "lookup_start_ms": 6.918333,
+        "lookup_end_ms": 11.071125
+      }
+    ]
+  ],
+  "stats-cold": [
+    [
+      {
+        "kind": "stats-cold",
+        "iteration": 0,
+        "version": "before",
+        "block": 0,
+        "status": "table",
+        "click_to_paint_ms": 127.051084,
+        "count": 601,
+        "visible_rows": 50,
+        "digest": "e2d8f28884468d47ae77970420082fe4f04599e0d5df81087aa33c15abc6abf2",
+        "work_start_ms": 6.011125,
+        "work_end_ms": 98.635125
+      },
+      {
+        "kind": "stats-cold",
+        "iteration": 0,
+        "version": "after",
+        "block": 0,
+        "status": "table",
+        "click_to_paint_ms": 95.195833,
+        "count": 601,
+        "visible_rows": 50,
+        "digest": "e2d8f28884468d47ae77970420082fe4f04599e0d5df81087aa33c15abc6abf2",
+        "work_start_ms": 4.589666,
+        "work_end_ms": 66.387
+      }
+    ],
+    [
+      {
+        "kind": "stats-cold",
+        "iteration": 0,
+        "version": "before",
+        "block": 1,
+        "status": "table",
+        "click_to_paint_ms": 128.82,
+        "count": 601,
+        "visible_rows": 50,
+        "digest": "e2d8f28884468d47ae77970420082fe4f04599e0d5df81087aa33c15abc6abf2",
+        "work_start_ms": 6.378084,
+        "work_end_ms": 98.186834
+      },
+      {
+        "kind": "stats-cold",
+        "iteration": 0,
+        "version": "after",
+        "block": 1,
+        "status": "table",
+        "click_to_paint_ms": 109.15725,
+        "count": 601,
+        "visible_rows": 50,
+        "digest": "e2d8f28884468d47ae77970420082fe4f04599e0d5df81087aa33c15abc6abf2",
+        "work_start_ms": 7.140708,
+        "work_end_ms": 80.165708
+      }
+    ],
+    [
+      {
+        "kind": "stats-cold",
+        "iteration": 0,
+        "version": "before",
+        "block": 2,
+        "status": "table",
+        "click_to_paint_ms": 135.332708,
+        "count": 601,
+        "visible_rows": 50,
+        "digest": "e2d8f28884468d47ae77970420082fe4f04599e0d5df81087aa33c15abc6abf2",
+        "work_start_ms": 5.295958,
+        "work_end_ms": 106.025167
+      },
+      {
+        "kind": "stats-cold",
+        "iteration": 0,
+        "version": "after",
+        "block": 2,
+        "status": "table",
+        "click_to_paint_ms": 240.48825,
+        "count": 601,
+        "visible_rows": 50,
+        "digest": "e2d8f28884468d47ae77970420082fe4f04599e0d5df81087aa33c15abc6abf2",
+        "work_start_ms": 5.697041,
+        "work_end_ms": 209.167583
+      }
+    ],
+    [
+      {
+        "kind": "stats-cold",
+        "iteration": 0,
+        "version": "before",
+        "block": 3,
+        "status": "table",
+        "click_to_paint_ms": 128.608542,
+        "count": 601,
+        "visible_rows": 50,
+        "digest": "e2d8f28884468d47ae77970420082fe4f04599e0d5df81087aa33c15abc6abf2",
+        "work_start_ms": 6.707792,
+        "work_end_ms": 98.339209
+      },
+      {
+        "kind": "stats-cold",
+        "iteration": 0,
+        "version": "after",
+        "block": 3,
+        "status": "table",
+        "click_to_paint_ms": 118.535334,
+        "count": 601,
+        "visible_rows": 50,
+        "digest": "e2d8f28884468d47ae77970420082fe4f04599e0d5df81087aa33c15abc6abf2",
+        "work_start_ms": 4.875542,
+        "work_end_ms": 88.117417
+      }
+    ]
+  ],
+  "stats-warm": [
+    [
+      {
+        "kind": "stats-warm",
+        "iteration": 1,
+        "version": "before",
+        "block": 0,
+        "status": "table",
+        "click_to_paint_ms": 108.26525,
+        "count": 601,
+        "visible_rows": 50,
+        "digest": "e2d8f28884468d47ae77970420082fe4f04599e0d5df81087aa33c15abc6abf2",
+        "work_start_ms": 6.760167,
+        "work_end_ms": 80.614333
+      },
+      {
+        "kind": "stats-warm",
+        "iteration": 1,
+        "version": "after",
+        "block": 0,
+        "status": "table",
+        "click_to_paint_ms": 59.648417,
+        "count": 601,
+        "visible_rows": 50,
+        "digest": "e2d8f28884468d47ae77970420082fe4f04599e0d5df81087aa33c15abc6abf2",
+        "work_start_ms": 4.462792,
+        "work_end_ms": 32.747959
+      }
+    ],
+    [
+      {
+        "kind": "stats-warm",
+        "iteration": 2,
+        "version": "before",
+        "block": 0,
+        "status": "table",
+        "click_to_paint_ms": 122.389334,
+        "count": 601,
+        "visible_rows": 50,
+        "digest": "e2d8f28884468d47ae77970420082fe4f04599e0d5df81087aa33c15abc6abf2",
+        "work_start_ms": 7.682417,
+        "work_end_ms": 94.582292
+      },
+      {
+        "kind": "stats-warm",
+        "iteration": 2,
+        "version": "after",
+        "block": 0,
+        "status": "table",
+        "click_to_paint_ms": 61.158709,
+        "count": 601,
+        "visible_rows": 50,
+        "digest": "e2d8f28884468d47ae77970420082fe4f04599e0d5df81087aa33c15abc6abf2",
+        "work_start_ms": 6.57075,
+        "work_end_ms": 34.533292
+      }
+    ],
+    [
+      {
+        "kind": "stats-warm",
+        "iteration": 1,
+        "version": "before",
+        "block": 1,
+        "status": "table",
+        "click_to_paint_ms": 106.989916,
+        "count": 601,
+        "visible_rows": 50,
+        "digest": "e2d8f28884468d47ae77970420082fe4f04599e0d5df81087aa33c15abc6abf2",
+        "work_start_ms": 7.028375,
+        "work_end_ms": 80.156166
+      },
+      {
+        "kind": "stats-warm",
+        "iteration": 1,
+        "version": "after",
+        "block": 1,
+        "status": "table",
+        "click_to_paint_ms": 62.212708,
+        "count": 601,
+        "visible_rows": 50,
+        "digest": "e2d8f28884468d47ae77970420082fe4f04599e0d5df81087aa33c15abc6abf2",
+        "work_start_ms": 6.476458,
+        "work_end_ms": 33.585792
+      }
+    ],
+    [
+      {
+        "kind": "stats-warm",
+        "iteration": 2,
+        "version": "before",
+        "block": 1,
+        "status": "table",
+        "click_to_paint_ms": 106.315541,
+        "count": 601,
+        "visible_rows": 50,
+        "digest": "e2d8f28884468d47ae77970420082fe4f04599e0d5df81087aa33c15abc6abf2",
+        "work_start_ms": 6.711625,
+        "work_end_ms": 79.010791
+      },
+      {
+        "kind": "stats-warm",
+        "iteration": 2,
+        "version": "after",
+        "block": 1,
+        "status": "table",
+        "click_to_paint_ms": 59.908333,
+        "count": 601,
+        "visible_rows": 50,
+        "digest": "e2d8f28884468d47ae77970420082fe4f04599e0d5df81087aa33c15abc6abf2",
+        "work_start_ms": 5.929208,
+        "work_end_ms": 33.374875
+      }
+    ],
+    [
+      {
+        "kind": "stats-warm",
+        "iteration": 1,
+        "version": "before",
+        "block": 2,
+        "status": "table",
+        "click_to_paint_ms": 103.477875,
+        "count": 601,
+        "visible_rows": 50,
+        "digest": "e2d8f28884468d47ae77970420082fe4f04599e0d5df81087aa33c15abc6abf2",
+        "work_start_ms": 6.516375,
+        "work_end_ms": 76.708958
+      },
+      {
+        "kind": "stats-warm",
+        "iteration": 1,
+        "version": "after",
+        "block": 2,
+        "status": "table",
+        "click_to_paint_ms": 64.519459,
+        "count": 601,
+        "visible_rows": 50,
+        "digest": "e2d8f28884468d47ae77970420082fe4f04599e0d5df81087aa33c15abc6abf2",
+        "work_start_ms": 7.359917,
+        "work_end_ms": 35.935042
+      }
+    ],
+    [
+      {
+        "kind": "stats-warm",
+        "iteration": 2,
+        "version": "before",
+        "block": 2,
+        "status": "table",
+        "click_to_paint_ms": 103.965875,
+        "count": 601,
+        "visible_rows": 50,
+        "digest": "e2d8f28884468d47ae77970420082fe4f04599e0d5df81087aa33c15abc6abf2",
+        "work_start_ms": 5.866,
+        "work_end_ms": 77.832084
+      },
+      {
+        "kind": "stats-warm",
+        "iteration": 2,
+        "version": "after",
+        "block": 2,
+        "status": "table",
+        "click_to_paint_ms": 64.444042,
+        "count": 601,
+        "visible_rows": 50,
+        "digest": "e2d8f28884468d47ae77970420082fe4f04599e0d5df81087aa33c15abc6abf2",
+        "work_start_ms": 7.766875,
+        "work_end_ms": 35.907917
+      }
+    ],
+    [
+      {
+        "kind": "stats-warm",
+        "iteration": 1,
+        "version": "before",
+        "block": 3,
+        "status": "table",
+        "click_to_paint_ms": 119.679708,
+        "count": 601,
+        "visible_rows": 50,
+        "digest": "e2d8f28884468d47ae77970420082fe4f04599e0d5df81087aa33c15abc6abf2",
+        "work_start_ms": 8.199708,
+        "work_end_ms": 91.475667
+      },
+      {
+        "kind": "stats-warm",
+        "iteration": 1,
+        "version": "after",
+        "block": 3,
+        "status": "table",
+        "click_to_paint_ms": 60.71725,
+        "count": 601,
+        "visible_rows": 50,
+        "digest": "e2d8f28884468d47ae77970420082fe4f04599e0d5df81087aa33c15abc6abf2",
+        "work_start_ms": 4.467375,
+        "work_end_ms": 32.32075
+      }
+    ],
+    [
+      {
+        "kind": "stats-warm",
+        "iteration": 2,
+        "version": "before",
+        "block": 3,
+        "status": "table",
+        "click_to_paint_ms": 135.765791,
+        "count": 601,
+        "visible_rows": 50,
+        "digest": "e2d8f28884468d47ae77970420082fe4f04599e0d5df81087aa33c15abc6abf2",
+        "work_start_ms": 7.84175,
+        "work_end_ms": 106.620666
+      },
+      {
+        "kind": "stats-warm",
+        "iteration": 2,
+        "version": "after",
+        "block": 3,
+        "status": "table",
+        "click_to_paint_ms": 96.512709,
+        "count": 601,
+        "visible_rows": 50,
+        "digest": "e2d8f28884468d47ae77970420082fe4f04599e0d5df81087aa33c15abc6abf2",
+        "work_start_ms": 9.117375,
+        "work_end_ms": 65.266334
+      }
+    ]
+  ]
+}

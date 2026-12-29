@@ -277,9 +277,8 @@ def _media_position_from_note(
     normalized_kind = normalize_media_kind(media_kind)
     if normalized_kind == MEDIA_KIND_PDF:
         try:
-            reference = inline_pdf_reference(note) or {}
-            reference_card_id = int(reference.get("card_id", 0) or 0)
-            if reference_card_id in {0, int(source_card_id)}:
+            reference = inline_pdf_reference(note)
+            if reference and int(reference.get("card_id", 0) or 0) in {0, int(source_card_id)}:
                 return _normalized_position(reference.get("page"))
         except Exception:
             pass
@@ -362,6 +361,45 @@ def _metadata_child_note_ids(col, source_card_id: int, *, strict: bool = False) 
             matching.append(int(note_id))
     matching.sort()
     return matching
+
+
+def batch_metadata_children(col, source_card_ids, *, check_cancelled):
+    """Project just the parent field once per library query, in note-ID order.
+
+    None requests the original Anki search path for single documents, wrappers
+    and versions without Anki's field_at_index SQL function.
+    """
+    if not supports_projection(col):
+        return None
+    children = {str(cid): [] for cid in source_card_ids}
+    if len(children) < 2:
+        return None
+    try:
+        fields = col.db.all(
+            "SELECT ntid, ord FROM fields WHERE name = ? COLLATE BINARY",
+            INCREMENTO_PARENT_CARD_ID_FIELD,
+        )
+        for mid, ordinal in fields:
+            last_id = 0
+            while True:
+                check_cancelled()
+                rows = col.db.all(
+                    "SELECT id, field_at_index(flds, ?) FROM notes "
+                    "WHERE mid = ? AND id > ? ORDER BY id LIMIT 500",
+                    ordinal, mid, last_id,
+                )
+                for nid, parent in rows:
+                    # Preserve Anki's exact field search, including whitespace.
+                    if parent in children:
+                        children[parent].append(nid)
+                if len(rows) < 500:
+                    break
+                last_id = rows[-1][0]
+    except CancelledError:
+        raise
+    except Exception:
+        return None
+    return {int(cid): ids for cid, ids in children.items()}
 
 
 @dataclass(frozen=True)
@@ -544,6 +582,25 @@ def _target_filtered_deck_id(col, deck_name: str) -> int | None:
         return None
 
 
+def reminder_home_due_is_zero(due: int, odid: int, odue: int) -> bool:
+    """Anki Preview uses zero as the sentinel for a missing original due value."""
+    return (odue if odid else due) == 0
+
+
+def filtered_decks_with_zero_due_retries(col, deck_ids: Iterable[int]) -> set[int]:
+    """Find decks whose release would lose a pending Preview card's home due value."""
+    ids = _positive_unique(deck_ids)
+    blocked: set[int] = set()
+    for start in range(0, len(ids), _SEARCH_CARD_CHUNK_SIZE):
+        chunk = ids[start : start + _SEARCH_CARD_CHUNK_SIZE]
+        placeholders = ",".join("?" for _ in chunk)
+        blocked.update(col.db.list(
+            f"SELECT DISTINCT did FROM cards WHERE did IN ({placeholders}) "
+            "AND queue = 4 AND odid != 0 AND odue = 0", *chunk,
+        ))
+    return blocked
+
+
 def _card_availability(card, *, target_deck_id: int | None) -> str:
     try:
         queue = int(getattr(card, "queue", 0) or 0)
@@ -579,6 +636,7 @@ def linked_media_attachment_card_ids(
     linked_card_ids: Iterable[int] | None = None,
     include_tree_descendants: bool = True,
     tree_snapshot: MediaReviewTreeSnapshot | None = None,
+    metadata_note_ids: Iterable[int] | None = None,
 ) -> tuple[int, ...]:
     """Return distinct live cards attached to one media card.
 
@@ -609,7 +667,7 @@ def linked_media_attachment_card_ids(
         if isinstance(row, dict)
     ]
     note_ids.extend(linked_note_ids or [])
-    note_ids.extend(_metadata_child_note_ids(col, source_card_id))
+    note_ids.extend(_metadata_child_note_ids(col, source_card_id) if metadata_note_ids is None else metadata_note_ids)
 
     direct_card_ids = _positive_unique(
         [*_card_ids_for_note_ids(col, _positive_unique(note_ids)), *(linked_card_ids or [])]
@@ -631,8 +689,18 @@ def linked_media_attachment_card_ids(
         )
 
     if supports_projection(col):
-        col = ReadCollection(col)
-        col.load(_positive_unique(candidate_card_ids))
+        # This path only checks existence. Fetching fields and constructing
+        # full card/note objects for every attachment is unnecessary.
+        ids = _positive_unique(candidate_card_ids)
+        live = []
+        for start in range(0, len(ids), 500):
+            chunk = ids[start:start + 500]
+            marks = ",".join("?" for _ in chunk)
+            live.extend(cid for cid, in col.db.all(
+                f"SELECT c.id FROM cards c JOIN notes n ON n.id=c.nid WHERE c.id IN ({marks})",
+                *chunk,
+            ) if cid != source_card_id)
+        return tuple(sorted(live))
     live_card_ids: list[int] = []
     for card_id in _positive_unique(candidate_card_ids):
         if card_id == source_card_id:
@@ -967,12 +1035,23 @@ def inspect_linked_media_review_rows(
                 # ordering even for legacy notes without imported-at metadata.
                 "created_at": int(card_id),
                 "is_due": int(card_id) in due_ids,
+                "reminder_home_due_zero": reminder_home_due_is_zero(
+                    due, getattr(card, "odid", 0), getattr(card, "odue", 0),
+                ),
                 "filtered_deck_id": filtered_deck_id,
                 "filtered_deck_name": _deck_display_name(col, filtered_deck_id),
                 "availability": availability,
             }
         )
         rows.append(row)
+    if rows and not attachment_preview:
+        affected_decks = {row["filtered_deck_id"] for row in rows}
+        if target_deck_id:
+            affected_decks.add(target_deck_id)
+        blocked = filtered_decks_with_zero_due_retries(col, affected_decks)
+        for row in rows:
+            if target_deck_id in blocked or row["filtered_deck_id"] in blocked:
+                row["reminder_blocked_deck"] = True
     return rows
 
 
@@ -1137,6 +1216,7 @@ def select_linked_media_review_rows(
     limit=0,
     random_seed: int | None = None,
     include_filtered: bool = False,
+    reschedule: bool = True,
 ) -> dict:
     """Apply Review All choices and return inspectable, exclusively classified rows."""
     normalized_kind = normalize_media_review_card_kind(card_kind)
@@ -1153,6 +1233,7 @@ def select_linked_media_review_rows(
         MEDIA_REVIEW_AVAILABILITY_BURIED: 0,
         MEDIA_REVIEW_AVAILABILITY_FILTERED: 0,
         MEDIA_REVIEW_AVAILABILITY_MISSING: 0,
+        "reminder_blocked_deck": 0,
         "nested": 0,
         "beyond_current": 0,
         "unknown_position": 0,
@@ -1161,6 +1242,8 @@ def select_linked_media_review_rows(
         "limit": 0,
     }
     eligible: list[dict] = []
+    if not reschedule:
+        exclusions["reminder_home_due_zero"] = 0
     excluded_rows: list[dict] = []
     all_rows = [dict(row) for row in list(rows or [])]
 
@@ -1184,6 +1267,12 @@ def select_linked_media_review_rows(
                 else MEDIA_REVIEW_AVAILABILITY_MISSING
             )
             _exclude(row, key)
+            continue
+        if not reschedule and row.get("reminder_home_due_zero"):
+            _exclude(row, "reminder_home_due_zero")
+            continue
+        if row.get("reminder_blocked_deck"):
+            _exclude(row, "reminder_blocked_deck")
             continue
         if (
             normalized_tree_scope == MEDIA_REVIEW_TREE_DIRECT
@@ -1274,6 +1363,7 @@ def linked_media_review_card_ids(
     linked_card_positions: Mapping[int, float] | None = None,
     include_tree_descendants: bool = True,
     include_filtered: bool = False,
+    reschedule: bool = True,
     target_deck_name: str = "",
     topic_classifier=None,
 ) -> list[int]:
@@ -1304,5 +1394,6 @@ def linked_media_review_card_ids(
             limit=limit,
             random_seed=random_seed,
             include_filtered=include_filtered,
+            reschedule=reschedule,
         )["card_ids"]
     )

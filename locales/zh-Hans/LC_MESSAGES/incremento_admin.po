@@ -818,3 +818,6 @@ msgstr "准备阶段"
 
 msgid "admin_startup_elapsed"
 msgstr "已用时：{seconds} 秒"
+
+msgid "hover_timer_preset"
+msgstr "将专注计时器设为 {minutes} 分钟"

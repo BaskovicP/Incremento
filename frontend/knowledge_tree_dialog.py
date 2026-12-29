@@ -35,6 +35,7 @@ from aqt.qt import (
     QTextEdit,
     QTreeWidget,
     QTreeWidgetItem,
+    QTreeWidgetItemIterator,
     QVBoxLayout,
     QWidget,
     Qt,
@@ -742,13 +743,24 @@ class _CreateNodeDialog(QDialog):
 class _LinkExistingDialog(QDialog):
     def __init__(
         self,
-        exclude_card_ids: set[int],
+        exclude_card_ids: set[int] | frozenset[int],
         *,
         has_selected_node: bool,
+        profile: str | None = None,
         parent=None,
     ):
         super().__init__(parent)
-        self._exclude_card_ids = {int(card_id) for card_id in exclude_card_ids}
+        self._exclude_card_ids = frozenset(exclude_card_ids)
+        self._profile = profile or active_profile()
+        self._collection = getattr(mw, "col", None)
+        self._link_query = LatestQuery(
+            dispatch=self._dispatch_search, success=self._show_results,
+            failure=self._search_failed, accept=lambda _query: self._current_collection(),
+        )
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(160)
+        self._search_timer.timeout.connect(self._submit_search)
         self._has_selected_node = bool(has_selected_node)
         self.setWindowTitle(t("knowledge_tree_link_existing_title"))
         self.setMinimumWidth(640)
@@ -798,20 +810,26 @@ class _LinkExistingDialog(QDialog):
 
         btn_row = QHBoxLayout()
         btn_row.addStretch()
-        ok_btn = QPushButton(t("common_link"))
-        ok_btn.setDefault(True)
+        self._link_btn = QPushButton(t("common_link"))
+        self._link_btn.setDefault(True)
+        self._link_btn.setEnabled(False)
         cancel_btn = QPushButton(t("common_cancel"))
-        btn_row.addWidget(ok_btn)
+        btn_row.addWidget(self._link_btn)
         btn_row.addWidget(cancel_btn)
         layout.addLayout(btn_row)
 
-        qconnect(self._search_edit.textChanged, self._refresh_results)
+        qconnect(self._search_edit.textChanged, self._schedule_search)
+        qconnect(self._list.itemSelectionChanged, self._selection_changed)
         qconnect(self._list.itemDoubleClicked, lambda _item: self.accept())
         qconnect(self._placement_combo.currentIndexChanged, self._refresh_placement_hint)
-        qconnect(ok_btn.clicked, self.accept)
+        qconnect(self._link_btn.clicked, self.accept)
         qconnect(cancel_btn.clicked, self.reject)
+        qconnect(self.finished, self._close_search)
+        if isinstance(parent, QDialog):
+            qconnect(parent.finished, self.reject)
 
-        self._refresh_results()
+        self._results_label.setText(t("search_all_searching"))
+        self._submit_search()
         self._refresh_placement_hint()
         self._search_edit.setFocus()
 
@@ -830,14 +848,50 @@ class _LinkExistingDialog(QDialog):
                 t("knowledge_tree_link_root_hint")
             )
 
-    def _refresh_results(self) -> None:
-        query = self._search_edit.text().strip()
-        results = search_linkable_cards(
-            query,
-            exclude_card_ids=self._exclude_card_ids,
-            limit=200,
+    def _current_collection(self) -> bool:
+        return (
+            self._collection is not None and getattr(mw, "col", None) is self._collection
+            and active_profile() == self._profile
         )
+
+    def _close_search(self, *_args) -> None:
+        self._search_timer.stop()
+        self._link_query.close()
+        self._collection = None
+        self._exclude_card_ids = frozenset()
+
+    def _schedule_search(self) -> None:
+        self._link_query.invalidate()
         self._list.clear()
+        self._link_btn.setEnabled(False)
+        self._results_label.setText(t("search_all_searching"))
+        self._search_timer.start()
+
+    def _submit_search(self) -> None:
+        self._link_query.submit(self._search_edit.text().strip())
+
+    def _dispatch_search(self, ticket, success, failure, _progress) -> None:
+        from concurrent.futures import CancelledError
+        from aqt.operations import QueryOp
+
+        collection, excluded = self._collection, self._exclude_card_ids
+
+        def search(col):
+            if col is not collection or ticket.cancel.is_set():
+                raise CancelledError()
+            return search_linkable_cards(
+                ticket.payload, exclude_card_ids=excluded, col=col, cancel=ticket.cancel,
+            )
+
+        QueryOp(parent=self, op=search, success=success).failure(failure).run_in_background()
+
+    def _search_failed(self, _query, error) -> None:
+        self._results_label.setText(t("knowledge_tree_load_failed", error=error))
+
+    def _selection_changed(self) -> None:
+        self._link_btn.setEnabled(bool(self._list.selectedItems()))
+
+    def _show_results(self, _query, results) -> None:
         for result in results:
             title = str(result.get("title") or "").strip() or t(
                 "knowledge_tree_card_number", card_id=result["card_id"]
@@ -855,6 +909,9 @@ class _LinkExistingDialog(QDialog):
             self._list.setCurrentRow(0)
 
     def accept(self) -> None:
+        if not self._current_collection():
+            self.reject()
+            return
         if not self.selected_card_ids:
             showInfo(t("knowledge_tree_link_selection_required"))
             return
@@ -1732,6 +1789,12 @@ class KnowledgeTreeDialog(QDialog):
     def _selected_items(self) -> list[QTreeWidgetItem]:
         return list(self._tree.selectedItems())
 
+    def _tree_items(self):
+        iterator = QTreeWidgetItemIterator(self._tree)
+        while (item := iterator.value()) is not None:
+            yield item
+            iterator += 1
+
     def _selected_item(self) -> QTreeWidgetItem | None:
         current = self._tree.currentItem()
         if current is not None and current.isSelected():
@@ -1834,17 +1897,7 @@ class KnowledgeTreeDialog(QDialog):
         return rows
 
     def _expanded_card_ids(self) -> set[int]:
-        expanded: set[int] = set()
-
-        def visit(item: QTreeWidgetItem) -> None:
-            if item.isExpanded():
-                expanded.add(int(item.data(0, _ROLE_CARD_ID)))
-            for index in range(item.childCount()):
-                visit(item.child(index))
-
-        for index in range(self._tree.topLevelItemCount()):
-            visit(self._tree.topLevelItem(index))
-        return expanded
+        return {int(item.data(0, _ROLE_CARD_ID)) for item in self._tree_items() if item.isExpanded()}
 
     def _persist_tree_after_drop(self) -> None:
         try:
@@ -2153,33 +2206,29 @@ class KnowledgeTreeDialog(QDialog):
             else int(normalized_ids[0])
         )
 
-        def visit(item: QTreeWidgetItem) -> QTreeWidgetItem | None:
-            if int(item.data(0, _ROLE_CARD_ID)) == int(card_id):
-                return item
-            for index in range(item.childCount()):
-                found = visit(item.child(index))
-                if found is not None:
-                    return found
-            return None
+        matches = {}
+        for item in self._tree_items():
+            card_id = int(item.data(0, _ROLE_CARD_ID))
+            if card_id in seen:
+                matches[card_id] = item
+                if len(matches) == len(seen):
+                    break
 
         selected_anchor: QTreeWidgetItem | None = None
         fallback_anchor: QTreeWidgetItem | None = None
-        for selected_id in normalized_ids:
-            card_id = int(selected_id)
-            for index in range(self._tree.topLevelItemCount()):
-                found = visit(self._tree.topLevelItem(index))
-                if found is None:
-                    continue
-                parent = found.parent()
-                while parent is not None:
-                    parent.setExpanded(True)
-                    parent = parent.parent()
-                found.setSelected(True)
-                if fallback_anchor is None:
-                    fallback_anchor = found
-                if card_id == anchor_id:
-                    selected_anchor = found
-                break
+        for card_id in normalized_ids:
+            found = matches.get(card_id)
+            if found is None:
+                continue
+            parent = found.parent()
+            while parent is not None:
+                parent.setExpanded(True)
+                parent = parent.parent()
+            found.setSelected(True)
+            if fallback_anchor is None:
+                fallback_anchor = found
+            if card_id == anchor_id:
+                selected_anchor = found
 
         anchor_item = selected_anchor or fallback_anchor
         if anchor_item is not None:
@@ -2501,10 +2550,10 @@ class KnowledgeTreeDialog(QDialog):
     def _link_node(self, node_kind: str) -> None:
         kind = normalize_node_kind(node_kind)
         selected_card_id = self._selected_card_id()
-        existing = set(self._row_by_card_id)
         dlg = _LinkExistingDialog(
-            existing,
+            frozenset(self._row_by_card_id),
             has_selected_node=selected_card_id is not None,
+            profile=self._profile,
             parent=self,
         )
         if not dlg.exec():
@@ -2604,7 +2653,7 @@ class KnowledgeTreeDialog(QDialog):
         def read(col, cancel):
             return (get_card_metadata(int(card_id), addon_dir=addon_dir, profile=profile, col=col) or {},
                     get_card_priority_context(addon_dir, profile, int(card_id), col=col),
-                    subtree_priority_stats(addon_dir, profile, int(card_id)))
+                    subtree_priority_stats(addon_dir, profile, int(card_id), cancel=cancel))
         self._priority_reads.submit(read,
             lambda values: self._show_priority_editor(int(card_id), *values),
             lambda error: showInfo(t("knowledge_tree_priority_failed", error=error)))
@@ -2612,7 +2661,7 @@ class KnowledgeTreeDialog(QDialog):
     def _show_priority_editor(self, card_id, meta, priority_context, stats) -> None:
         dlg = KnowledgeTreePriorityDialog(
             card_label=str(meta.get("title") or t("knowledge_tree_card_number", card_id=card_id)),
-            current_priority=float(priority_context.get("priority") or 50.0),
+            current_priority=float(priority_context.get("priority", 50.0)),
             subtree_stats=stats,
             current_a_factor=priority_context.get("a_factor"),
             current_interval=priority_context.get("interval"),
@@ -2625,8 +2674,13 @@ class KnowledgeTreeDialog(QDialog):
         from types import SimpleNamespace
         from aqt.operations import CollectionOp
         from anki.collection import OpChanges
-        choice = SimpleNamespace(operation=dlg.operation, selected_priority=dlg.selected_priority,
-                                 selected_a_factor=dlg.selected_a_factor, operation_payload=dict(dlg.operation_payload))
+        factor = dlg.selected_a_factor
+        choice = SimpleNamespace(
+            operation=dlg.operation,
+            selected_priority=dlg.selected_priority,
+            selected_a_factor=factor if factor != priority_context.get("a_factor") else None,
+            operation_payload=dict(dlg.operation_payload),
+        )
         addon_dir, profile, collection = self._addon_dir, self._profile, mw.col
         direction = configured_priority_lower_is_more_important()
         def operation(col):
@@ -2715,7 +2769,7 @@ class KnowledgeTreeDialog(QDialog):
                     self._branch_study_reads = BackgroundReads(self, self._profile)
                 def read(col, cancel):
                     return build_branch_study_scope(
-                        self._addon_dir, self._profile, int(target_card_id), col=col)
+                        self._addon_dir, self._profile, int(target_card_id), col=col, cancel=cancel)
                 def done(branch_scope):
                     if not branch_scope:
                         showInfo(t("knowledge_tree_subtree_unavailable"))

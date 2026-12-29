@@ -195,6 +195,7 @@ def show_links(source, *, owner=None, is_current=lambda: True):
         if not current():
             return
         dialog = QDialog(mw)
+        dialog.setProperty("incrementoButtonHints", True)
         alive = [True]
         dialog.finished.connect(lambda *_: alive.__setitem__(0, False))
         def dialog_current():

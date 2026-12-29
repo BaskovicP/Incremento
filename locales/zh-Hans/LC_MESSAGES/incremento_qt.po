@@ -1848,6 +1848,10 @@ msgstr "本地文件"
 msgid "session_preview_scheduled"
 msgstr "已安排 {count} / {target} 张卡片。"
 
+#: frontend/learn_dialog.py
+msgid "session_preview_reading_plan_waiting"
+msgstr "在阅读计划中，《{title}》正在等待《{prerequisite}》完成。"
+
 msgid "session_preview_limited"
 msgstr "受当前可用卡片数量限制。"
 
@@ -2457,3 +2461,6 @@ msgstr "打开写作…"
 #. Writing tabs
 msgid "writing_tab_limit"
 msgstr "最多可同时打开 {count} 个写作标签页。请先关闭一个标签页再打开其他草稿。"
+
+msgid "hover_remove_tag_group"
+msgstr "移除此标签组"

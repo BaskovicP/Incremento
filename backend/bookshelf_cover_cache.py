@@ -105,7 +105,9 @@ def _pixels(width, height, pixels):
 
 
 def _checksum(width, height, pixels):
-    return hashlib.sha256(struct.pack('>II', width, height) + pixels).digest()
+    digest = hashlib.sha256(struct.pack('>II', width, height))
+    digest.update(pixels)
+    return digest.digest()
 
 
 def read(addon_dir, profile, key):
@@ -118,9 +120,8 @@ def read(addon_dir, profile, key):
                 _reject_link(info)
                 if not stat.S_ISREG(info.st_mode) or not HEADER.size <= info.st_size <= MAX_ENTRY_BYTES:
                     return None
-                payload = stream.read(MAX_ENTRY_BYTES + 1)
-            magic, width, height, checksum = HEADER.unpack(payload[:HEADER.size])
-            pixels = payload[HEADER.size:]
+                magic, width, height, checksum = HEADER.unpack(stream.read(HEADER.size))
+                pixels = stream.read(MAX_ENTRY_BYTES + 1 - HEADER.size)
             if magic != _MAGIC or not _pixels(width, height, pixels) or _checksum(width, height, pixels) != checksum:
                 return None
             try:
@@ -128,7 +129,8 @@ def read(addon_dir, profile, key):
                     os.utime(name, dir_fd=directory, follow_symlinks=False)
                 else:
                     os.utime(_path(directory, name), follow_symlinks=False)
-            except OSError:
+            except (OSError, NotImplementedError):
+                # Cache recency is optional when no-follow timestamps are unavailable.
                 pass
             return width, height, pixels
     except (OSError, ValueError, TypeError, struct.error):
@@ -150,6 +152,8 @@ def _prune(directory, name, reserved):
             if entry.name != name:
                 owned.append((info.st_mtime_ns, entry.name, info.st_size))
     total = sum(item[2] for item in owned)
+    if len(owned) < MAX_FILES and total + reserved <= MAX_DISK_BYTES:
+        return
     owned.sort()
     while owned and (len(owned) >= MAX_FILES or total + reserved > MAX_DISK_BYTES):
         _age, old_name, size = owned.pop(0)
@@ -163,16 +167,17 @@ def write(addon_dir, profile, key, width, height, pixels):
     """Atomically publish private pixels; failure must never prevent reading."""
     if not _pixels(width, height, pixels):
         return False
-    payload = HEADER.pack(_MAGIC, width, height, _checksum(width, height, pixels)) + pixels
+    header = HEADER.pack(_MAGIC, width, height, _checksum(width, height, pixels))
     temporary = ''
     try:
         name = _filename(key)
         with _LOCK, _directory(addon_dir, profile, create=True) as directory:
             try:
-                _prune(directory, name, len(payload))
+                _prune(directory, name, len(header) + len(pixels))
                 temporary = '.cover-cache-' + secrets.token_hex(16) + '.tmp'
                 with os.fdopen(_open(directory, temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL), 'wb') as stream:
-                    stream.write(payload)
+                    stream.write(header)
+                    stream.write(pixels)
                 if isinstance(directory, int):
                     os.replace(temporary, name, src_dir_fd=directory, dst_dir_fd=directory)
                 else:

@@ -411,17 +411,18 @@ def test_document_refresh_only_reaches_live_panes_for_that_profile_and_card(work
     assert calls == [(('A', 7, False), 'highlights')]
 
 
-def test_replaced_reader_file_reloads_all_live_matching_panes_with_their_own_positions(workspace):
+def test_replaced_reader_file_refreshes_all_live_matching_panes_without_navigating(workspace):
     from pdf_reader_state import PdfReaderState
     calls = []
     for profile, cid, closed, page in [('A', 7, False, 3), ('A', 7, False, 9), ('A', 8, False, 1), ('B', 7, False, 2), ('A', 7, True, 4)]:
         state = PdfReaderState(profile, cid, 'book.pdf', closed=closed, page=page)
         workspace.module._windows.append(SimpleNamespace(state=state,
             reader=SimpleNamespace(refresh=lambda *_: None),
-            reload_reader=lambda result, state=state: calls.append((state.profile, state.card_id, state.page, result))))
+            reload_reader=lambda result, state=state, **kwargs: calls.append(
+                (state.profile, state.card_id, state.page, result, kwargs))))
     result = {'reader_path': '/unused/reader.pdf', 'reader_changed': True}
     workspace.module.refresh_reference_readers('A', 7, 'highlights', annotation_result=result)
-    assert calls == [('A', 7, 3, result), ('A', 7, 9, result)]
+    assert calls == [('A', 7, 3, result, {'refresh': True}), ('A', 7, 9, result, {'refresh': True})]
 
 
 def test_delayed_snapshot_uses_the_captured_page_for_its_citation(workspace, monkeypatch):

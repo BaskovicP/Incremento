@@ -39,8 +39,8 @@ class ReadCollection:
             chunk = ids[start:start + 900]
             self.cards.update((cid, None) for cid in chunk)
             marks = ",".join("?" for _ in chunk)
-            for cid, nid, did, odid, ctype, queue, due, ivl, reps, lapses, mid, flds, tags in self.collection.db.all(
-                "SELECT c.id,c.nid,c.did,c.odid,c.type,c.queue,c.due,c.ivl,c.reps,c.lapses,n.mid,n.flds,n.tags "
+            for cid, nid, did, odid, odue, ctype, queue, due, ivl, reps, lapses, mid, flds, tags in self.collection.db.all(
+                "SELECT c.id,c.nid,c.did,c.odid,c.odue,c.type,c.queue,c.due,c.ivl,c.reps,c.lapses,n.mid,n.flds,n.tags "
                 f"FROM cards c JOIN notes n ON n.id=c.nid WHERE c.id IN ({marks})", *chunk,
             ):
                 if mid not in self.models_cache:
@@ -48,7 +48,7 @@ class ReadCollection:
                 if nid not in self.notes:
                     self.notes[nid] = NoteProjection(nid, self.models_cache[mid], str(flds or "").split("\x1f"), tags)
                 self.cards[int(cid)] = CardProjection(
-                    id=int(cid), nid=int(nid), did=int(did), odid=int(odid), type=int(ctype),
+                    id=int(cid), nid=int(nid), did=int(did), odid=int(odid), odue=int(odue), type=int(ctype),
                     queue=int(queue), due=int(due), ivl=int(ivl), reps=int(reps), lapses=int(lapses),
                     _note=self.notes[nid],
                 )

@@ -450,12 +450,12 @@ class TestExplicitReviewSelector:
             _SESSION_MOD,
             "_prepare_filtered_review_deck",
             lambda ids, **kwargs: prepare_calls.append((list(ids), dict(kwargs)))
-            or _SESSION_MOD._FilteredDeckBuildResult(deck_id=77, changes="changes"),
+            or _SESSION_MOD._FilteredDeckBuildResult(deck_id=77, changes="changes", admitted_ids=list(ids)),
         )
         monkeypatch.setattr(
             _SESSION_MOD,
             "mw",
-            types.SimpleNamespace(moveToState=lambda state: moved.append(state)),
+            types.SimpleNamespace(col=fake_col, moveToState=lambda state: moved.append(state)),
         )
         monkeypatch.setattr(
             _SESSION_MOD,
@@ -484,6 +484,8 @@ class TestExplicitReviewSelector:
             diagnostic_media_range="all",
             diagnostic_media_state="due",
             diagnostic_limit=25,
+            release_from_other_filtered_decks=not reschedule,
+            confirmed_filtered_deck_ids=frozenset({88}),
         ) is True
         assert selection_calls == []
         assert len(operations) == 1
@@ -501,6 +503,10 @@ class TestExplicitReviewSelector:
                     "col": fake_col,
                     "return_result": True,
                     "reschedule": reschedule,
+                    **({} if reschedule else {
+                        "release_from_other_filtered_decks": True,
+                        "confirmed_filtered_deck_ids": frozenset({88}),
+                    }),
                 },
             )
         ]
@@ -536,6 +542,8 @@ class TestExplicitReviewSelector:
         }
 
     def test_selector_failure_is_reported_as_selection_stage(self, monkeypatch):
+        fake_col = object()
+        monkeypatch.setattr(_SESSION_MOD, "mw", types.SimpleNamespace(col=fake_col))
         operations = []
         diagnostic_events = []
         monkeypatch.setattr(
@@ -560,7 +568,7 @@ class TestExplicitReviewSelector:
 
         assert _SESSION_MOD.start_explicit_review_from_selector(_broken_selector)
         try:
-            operations[0]["op"](object())
+            operations[0]["op"](fake_col)
         except RuntimeError as exc:
             operations[0]["failure"](exc)
 
@@ -575,7 +583,9 @@ class TestExplicitReviewSelector:
         )
         assert "private selector detail" not in repr(diagnostic_events)
 
-    def test_empty_background_selection_shows_message_without_building(self, monkeypatch):
+    @pytest.mark.parametrize("notice", ["", "Reminder skipped 1 card."])
+    def test_empty_selection_reports_the_live_exclusion_without_changing_decks(self, monkeypatch, notice):
+        fake_col = object()
         operations = []
         shown = []
         moved = []
@@ -596,7 +606,7 @@ class TestExplicitReviewSelector:
         monkeypatch.setattr(
             _SESSION_MOD,
             "mw",
-            types.SimpleNamespace(moveToState=lambda state: moved.append(state)),
+            types.SimpleNamespace(col=fake_col, moveToState=lambda state: moved.append(state)),
         )
         monkeypatch.setattr(
             _SESSION_MOD,
@@ -605,13 +615,13 @@ class TestExplicitReviewSelector:
         )
 
         assert _SESSION_MOD.start_explicit_review_from_selector(
-            lambda _col: [],
+            lambda _col: _SESSION_MOD.ExplicitReviewSelection(card_ids=[], notice=notice),
             empty_message="No attached cards.",
         ) is True
-        result = operations[0]["op"](object())
+        result = operations[0]["op"](fake_col)
         operations[0]["success"](result)
 
-        assert shown == ["No attached cards."]
+        assert shown == ["No attached cards." + ("\n\n" + notice if notice else "")]
         assert moved == []
 
     def test_reports_cards_that_anki_cannot_move_from_another_filtered_deck(
@@ -636,14 +646,14 @@ class TestExplicitReviewSelector:
             "_prepare_filtered_review_deck",
             lambda *_args, **_kwargs: _SESSION_MOD._FilteredDeckBuildResult(
                 deck_id=77,
-                changes="changes",
+                changes="changes", admitted_ids=[10],
             ),
         )
         monkeypatch.setattr(_SESSION_MOD, "showInfo", shown.append)
         monkeypatch.setattr(
             _SESSION_MOD,
             "mw",
-            types.SimpleNamespace(moveToState=lambda state: moved.append(state)),
+            types.SimpleNamespace(col=fake_col, moveToState=lambda state: moved.append(state)),
         )
         monkeypatch.setattr(
             _SESSION_MOD,
@@ -691,7 +701,7 @@ class TestExplicitReviewSelector:
         monkeypatch.setattr(
             _SESSION_MOD,
             "mw",
-            types.SimpleNamespace(moveToState=lambda state: moved.append(state)),
+            types.SimpleNamespace(col=fake_col, moveToState=lambda state: moved.append(state)),
         )
         monkeypatch.setattr(
             _SESSION_MOD,
@@ -715,6 +725,21 @@ class TestExplicitReviewSelector:
 
 
 class TestPrepareFilteredReviewDeck:
+    @staticmethod
+    def _card_database(cards):
+        def rows(_query, *requested):
+            return [
+                (c.id, c.did, getattr(c, "odid", 0), c.due, getattr(c, "odue", 0), 0)
+                for cid in requested if (c := cards.get(cid)) is not None
+            ]
+
+        return types.SimpleNamespace(
+            all=rows,
+            list=lambda query, *dids: (
+                [] if "queue = 4" in query else [c.id for c in cards.values() if c.did in dids]
+            ),
+        )
+
     def test_prepare_does_not_rebuild_after_atomic_add_or_update(self, monkeypatch):
         class _Terms(list):
             def add(self, **kwargs):
@@ -726,8 +751,8 @@ class TestPrepareFilteredReviewDeck:
             config=types.SimpleNamespace(reschedule=False, search_terms=terms)
         )
         cards = {
-            101: types.SimpleNamespace(id=101, due=99, did=9, odid=0),
-            102: types.SimpleNamespace(id=102, due=99, did=9, odid=0),
+            101: types.SimpleNamespace(id=101, due=99, did=9, odid=0, odue=99),
+            102: types.SimpleNamespace(id=102, due=99, did=9, odid=0, odue=99),
         }
         rebuild_calls = []
 
@@ -742,6 +767,7 @@ class TestPrepareFilteredReviewDeck:
             raise RuntimeError("Anki backend rejected redundant rebuild")
 
         fake_col = types.SimpleNamespace(
+            db=self._card_database(cards),
             decks=types.SimpleNamespace(
                 by_name=lambda _name: {"id": filtered_deck_id, "dyn": 1},
                 new_filtered=lambda _name: filtered_deck_id,
@@ -789,6 +815,7 @@ class TestPrepareFilteredReviewDeck:
                 did=foreign_filtered_deck_id,
                 odid=home_deck_id,
                 due=0,
+                odue=0,
             ),
             # This card is not selected, but Anki can only empty the whole
             # conflicting filtered deck through its supported API.
@@ -798,7 +825,7 @@ class TestPrepareFilteredReviewDeck:
                 odid=home_deck_id,
                 due=1,
             ),
-            103: types.SimpleNamespace(id=103, did=home_deck_id, odid=0, due=2),
+            103: types.SimpleNamespace(id=103, did=home_deck_id, odid=0, due=2, odue=2),
         }
         empty_calls = []
         rebuild_calls = []
@@ -821,6 +848,7 @@ class TestPrepareFilteredReviewDeck:
             return types.SimpleNamespace(id=target_deck_id)
 
         fake_col = types.SimpleNamespace(
+            db=self._card_database(cards),
             decks=types.SimpleNamespace(
                 by_name=lambda _name: None,
                 get=lambda deck_id: (
@@ -877,9 +905,9 @@ class TestPrepareFilteredReviewDeck:
         original_deck_id = 9
         filtered_deck_id = 55
         cards = {
-            101: types.SimpleNamespace(id=101, due=999, did=original_deck_id),
-            102: types.SimpleNamespace(id=102, due=999, did=original_deck_id),
-            103: types.SimpleNamespace(id=103, due=999, did=original_deck_id),
+            101: types.SimpleNamespace(id=101, due=999, odue=999, did=original_deck_id),
+            102: types.SimpleNamespace(id=102, due=999, odue=999, did=original_deck_id),
+            103: types.SimpleNamespace(id=103, due=999, odue=999, did=original_deck_id),
         }
 
         def _add_or_update_filtered_deck(_fdu):
@@ -913,6 +941,7 @@ class TestPrepareFilteredReviewDeck:
             select=lambda did: None,
         )
         fake_col = types.SimpleNamespace(
+            db=self._card_database(cards),
             decks=fake_decks,
             sched=fake_sched,
             get_card=lambda cid: cards[cid],
@@ -929,7 +958,7 @@ class TestPrepareFilteredReviewDeck:
         )
 
         assert did == filtered_deck_id
-        assert updated_cards == [([(101, 0), (103, 1)], True)]
+        assert updated_cards == [([(101, -3), (103, -2)], True)]
         assert cards[102].due == -99998
         assert rebuild_calls == [
             {
@@ -956,11 +985,12 @@ class TestPrepareFilteredReviewDeck:
             config=types.SimpleNamespace(reschedule=False, search_terms=terms)
         )
         cards = {
-            cid: types.SimpleNamespace(id=cid, due=99, did=55)
+            cid: types.SimpleNamespace(id=cid, due=99, odue=99, did=55)
             for cid in (101, 102)
         }
         updated = []
         fake_col = types.SimpleNamespace(
+            db=self._card_database(cards),
             decks=types.SimpleNamespace(
                 by_name=lambda _name: None,
                 new_filtered=lambda _name: 55,
@@ -986,7 +1016,7 @@ class TestPrepareFilteredReviewDeck:
 
         assert terms[0]["search"] == "cid:101,102"
         assert terms[0]["limit"] == 2
-        assert updated == [(101, 0, True), (102, 1, True)]
+        assert updated == [(101, -2, True), (102, -1, True)]
 
     def test_session_deck_predicate_matches_only_incremento_session_variants(self):
         assert _SESSION_MOD.is_incremento_session_deck_name("Incremento Session") is True
@@ -1013,7 +1043,9 @@ class TestPrepareFilteredReviewDeck:
         monkeypatch.setattr(
             _SESSION_MOD,
             "mw",
-            types.SimpleNamespace(col=types.SimpleNamespace(decks=fake_decks, sched=fake_sched)),
+            types.SimpleNamespace(col=types.SimpleNamespace(
+                decks=fake_decks, sched=fake_sched, db=types.SimpleNamespace(list=lambda *_: []),
+            )),
         )
 
         assert _SESSION_MOD._empty_filtered_deck_by_name("Incremento Session") is True
@@ -1097,6 +1129,7 @@ class TestIncrementoSessionAutoRefill:
         )
         for key, value in overrides.items():
             setattr(state, key, value)
+        state.picker.pick_for_refill = lambda target, **kwargs: state.picker.pick_until(target)
         return state
 
     def test_refills_when_live_queue_drops_below_window(self, monkeypatch):
@@ -1120,7 +1153,8 @@ class TestIncrementoSessionAutoRefill:
         monkeypatch.setattr(
             _SESSION_MOD,
             "_rebuild_filtered_deck_with_exact_ids",
-            lambda deck_name, ordered_ids, preserve_order: rebuilt.append((deck_name, list(ordered_ids), preserve_order)) or True,
+            lambda deck_name, ordered_ids, preserve_order, **kw: rebuilt.append((deck_name, list(ordered_ids), preserve_order))
+            or _SESSION_MOD._FilteredDeckBuildResult(77, None, list(ordered_ids)),
         )
 
         result = _SESSION_MOD._maybe_auto_refill_active_session(state)
@@ -1279,7 +1313,8 @@ class TestIncrementoSessionAutoRefill:
         monkeypatch.setattr(
             _SESSION_MOD,
             "_rebuild_filtered_deck_with_exact_ids",
-            lambda deck_name, ordered_ids, preserve_order: rebuilt.append((deck_name, list(ordered_ids), preserve_order)) or True,
+            lambda deck_name, ordered_ids, preserve_order, **kw: rebuilt.append((deck_name, list(ordered_ids), preserve_order))
+            or _SESSION_MOD._FilteredDeckBuildResult(77, None, list(ordered_ids)),
         )
 
         result = _SESSION_MOD._maybe_auto_refill_active_session(state)
@@ -1334,7 +1369,8 @@ class TestIncrementoSessionAutoRefill:
         monkeypatch.setattr(
             _SESSION_MOD,
             "_rebuild_filtered_deck_with_exact_ids",
-            lambda deck_name, ordered_ids, preserve_order: rebuilt.append((deck_name, list(ordered_ids), preserve_order)) or True,
+            lambda deck_name, ordered_ids, preserve_order, **kw: rebuilt.append((deck_name, list(ordered_ids), preserve_order))
+            or _SESSION_MOD._FilteredDeckBuildResult(77, None, list(ordered_ids)),
         )
 
         result = _SESSION_MOD._maybe_auto_refill_active_session(state)
@@ -1395,7 +1431,7 @@ class TestIncrementoSessionAutoRefill:
         assert len(operations) == 1
         fake_col = object()
         result = operations[0]["op"](fake_col)
-        assert calls == [(state, {"col": fake_col, "return_result": True})]
+        assert calls == [(state, {"col": fake_col, "return_result": True, "reading_plan": None})]
         operations[0]["success"](result)
         assert state.refill_retry_pending is False
         assert diagnostic_events == [
@@ -1541,7 +1577,7 @@ class TestIncrementoSessionAutoRefill:
         state.picked_meta = {1: {"card_type": "topics", "tag": None, "mode": "random"}}
 
         monkeypatch.setattr(_SESSION_MOD, "_record_session_count", lambda *args, **kwargs: calls.append("session_count"))
-        monkeypatch.setattr(_SESSION_MOD, "_review_seconds", lambda *args, **kwargs: 3.0)
+        state.measured_review_seconds[1] = 3.0
         monkeypatch.setattr(
             _SESSION_MOD,
             "_maybe_auto_refill_active_session",
@@ -1555,7 +1591,6 @@ class TestIncrementoSessionAutoRefill:
 
         _SESSION_MOD._record_incremento_answer(
             state,
-            reviewer=types.SimpleNamespace(),
             card=types.SimpleNamespace(id=1),
         )
 
@@ -1595,7 +1630,8 @@ class TestIncrementoSessionAutoRefill:
         monkeypatch.setattr(
             _SESSION_MOD,
             "_rebuild_filtered_deck_with_exact_ids",
-            lambda deck_name, ordered_ids, preserve_order: rebuilt.append(list(ordered_ids)) or True,
+            lambda deck_name, ordered_ids, preserve_order, **kw: rebuilt.append(list(ordered_ids))
+            or _SESSION_MOD._FilteredDeckBuildResult(77, None, list(ordered_ids)),
         )
 
         _SESSION_MOD._maybe_auto_refill_active_session(state)
@@ -1603,7 +1639,8 @@ class TestIncrementoSessionAutoRefill:
 
         assert rebuilt == [[10, 11, 4], [11, 12, 5]]
 
-    def test_refill_rolls_back_picker_if_rebuild_fails(self, monkeypatch):
+    @pytest.mark.parametrize("failure_stage", ["selection", "rebuild"])
+    def test_refill_rolls_back_picker_if_selection_or_rebuild_fails(self, monkeypatch, failure_stage):
         class _Picker:
             def __init__(self):
                 self.selected_ids = [1, 2, 3]
@@ -1625,6 +1662,8 @@ class TestIncrementoSessionAutoRefill:
                 self.selected_ids.append(55)
                 self.picked_ids.add(55)
                 self.picked_meta[55] = {"card_type": "items", "tag": None, "mode": "random"}
+                if failure_stage == "selection":
+                    raise RuntimeError("boom")
                 return [55]
 
         picker = _Picker()
@@ -1667,7 +1706,7 @@ class TestIncrementoSessionAutoRefill:
         state.picked_meta = {1: {"card_type": "topics", "tag": None, "mode": "random"}}
 
         monkeypatch.setattr(_SESSION_MOD, "_record_session_count", lambda *args, **kwargs: None)
-        monkeypatch.setattr(_SESSION_MOD, "_review_seconds", lambda *args, **kwargs: 3.0)
+        state.measured_review_seconds[1] = 3.0
         monkeypatch.setattr(
             _SESSION_MOD,
             "_maybe_auto_refill_active_session",
@@ -1676,7 +1715,6 @@ class TestIncrementoSessionAutoRefill:
 
         _SESSION_MOD._record_incremento_answer(
             state,
-            reviewer=types.SimpleNamespace(),
             card=types.SimpleNamespace(id=1),
         )
 
@@ -1746,34 +1784,98 @@ class TestBackgroundSessionStartup:
                 self._success(self._op("collection"))
 
         def _on_op_finished(mw, result, initiator):
+            assert success_results == []
             events.append(("finished", mw, result, initiator))
 
         operations_module = types.ModuleType("aqt.operations")
         operations_module.QueryOp = _QueryOp
         operations_module.on_op_finished = _on_op_finished
         monkeypatch.setitem(sys.modules, "aqt.operations", operations_module)
-        fake_mw = object()
+        fake_mw = types.SimpleNamespace(col=object())
         parent = object()
         initiator = object()
         failure = lambda _exc: None
         success_results = []
+        result = types.SimpleNamespace(changes=object())
         monkeypatch.setattr(_SESSION_MOD, "mw", fake_mw)
 
         _SESSION_MOD._run_collection_mutation_without_progress(
             parent=parent,
-            op=lambda col: ("result", col),
+            op=lambda _col: result,
             success=success_results.append,
             failure=failure,
             initiator=initiator,
         )
 
-        assert success_results == [("result", "collection")]
+        assert success_results == [result]
         assert events == [
             ("init", parent),
             ("failure", failure),
             ("run",),
-            ("finished", fake_mw, ("result", "collection"), initiator),
+            ("finished", fake_mw, result, initiator),
         ]
+
+    @pytest.mark.parametrize("blocked", [False, True])
+    @pytest.mark.parametrize("stale", [False, True])
+    def test_initial_session_uses_short_delay_only_when_window_is_ready(self, monkeypatch, blocked, stale):
+        timers, entered = [], []
+        current = [True]
+        app = types.SimpleNamespace(
+            activeModalWidget=lambda: object() if blocked else None,
+            modalWindow=lambda: None,
+            activePopupWidget=lambda: None,
+        )
+        monkeypatch.setattr(_SESSION_MOD, "QApplication", app, raising=False)
+        monkeypatch.setattr(_SESSION_MOD, "mw", types.SimpleNamespace(
+            isVisible=lambda: True, isEnabled=lambda: True, isMinimized=lambda: False,
+        ))
+        monkeypatch.setattr(_SESSION_MOD, "session_webviews_ready", lambda _window: True, raising=False)
+        monkeypatch.setattr(_SESSION_MOD, "QTimer", types.SimpleNamespace(
+            singleShot=lambda ms, run: timers.append((ms, run)),
+        ))
+        _SESSION_MOD._defer_initial_session_activation(lambda: entered.append(True), lambda: current[0])
+        first, check = timers.pop(0)
+        assert 0 < first < _SESSION_MOD._COLLECTION_UI_SETTLE_MS and not entered
+        current[0] = not stale
+        check()
+        if stale:
+            assert not entered and not timers
+        elif blocked:
+            assert not entered
+            rest, fallback = timers.pop(0)
+            assert first + rest == _SESSION_MOD._COLLECTION_UI_SETTLE_MS
+            current[0] = False
+            fallback()
+            assert not entered
+        else:
+            assert entered == [True] and not timers
+
+    def test_initial_session_waits_for_deck_browser_webview_before_fast_activation(self, monkeypatch):
+        timers, entered = [], []
+        ready = [False]
+        app = types.SimpleNamespace(
+            activeModalWidget=lambda: None,
+            modalWindow=lambda: None,
+            activePopupWidget=lambda: None,
+        )
+        monkeypatch.setattr(_SESSION_MOD, "QApplication", app)
+        monkeypatch.setattr(_SESSION_MOD, "mw", types.SimpleNamespace(
+            isVisible=lambda: True, isEnabled=lambda: True, isMinimized=lambda: False,
+        ))
+        monkeypatch.setattr(_SESSION_MOD, "session_webviews_ready", lambda _window: ready[0], raising=False)
+        monkeypatch.setattr(_SESSION_MOD, "QTimer", types.SimpleNamespace(
+            singleShot=lambda ms, run: timers.append((ms, run)),
+        ))
+
+        _SESSION_MOD._defer_initial_session_activation(lambda: entered.append(True), lambda: True)
+        first, check = timers.pop(0)
+        check()
+        assert not entered
+        retry, check = timers.pop(0)
+        assert first + retry < _SESSION_MOD._COLLECTION_UI_SETTLE_MS
+        ready[0] = True
+        check()
+        assert entered == [True] and not timers
 
     def test_ui_action_waits_for_native_modal_teardown_without_progress_manager(
         self, monkeypatch
@@ -1829,14 +1931,16 @@ class TestBackgroundSessionStartup:
 
         assert called == []
 
+    @pytest.mark.parametrize("preview", [False, True])
     def test_selection_and_deck_build_are_non_modal_serialized_operations(
-        self, monkeypatch
+        self, monkeypatch, preview
     ):
         queries = []
         mutations = []
         picker_events = []
         activation = []
         diagnostic_events = []
+        saves = []
         cfg = types.SimpleNamespace(session_card_count=500, preserve_order=True)
 
         class _Dialog:
@@ -1847,13 +1951,13 @@ class TestBackgroundSessionStartup:
                 return True
 
             def save_config(self):
-                pass
+                saves.append(True)
 
             def to_config(self):
                 return cfg
 
             def get_preview_override(self):
-                return None
+                return {"selected_ids": [101, 102]} if preview else None
 
             def selected_dialog_profile_name(self):
                 return None
@@ -1861,7 +1965,7 @@ class TestBackgroundSessionStartup:
         class _Picker:
             def __init__(self, *_args, **kwargs):
                 picker_events.append(("init", kwargs))
-                self.selected_ids = []
+                self.selected_ids = list(kwargs["snapshot"]["selected_ids"]) if kwargs["snapshot"] else []
                 self.picked_meta = {}
                 self.stats = types.SimpleNamespace(session_time={"type": {}, "tags": {}})
 
@@ -1873,7 +1977,9 @@ class TestBackgroundSessionStartup:
                     102: {"card_type": "items", "tag": None, "mode": "priority"},
                 }
 
+        fake_col = object()
         fake_mw = types.SimpleNamespace(
+            col=fake_col,
             addonManager=types.SimpleNamespace(getConfig=lambda _pkg: {}),
         )
         classifier = object()
@@ -1908,6 +2014,7 @@ class TestBackgroundSessionStartup:
             lambda ids, **kwargs: _SESSION_MOD._FilteredDeckBuildResult(
                 deck_id=77,
                 changes=(ids, kwargs),
+                admitted_ids=list(ids),
             ),
         )
         monkeypatch.setattr(
@@ -1921,23 +2028,30 @@ class TestBackgroundSessionStartup:
             types.SimpleNamespace(singleShot=lambda _ms, callback: callback()),
         )
 
-        _SESSION_MOD.learnFunction()
-
-        assert len(queries) == 1
-        assert mutations == []
+        _SESSION_MOD.learnFunction(dialog_saves_on_accept=preview)
+        assert saves == ([] if preview else [True])
         assert picker_events == []
-        fake_col = object()
-        selection = queries[0]["op"](fake_col)
-        assert picker_events[0][0] == "init"
-        assert picker_events[0][1]["col"] is fake_col
-        assert picker_events[0][1]["topic_classifier"] is classifier
-        assert picker_events[1] == ("pick", 500)
-        assert selection.selected_ids == [101, 102]
+        if preview:
+            assert queries == []
+            assert len(mutations) == 1
+            # A queued build for an old collection must leave the new one untouched.
+            fake_mw.col = object()
+            assert mutations[0]["op"](fake_mw.col) is None
+            assert picker_events == []
+            fake_mw.col = fake_col
+        else:
+            assert len(queries) == 1 and not mutations
+            selection = queries[0]["op"](fake_col)
+            assert selection.selected_ids == [101, 102]
+            queries[0]["success"](selection)
 
-        queries[0]["success"](selection)
         assert len(mutations) == 1
         assert mutations[0]["initiator"] is mutations[0]["op"]
         result = mutations[0]["op"](fake_col)
+        assert picker_events[0][0] == "init"
+        assert picker_events[0][1]["col"] is fake_col
+        assert picker_events[0][1]["topic_classifier"] is classifier
+        assert picker_events[1:] == ([] if preview else [("pick", 500)])
         assert result.selected_ids == [101, 102]
         assert result.changes[1]["col"] is fake_col
         assert result.changes[1]["return_result"] is True
@@ -1996,6 +2110,7 @@ class TestBackgroundSessionStartup:
             _SESSION_MOD,
             "mw",
             types.SimpleNamespace(
+                col=object(),
                 addonManager=types.SimpleNamespace(getConfig=lambda _pkg: {}),
             ),
         )
@@ -2027,7 +2142,7 @@ class TestBackgroundSessionStartup:
         )
 
         _SESSION_MOD.learnFunction()
-        first_selection = queries[0]["op"](object())
+        first_selection = queries[0]["op"](_SESSION_MOD.mw.col)
 
         # A newer accepted session invalidates callbacks from the older one.
         _SESSION_MOD.learnFunction()

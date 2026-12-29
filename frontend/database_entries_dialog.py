@@ -34,51 +34,34 @@ def normalize_plain_text_for_qt(text: str) -> str:
     return str(text or "").replace("\r\n", "\n").replace("\r", "\n")
 
 
-def _casefold_with_offsets(text: str) -> tuple[str, array, array]:
-    folded_parts: list[str] = []
-    start_offsets = array("I")
-    end_offsets = array("I", [0])
-
-    for original_index, char in enumerate(text):
-        folded = char.casefold()
-        if not folded:
-            continue
-        folded_parts.append(folded)
-        for _ in folded:
-            start_offsets.append(original_index)
-            end_offsets.append(original_index + 1)
-
-    return "".join(folded_parts), start_offsets, end_offsets
-
-
 def find_text_matches(text: str, query: str, *, case_sensitive: bool = False) -> list[TextMatch]:
     haystack = str(text or "")
     needle = str(query or "")
     if not needle:
         return []
 
-    if case_sensitive:
-        search_text = haystack
-        search_query = needle
-    else:
-        search_text, start_offsets, end_offsets = _casefold_with_offsets(haystack)
-        search_query = needle.casefold()
-        if not search_query:
-            return []
+    search_text = haystack if case_sensitive else haystack.casefold()
+    search_query = needle if case_sensitive else needle.casefold()
+    index = search_text.find(search_query)
+    if index < 0:
+        return []
 
+    # Case folding can expand a character (ß → ss). Without an expansion,
+    # Python character positions already match the visible source positions.
+    offsets = None
+    if len(search_text) != len(haystack):
+        offsets = array("I", (pos for pos, char in enumerate(haystack) for _ in char.casefold()))
     matches: list[TextMatch] = []
-    start = 0
-    while True:
-        index = search_text.find(search_query, start)
-        if index < 0:
-            return matches
-        if case_sensitive:
-            match = TextMatch(index, index + len(needle))
+    while index >= 0:
+        end = index + len(search_query)
+        if offsets is None:
+            matches.append(TextMatch(index, end))
         else:
-            match_end = index + len(search_query)
-            match = TextMatch(start_offsets[index], end_offsets[match_end])
-        matches.append(match)
-        start = index + 1
+            match = TextMatch(offsets[index], offsets[end - 1] + 1)
+            if not matches or matches[-1] != match:
+                matches.append(match)
+        index = search_text.find(search_query, index + 1)
+    return matches
 
 
 def text_index_to_qt_position(text: str, index: int) -> int:

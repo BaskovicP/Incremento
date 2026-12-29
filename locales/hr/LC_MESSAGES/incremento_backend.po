@@ -40,6 +40,10 @@ msgstr "Instalirajte DjVuLibre alate svoje distribucije (Debian/Ubuntu: sudo apt
 msgid "backend_activity_failed"
 msgstr "Radnja nije uspjela."
 
+#. Failure message followed by the reason supplied by Anki or SQLite
+msgid "backend_activity_failed_detail"
+msgstr "Radnja nije uspjela.\n\n{error}"
+
 #. Incremento UI: activity general
 msgid "backend_activity_general"
 msgstr "Općenito"
@@ -314,6 +318,18 @@ msgid "backend_session_start_incremento_failed"
 msgstr "Nije moguće pokrenuti Incrementovu sesiju:\n\n{error}"
 
 #. Incremento UI: session unavailable linked
+msgid "backend_session_filtered_decks_changed"
+msgstr "Odabrana kartica sada je u drugom filtriranom špilu. Ponovno otvorite Pregledaj sve kako biste potvrdili koji će se špilovi isprazniti."
+
+msgid "backend_session_reminder_pending_zero"
+msgstr "Pražnjenjem ovog filtriranog špila promijenio bi se izvorni datum dospijeća kartice koja čeka ponavljanje u načinu pretpregleda."
+
+msgid "backend_session_reminder_skipped"
+msgid_plural "backend_session_reminder_skipped_plural"
+msgstr[0] "Podsjetnik je preskočio {count} karticu jer Anki u načinu pregleda ne može vratiti njezinu izvornu vrijednost dospijeća 0."
+msgstr[1] "Podsjetnik je preskočio {count} kartice jer Anki u načinu pregleda ne može vratiti njihovu izvornu vrijednost dospijeća 0."
+msgstr[2] "Podsjetnik je preskočio {count} kartica jer Anki u načinu pregleda ne može vratiti njihovu izvornu vrijednost dospijeća 0."
+
 msgid "backend_session_unavailable_linked"
 msgid_plural "backend_session_unavailable_linked_plural"
 msgstr[0] "{count} povezana kartica nije dostupna jer Anki ne može premjestiti obustavljene, zakopane ili već filtrirane kartice u ovaj špil za ponavljanje."

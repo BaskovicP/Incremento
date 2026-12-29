@@ -175,6 +175,9 @@ def test_real_epub_dock_can_be_narrowed_with_expanded_or_hidden_controls(scale, 
             def settings(self):
                 return types.SimpleNamespace(setAttribute=lambda *args: None)
 
+            def scripts(self):
+                return types.SimpleNamespace(insert=lambda script: None)
+
         class View(QWidget):
             loadFinished = pyqtSignal(bool)
             urlChanged = pyqtSignal(QUrl)

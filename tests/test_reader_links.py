@@ -899,6 +899,9 @@ def test_reader_anchor_context_menu_preserves_standard_menu_and_copies_resolved_
             self.text = text
             self.triggered = _Signal()
 
+        def setObjectName(self, name):
+            self.name = name
+
     class _Menu:
         def __init__(self):
             self._actions = [object()]

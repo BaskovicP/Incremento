@@ -8,6 +8,93 @@ from textwrap import dedent
 import pytest
 
 
+@pytest.mark.parametrize("focused", [False, True], ids=["split", "focus"])
+@pytest.mark.parametrize("next_model", ["Basic", "Incremento EPUB"], ids=["ordinary", "epub"])
+def test_add_cards_reviewer_refresh_keeps_pdf_until_another_reader_takes_over(focused, next_model):
+    script = dedent('''
+        import sys, types
+        from pathlib import Path
+        from runpy import run_path
+        from unittest.mock import patch
+        from PyQt6 import QtCore, QtWidgets
+        from PyQt6.QtCore import QEventLoop, QTimer, Qt
+        from PyQt6.QtWidgets import QApplication, QDockWidget, QLabel, QMainWindow, QVBoxLayout, QWidget
+
+        root = Path.cwd()
+        run_path(str(root / 'tests/conftest.py'))
+        pdf = run_path(str(root / 'tests/test_pdf_dock.py'))['pdf_dock']
+        qt = types.ModuleType('aqt.qt')
+        for module in (QtCore, QtWidgets):
+            for name in dir(module):
+                setattr(qt, name, getattr(module, name))
+        with patch.dict(sys.modules, {'aqt.qt': qt}):
+            from frontend.pdf_focus_mode import PdfFocusMode
+
+        app = QApplication(['pdf-add-refresh-test'])
+        main = QMainWindow()
+        main.resize(1000, 700)
+        main.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+        main.setCentralWidget(QWidget())
+        layout = QVBoxLayout(main.centralWidget())
+        main.web = QLabel('Synthetic ordinary question')
+        main.bottomWeb = QLabel('Answer controls')
+        layout.addWidget(main.web, 1)
+        layout.addWidget(main.bottomWeb)
+        dock = QDockWidget('PDF', main)
+        main.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
+        view = QLabel('Synthetic PDF page')
+        page = types.SimpleNamespace(runJavaScript=lambda _script: None)
+        dock._view = types.SimpleNamespace(page=lambda: page)
+        focused = sys.argv[1] == 'True'
+        mode = PdfFocusMode(main, dock, view, enabled=focused)
+        dock._pdf_focus_mode = mode
+        regular_note = types.SimpleNamespace(id=6, mid=1, fields=['Synthetic item'])
+        next_model = sys.argv[2]
+        collection = types.SimpleNamespace(get_note=lambda _nid: regular_note,
+                                           models=types.SimpleNamespace(get=lambda _mid: {'name': next_model}))
+        source_card = types.SimpleNamespace(id=42, nid=5)
+        regular_card = types.SimpleNamespace(id=43, nid=6)
+        main.reviewer = types.SimpleNamespace(card=source_card)
+        main.col = collection
+        stopped, visibility = [], []
+
+        with patch.multiple(pdf, mw=main, _pdf_dock=dock, _current_pdf_card_id=42,
+                            _current_pdf_filename='synthetic.pdf', _active_profile=lambda: 'TestProfile',
+                            _add_card_source_for_new_note=lambda: 'pdf', _cb_pdf_view_stopped=stopped.append,
+                            get_page=lambda *a: 1, _extract_pdf_reference_from_note=lambda _note: {},
+                            add_pdf_card_source=lambda *a, **kw: None,
+                            _reconcile_pdf_page_sources=lambda *a: ([], {}), _push_pdf_highlights=lambda *a: None,
+                            QTimer=QTimer):
+            main.show()
+            mode.present(eligible=True, title='PDF')
+            app.processEvents()
+            dock.visibilityChanged.connect(visibility.append)
+
+            # Anki runs the Add success hook before its operation notification
+            # refreshes the reviewer question in the same event-loop turn.
+            pdf.on_add_cards_did_add_note(regular_note)
+            main.reviewer.card = regular_card
+            pdf.on_pdf_question_shown(regular_card)
+            if next_model == 'Basic':
+                assert view.isVisible() and mode.active == focused
+                assert main.web.isHidden() == focused
+                assert not visibility and not stopped
+
+                loop = QEventLoop()
+                QTimer.singleShot(0, loop.quit)
+                loop.exec()
+                pdf.on_pdf_question_shown(types.SimpleNamespace(id=44, nid=7))
+            assert not view.isVisible() and not mode.active
+            assert main.web.isVisible() and stopped == [42]
+        main.close()
+    ''')
+    result = subprocess.run(
+        [sys.executable, '-c', script, str(focused), next_model], cwd=Path(__file__).resolve().parents[1],
+        env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen'}, capture_output=True, text=True, timeout=20,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 @pytest.mark.parametrize("floating", [False, True])
 @pytest.mark.parametrize("reviewing", [False, True], ids=['decks', 'review'])
 def test_pdf_focus_toggle_preserves_review_controls_and_restores_card_layout(floating, reviewing):

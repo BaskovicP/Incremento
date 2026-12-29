@@ -9,9 +9,11 @@ import json
 try:
     from .config_service import DEFAULT_TOPIC_DONE_TAG, normalize_topic_done_tag
     from .custom_schedule import add_calendar_months, anki_logical_today
+    from .reading_plan import REVIEWER_DONE_KEY, ReadingPlan
 except ImportError:
     from config_service import DEFAULT_TOPIC_DONE_TAG, normalize_topic_done_tag
     from custom_schedule import add_calendar_months, anki_logical_today
+    from reading_plan import REVIEWER_DONE_KEY, ReadingPlan
 
 
 class StaleTopicAction(RuntimeError):
@@ -36,6 +38,7 @@ class TopicActionResult:
     changes: object
     undo_step: int
     message: str
+    reading_plan_completed: bool = False
 
 
 def _available_card(collection, card_id: int):
@@ -45,39 +48,66 @@ def _available_card(collection, card_id: int):
     return card
 
 
-def _result(collection, changes, message: str) -> TopicActionResult:
+def _result(collection, changes, message: str, *, reading_plan_completed: bool = False) -> TopicActionResult:
     return TopicActionResult(
         changes=getattr(changes, "changes", changes),
         undo_step=int(collection.undo_status().last_step),
         message=message,
+        reading_plan_completed=reading_plan_completed,
     )
+
+
+def _plan_completion_data(collection, card, reading_plan: ReadingPlan) -> str | None:
+    token = reading_plan.reviewer_token(int(card.id))
+    if token is None:
+        return None
+    try:
+        from .epub_manager import DOCUMENT_FILTER
+    except ImportError:
+        from epub_manager import DOCUMENT_FILTER
+    if not collection.find_cards(f"cid:{int(card.id)} {DOCUMENT_FILTER}"):
+        return None
+    try:
+        custom_data = json.loads(card.custom_data or "{}")
+    except (TypeError, ValueError):
+        raise ValueError("The card's custom scheduling data is invalid.") from None
+    if not isinstance(custom_data, dict):
+        raise ValueError("The card's custom scheduling data is invalid.")
+    if custom_data.get(REVIEWER_DONE_KEY) == token:
+        return None
+    custom_data[REVIEWER_DONE_KEY] = token
+    return json.dumps(custom_data, ensure_ascii=False, separators=(",", ":"))
 
 
 def complete_topic(
     collection, card_id: int, *, done_tag: str = DEFAULT_TOPIC_DONE_TAG,
+    reading_plan: ReadingPlan | None = None,
 ) -> TopicActionResult:
-    """Suspend this card and tag its note together in one native Undo step."""
+    """Suspend and tag the topic, including any reading-plan completion in the same Undo step."""
     done_tag = normalize_topic_done_tag(done_tag)
     card = _available_card(collection, card_id)
+    completion_data = _plan_completion_data(collection, card, reading_plan) if reading_plan is not None else None
     changes = collection.sched.suspend_cards([int(card_id)])
     suspend_step = int(collection.undo_status().last_step)
-    tag_step = suspend_step
+    owned_steps = {suspend_step}
     try:
         # Native bulk_add preserves existing tags and deduplicates case-insensitively.
         collection.tags.bulk_add([int(card.nid)], done_tag)
-        tag_step = int(collection.undo_status().last_step)
+        owned_steps.add(int(collection.undo_status().last_step))
+        if completion_data is not None:
+            card = collection.get_card(int(card_id))
+            card.custom_data = completion_data
+            collection.update_card(card)
+            owned_steps.add(int(collection.undo_status().last_step))
         changes = collection.merge_undo_entries(suspend_step)
     except Exception:
-        # Serialized collection work: undo only the steps owned by this action.
-        # last_step is monotonic, so after undoing the tag write the immediately
-        # preceding entry is our suspension, regardless of its reported counter.
-        if tag_step != suspend_step and int(collection.undo_status().last_step) == tag_step:
-            collection.undo()
-            collection.undo()
-        elif int(collection.undo_status().last_step) == suspend_step:
-            collection.undo()
+        # Check ownership before undoing. Anki's step counter keeps increasing
+        # during Undo, so use the number of undo entries our operations created.
+        if int(collection.undo_status().last_step) == max(owned_steps):
+            for _ in owned_steps:
+                collection.undo()
         raise
-    return _result(collection, changes, "Topic marked as done.")
+    return _result(collection, changes, "Topic marked as done.", reading_plan_completed=completion_data is not None)
 
 
 def revisit_topic(

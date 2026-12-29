@@ -17,6 +17,7 @@ import db
 import export_bundle
 import paths
 from backend.i18n import Translator
+from backend.restore_bundle import BackupValidationError, verify_profile_file_counts
 
 
 class _StaleFTSConnection(sqlite3.Connection):
@@ -31,8 +32,9 @@ class _StaleFTSConnection(sqlite3.Connection):
 
 
 @pytest.mark.parametrize("automatic", [False, True], ids=["manual", "automatic"])
+@pytest.mark.parametrize("activity", ["idle", "uncommitted", "concurrent"])
 def test_full_backup_saves_healthy_database_despite_cached_connection_fts_error(
-    tmp_path, monkeypatch, automatic,
+    tmp_path, monkeypatch, automatic, activity,
 ):
     addon_dir = str(tmp_path / "addon")
     source = paths.get_db_path(addon_dir, "P")
@@ -44,6 +46,14 @@ def test_full_backup_saves_healthy_database_despite_cached_connection_fts_error(
             "INSERT INTO pdf_text_index(card_id, page, text) VALUES(1, 1, 'searchable example')"
         )
         conn.commit()
+        if activity != "idle":
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("INSERT INTO priorities VALUES(11,42)")
+            conn.commit()
+            stats_path = paths.get_stats_path(addon_dir, "P")
+            stats_path.write_text('{"lifetime":{"type":{"items":12},"tags":{},"mode":{}}}')
+        if activity == "uncommitted":
+            conn.execute("INSERT INTO priorities VALUES(22,77)")
         before = source.read_bytes()
         with sqlite3.connect(source) as fresh:
             assert fresh.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
@@ -58,6 +68,10 @@ def test_full_backup_saves_healthy_database_despite_cached_connection_fts_error(
             def exportInto(self, path):
                 self.__class__.output_path = Path(path)
                 Path(path).write_bytes(b"Anki package boundary")
+                if activity == "concurrent":
+                    with sqlite3.connect(source) as writer:
+                        writer.execute("INSERT INTO priorities VALUES(33,8)")
+                    stats_path.write_text('{"lifetime":{"type":{"items":99},"tags":{},"mode":{}}}')
 
         entrypoint = (Path(__file__).resolve().parents[1] / "__init__.py").read_text()
         start = next(
@@ -91,7 +105,10 @@ def test_full_backup_saves_healthy_database_despite_cached_connection_fts_error(
             "collection": object(),
             "hooks": SimpleNamespace(media_files_did_export=[]),
             "snapshot_tree": export_bundle.snapshot_tree,
-            "snapshot_database": getattr(export_bundle, "snapshot_database", None),
+            "walk_profile_tree": export_bundle.walk_profile_tree,
+            "verify_profile_file_counts": verify_profile_file_counts,
+            "snapshot_profile_database": export_bundle.snapshot_profile_database,
+            "write_snapshot_summaries": export_bundle.write_snapshot_summaries,
             "user_files_dir": str(source.parent),
             "zipfile": zipfile,
             "archive_tmp_path": str(work_file),
@@ -106,11 +123,18 @@ def test_full_backup_saves_healthy_database_despite_cached_connection_fts_error(
             "automatic_policy": {"versions": 3} if automatic else None,
             "_backup_schedule": __import__("backup_schedule"),
         }
-        for name in ("priorities", "pdf_progress", "highlights", "stats"):
-            namespace[f"export_{name}_json"] = lambda *_: "{}"
         exec(compile(ast.Module(body=[task], type_ignores=[]), "__init__.py", "exec"), namespace)
 
-        result = namespace["_task"]()
+        read_bytes = Path.read_bytes
+
+        def reject_whole_snapshot_read(path):
+            if path.name == db.DB_NAME and path != source:
+                pytest.fail("Building the ZIP attempted to load the full SQLite snapshot into memory")
+            return read_bytes(path)
+
+        with monkeypatch.context() as during_backup:
+            during_backup.setattr(Path, "read_bytes", reject_whole_snapshot_read)
+            result = namespace["_task"]()
 
         assert result["anki_cards_exported"] == 1
         assert not work_file.exists()
@@ -118,14 +142,30 @@ def test_full_backup_saves_healthy_database_despite_cached_connection_fts_error(
             assert archive.testzip() is None
             manifest = json.loads(archive.read("manifest.json"))
             assert manifest["database"]["integrity_check"] == "ok"
+            profile_members = [entry for entry in archive.infolist() if entry.filename.startswith("user_files/P/")]
+            assert manifest["counts"]["user_files_copied"] == len(profile_members)
+            assert manifest["counts"]["user_files_bytes"] == sum(entry.file_size for entry in profile_members)
             restored = tmp_path / "restored.db"
             restored.write_bytes(archive.read("user_files/P/incremento.db"))
+            if activity != "idle":
+                assert json.loads(archive.read("data/priorities.json")) == {"11": 42.0}
+                assert json.loads(archive.read("data/stats.json"))["lifetime"]["type"] == {"items": 12}
+                archived_stats = json.loads(archive.read("user_files/P/custom_learn_stats.json"))
+                assert archived_stats["lifetime"]["type"] == {"items": 12}
+                assert manifest["counts"]["priorities"] == 1
         with sqlite3.connect(restored) as restored_conn:
             assert restored_conn.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
             assert restored_conn.execute(
                 "SELECT card_id, page FROM pdf_text_fts WHERE pdf_text_fts MATCH 'searchable'"
             ).fetchall() == [(1, 1)]
-        assert source.read_bytes() == before
+            if activity != "idle":
+                assert restored_conn.execute("SELECT * FROM priorities").fetchall() == [(11, 42.0)]
+        if activity == "idle":
+            assert source.read_bytes() == before
+        if activity == "uncommitted":
+            assert conn.in_transaction
+            conn.rollback()
+            assert conn.execute("SELECT * FROM priorities").fetchall() == [(11, 42.0)]
         assert progress_stages == [namespace["_t"](key) for key in (
             "root_backup_activity_snapshotting", "root_backup_activity_creating_package",
             "root_backup_activity_snapshotting", "root_backup_activity_writing_zip",
@@ -139,12 +179,15 @@ def test_full_backup_saves_healthy_database_despite_cached_connection_fts_error(
 
 
 @pytest.mark.parametrize("automatic", [False, True], ids=["manual", "automatic"])
-@pytest.mark.parametrize("failure", ["package", "zip"])
+@pytest.mark.parametrize("failure", ["package", "zip", "unreadable-stage", "missing-stage-file", "changed-stage-size"])
 def test_failed_full_backup_cleans_destination_staging_and_preserves_previous_backup(
     tmp_path, monkeypatch, automatic, failure,
 ):
     source = paths.get_db_path(str(tmp_path / "addon"), "P")
     source.parent.mkdir(parents=True)
+    writing = source.parent / "writing"
+    writing.mkdir()
+    (writing / "note.md").write_text("original", encoding="utf-8")
     system_temp = tmp_path / "system-temp"
     system_temp.mkdir()
     monkeypatch.setattr(tempfile, "tempdir", str(system_temp))
@@ -169,6 +212,25 @@ def test_failed_full_backup_cleans_destination_staging_and_preserves_previous_ba
             raise OSError(errno.ENOSPC, "No space left on device")
 
         monkeypatch.setattr(zipfile.ZipFile, "write", fail_zip_write)
+    if failure == "unreadable-stage":
+        import os
+        scandir = os.scandir
+
+        def fail_reading_staged_writing(path):
+            if isinstance(path, (str, Path)) and Path(path).name == "writing" and "bundle" in Path(path).parts:
+                raise PermissionError(errno.EACCES, "Staged folder unavailable")
+            return scandir(path)
+
+        monkeypatch.setattr(os, "scandir", fail_reading_staged_writing)
+
+    def staging_progress(message):
+        if failure not in {"missing-stage-file", "changed-stage-size"} or message != Translator("en").t("root_backup_activity_writing_zip"):
+            return
+        (staged_note,) = tmp_path.glob("incremento_export_*/bundle/user_files/P/writing/note.md")
+        if failure == "changed-stage-size":
+            staged_note.write_text("short", encoding="utf-8")
+        else:
+            staged_note.unlink()
 
     entrypoint = (Path(__file__).resolve().parents[1] / "__init__.py").read_text()
     start = next(
@@ -186,23 +248,35 @@ def test_failed_full_backup_cleans_destination_staging_and_preserves_previous_ba
             "_ADDON_DIR": str(tmp_path / "addon"), "_paths": paths,
             "get_connection": lambda *_: conn, "DB_NAME": db.DB_NAME,
             "tempfile": tempfile, "Path": Path, "os": __import__("os"),
-            "_progress": lambda *_: None, "_t": Translator("en").t,
+            "_progress": staging_progress, "_t": Translator("en").t,
             "FullBackupPackageExporter": _PackageExporter, "collection": object(),
             "hooks": SimpleNamespace(media_files_did_export=[]),
-            "snapshot_database": export_bundle.snapshot_database,
+            "snapshot_profile_database": export_bundle.snapshot_profile_database,
+            "write_snapshot_summaries": export_bundle.write_snapshot_summaries,
             "snapshot_tree": export_bundle.snapshot_tree,
+            "walk_profile_tree": export_bundle.walk_profile_tree,
+            "verify_profile_file_counts": verify_profile_file_counts,
             "user_files_dir": str(source.parent), "zipfile": zipfile,
             "staging_directory": target.parent, "archive_tmp_path": str(work_file),
             "path": str(target), "automatic_policy": {"versions": 3} if automatic else None,
             "close_triggered": False, "_full_backup_running": True,
             "fail_activity": lambda *_: None, "activity_id": "backup",
             "tooltip": lambda *_: None,
+            "json": json, "config": {}, "_restore_instructions": lambda: "Restore instructions",
+            "today": "2026-01-01", "mw": SimpleNamespace(pm=SimpleNamespace(meta={})),
+            "profile_display_name": "P", "_backup_schedule": __import__("backup_schedule"),
         }
         exec(compile(ast.Module(body=functions, type_ignores=[]), "__init__.py", "exec"), namespace)
         future = Future()
-        with pytest.raises(OSError) as error:
+        expected = BackupValidationError if failure in {"missing-stage-file", "changed-stage-size"} else OSError
+        with pytest.raises(expected) as error:
             namespace["_task"]()
-        assert error.value.errno == errno.ENOSPC
+        if failure in {"package", "zip"}:
+            assert error.value.errno == errno.ENOSPC
+        elif failure == "unreadable-stage":
+            assert error.value.errno == errno.EACCES
+        else:
+            assert "does not match the manifest" in str(error.value)
         future.set_exception(error.value)
         namespace["_on_done"](future)
 

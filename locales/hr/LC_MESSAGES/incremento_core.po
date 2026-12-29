@@ -902,3 +902,111 @@ msgstr "Kartica radnog prostora 8"
 
 msgid "shortcut_workspace_tab_9"
 msgstr "Kartica radnog prostora 9"
+
+msgid "settings_button_hover_help"
+msgstr "Prikaži opise gumba i prečace pri prelasku pokazivačem"
+
+msgid "button_hover_with_shortcut"
+msgstr "{description} ({shortcut})"
+
+msgid "hover_start_learning"
+msgstr "Odaberi postavke sesije, pregledaj kartice i započni inkrementalno učenje"
+
+msgid "hover_command_palette"
+msgstr "Pronađi i pokreni naredbe Incrementa po nazivu"
+
+msgid "hover_document_bookshelf"
+msgstr "Pregledaj i otvori spremljene PDF i EPUB dokumente"
+
+msgid "hover_search_all"
+msgstr "Pretraži svoje kartice i indeksirane dokumente"
+
+msgid "hover_settings"
+msgstr "Promijeni postavke Incrementa i tipkovne prečace"
+
+msgid "shortcut_reader_extract_field_1"
+msgstr "Čitač: izdvoji u polje 1"
+
+msgid "shortcut_reader_extract_field_2"
+msgstr "Čitač: izdvoji u polje 2"
+
+msgid "shortcut_reader_extract_field_3"
+msgstr "Čitač: izdvoji u polje 3"
+
+msgid "shortcut_reader_extract_field_4"
+msgstr "Čitač: izdvoji u polje 4"
+
+msgid "shortcut_reader_highlight_selection"
+msgstr "PDF i EPUB: istakni odabir"
+
+msgid "shortcut_epub_snapshot_selection"
+msgstr "EPUB: snimi odabir"
+
+msgid "shortcut_epub_text_smaller"
+msgstr "EPUB: smanji veličinu teksta"
+
+msgid "shortcut_epub_text_larger"
+msgstr "EPUB: povećaj veličinu teksta"
+
+msgid "shortcut_browser_quick_tags"
+msgstr "Preglednik: brze oznake"
+
+msgid "shortcut_quick_open_first"
+msgstr "Brzo otvaranje: otvori prvu stavku"
+
+msgid "shortcut_quick_open_random"
+msgstr "Brzo otvaranje: otvori nasumičnu stavku"
+
+msgid "shortcut_quick_open_last"
+msgstr "Brzo otvaranje: otvori zadnju otvorenu stavku"
+
+msgid "shortcut_writing_heading_one"
+msgstr "Pisanje: naslov 1. razine"
+
+msgid "shortcut_writing_bold"
+msgstr "Pisanje: podebljano"
+
+msgid "shortcut_writing_italic"
+msgstr "Pisanje: kurziv"
+
+msgid "shortcut_writing_wrap"
+msgstr "Pisanje: uključi ili isključi prelamanje redaka"
+
+msgid "shortcut_writing_set_marker"
+msgstr "Pisanje: postavi oznaku položaja"
+
+msgid "shortcut_writing_jump"
+msgstr "Pisanje: prijeđi na oznaku položaja"
+
+msgid "shortcut_writing_clear"
+msgstr "Pisanje: ukloni oznaku položaja"
+
+msgid "shortcut_writing_insert_link"
+msgstr "Pisanje: umetni poveznicu"
+
+msgid "shortcut_writing_smaller_text"
+msgstr "Pisanje: smanji veličinu teksta"
+
+msgid "shortcut_writing_larger_text"
+msgstr "Pisanje: povećaj veličinu teksta"
+
+msgid "shortcut_writing_preview_excerpt"
+msgstr "Pisanje: pregledaj izvadak na položaju pokazivača"
+
+msgid "shortcut_highlight_note_bold"
+msgstr "Bilješka o istaknutom tekstu: podebljano"
+
+msgid "shortcut_highlight_note_italic"
+msgstr "Bilješka o istaknutom tekstu: kurziv"
+
+msgid "shortcut_highlight_note_underline"
+msgstr "Bilješka o istaknutom tekstu: podcrtano"
+
+msgid "shortcut_highlight_note_math"
+msgstr "Bilješka o istaknutom tekstu: umetni formulu"
+
+msgid "shortcut_highlight_note_link"
+msgstr "Bilješka o istaknutom tekstu: uredi poveznicu"
+
+msgid "shortcut_google_search_address"
+msgstr "Google pretraživanje: prijeđi na adresnu traku"

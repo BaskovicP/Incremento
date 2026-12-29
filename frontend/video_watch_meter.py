@@ -31,6 +31,7 @@ class VideoWatchMeter:
         *,
         paused: bool | None,
         has_video: bool = True,
+        focused_since: float | None = -math.inf,
     ) -> None:
         key = (str(profile), int(card_id), str(logical_date))
         if key != self._key:
@@ -48,13 +49,13 @@ class VideoWatchMeter:
             return
         active = bool(has_video) and paused is not True
         previous = self._previous
-        if previous is not None and previous[2] and active:
+        if previous is not None and previous[2] and active and focused_since is not None:
             old_position, old_time, _old_active = previous
             elapsed = now - old_time
             progress = current - old_position
-            if 0 < elapsed <= 5 and 0 < progress <= max(2.0, elapsed * 4.0 + 1.0):
+            if old_time >= focused_since and 0 < elapsed <= 5 and 0 < progress <= max(2.0, elapsed * 4.0 + 1.0):
                 self._pending += elapsed
-        self._previous = (current, now, active)
+        self._previous = (current, now, active) if focused_since is not None else None
         if self._pending >= self._flush_after:
             self.flush()
 

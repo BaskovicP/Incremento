@@ -186,10 +186,9 @@ class _WebDockRuntime:
     current_home_url: str | None = None
     profile: object | None = None
     track_window_with_extension: bool = False
-    shortcuts_registered: bool = False
-    shortcuts: list[object] = field(default_factory=list)
     interaction_filter: object | None = None
     snapshot_mode: bool = False
+    snapshot_escape: QShortcut | None = None
     snapshot_origin: QPoint | None = None
     snapshot_shield: object | None = None
     snapshot_overlay: object | None = None
@@ -1005,6 +1004,7 @@ class _WebDockController:
             )
 
         picker = QDialog(mw)
+        picker.setProperty("incrementoButtonHints", True)
         picker.setWindowTitle(t("reader_web_insert_snapshot"))
         picker.setFixedWidth(340)
         layout = QVBoxLayout(picker)
@@ -1489,26 +1489,17 @@ class _WebDockController:
 
         qconnect(add_card_btn.clicked, _open_add_card)
 
-        if not self.runtime.shortcuts_registered:
-            for idx in range(4):
-                for prefix in ("Ctrl", "Meta"):
-                    sc = QShortcut(QKeySequence(f"{prefix}+{idx + 1}"), mw)
-                    sc.setContext(Qt.ShortcutContext.ApplicationShortcut)
-                    sc.activated.connect(
-                        lambda idx=idx: (
-                            self.extract_selection_to_field(idx)
-                            if self.runtime.dock is not None and self.runtime.dock.isVisible()
-                            else None
-                        )
-                    )
-                    self.runtime.shortcuts.append(sc)
-            esc = QShortcut(QKeySequence("Escape"), mw)
-            esc.setContext(Qt.ShortcutContext.ApplicationShortcut)
-            esc.activated.connect(
+        try:
+            from .scoped_shortcuts import bind_reader_extraction
+        except ImportError:
+            from scoped_shortcuts import bind_reader_extraction
+        bind_reader_extraction(view, self.extract_selection_to_field)
+        if self.runtime.snapshot_escape is None:
+            escape = self.runtime.snapshot_escape = QShortcut(QKeySequence("Escape"), mw)
+            escape.setContext(Qt.ShortcutContext.ApplicationShortcut)
+            escape.activated.connect(
                 lambda: _set_web_snapshot_mode(False) if self.runtime.snapshot_mode else None
             )
-            self.runtime.shortcuts.append(esc)
-            self.runtime.shortcuts_registered = True
 
         self.runtime.dock = dock
         self.refresh_bookmark_button()
@@ -3161,6 +3152,7 @@ def _get_add_card_field_names() -> list[str]:
 def _prompt_extract_target_field() -> int:
     field_names = _get_add_card_field_names()
     picker = QDialog(mw)
+    picker.setProperty("incrementoButtonHints", True)
     picker.setWindowTitle(t("reader_web_extract_into_field"))
     picker.setFixedWidth(340)
     layout = QVBoxLayout(picker)

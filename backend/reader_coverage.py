@@ -60,6 +60,8 @@ def subtract_ranges(ranges, excluded):
 
 
 def _ranges(raw):
+    if raw == '[]':
+        return []
     try:
         values = json.loads(raw)
         if not isinstance(values, list) or len(values) > MAX_RANGES:
@@ -96,10 +98,13 @@ def record_coverage(addon_dir, profile, kind, card_id, filename, *, position, st
             if marked:
                 read = merge_ranges([*read, [start, end]])
                 unread = subtract_ranges(unread, [[start, end]])
+        encoded = (json.dumps(viewed), json.dumps(read), json.dumps(unread))
+        if row and encoded == tuple(row):
+            return
         conn.execute('INSERT INTO document_coverage(document_key,kind,filename,position,viewed_json,read_json,unread_json) '
             'VALUES(?,?,?,?,?,?,?) ON CONFLICT(document_key,kind,filename,position) DO UPDATE SET '
             'viewed_json=excluded.viewed_json,read_json=excluded.read_json,unread_json=excluded.unread_json',
-            (identity, kind, filename, position, json.dumps(viewed), json.dumps(read), json.dumps(unread)))
+            (identity, kind, filename, position, *encoded))
 
 
 def coverage_summary(addon_dir, profile, kind, card_id, filename, *, total=None, lengths=(), legacy_read=None, _connection=None):
@@ -136,8 +141,11 @@ def coverage_summary(addon_dir, profile, kind, card_id, filename, *, total=None,
     except (TypeError, ValueError, OverflowError):
         remaining = 0
     viewed_count = marked_count = 0
+    last_position = max(by_position, default=-1)
     for position, (size, weight) in enumerate(zip(sizes, weights)):
-        viewed, read, unread = by_position.get(position, ([], [], []))
+        if not remaining and position > last_position:
+            break
+        viewed, read, unread = by_position.get(position, ((), (), ()))
         prefix = min(weight, remaining)
         remaining -= prefix
         legacy = [[0, round(size * prefix / weight)]] if prefix and weight else []

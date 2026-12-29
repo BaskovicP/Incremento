@@ -136,6 +136,34 @@ def test_apply_rule_now_skips_minimum_cadence_when_card_is_already_sooner():
     fake_sched.set_due_date.assert_not_called()
 
 
+def test_fixed_repeat_apply_now_preserves_effective_factor_when_setting_topic_interval(tmp_path, monkeypatch):
+    import db
+    import topic_scheduler
+
+    addon, profile = str(tmp_path), "Fixture"
+    cards = {cid: SimpleNamespace(id=cid, ivl=5) for cid in (1, 2)}
+    sched = MagicMock()
+    manual_logs = {}
+    sched.set_due_date.side_effect = lambda ids, _days: manual_logs.update({ids[0]: len(manual_logs) + 1})
+    collection = SimpleNamespace(get_card=cards.__getitem__, sched=sched,
+                                 db=SimpleNamespace(scalar=lambda _sql, cid: manual_logs.get(cid)))
+    db.set_topic_schedule(addon, profile, 2, 4.25, 38)
+    monkeypatch.setattr(topic_scheduler, "_resolved_config", lambda config=None: {"default_topic_a_factor": 2.125})
+    monkeypatch.setattr(custom_schedule, "mw", SimpleNamespace(col=collection))
+    monkeypatch.setattr(custom_schedule, "_ADDON_DIR", addon)
+    monkeypatch.setattr(custom_schedule, "_active_profile", lambda: profile)
+    monkeypatch.setattr(custom_schedule, "is_topic_card", lambda card, **_: True)
+    monkeypatch.setattr(custom_schedule, "_MANUAL_TOPIC_EDITS", {})
+    monkeypatch.setattr(custom_schedule, "_MANUAL_TOPIC_REVLOG_TRACKER", custom_schedule.ReviewRevlogTracker())
+
+    for cid, expected_factor in [(1, 2.125), (2, 4.25)]:
+        assert custom_schedule.apply_rule_now_to_card(
+            cid, {"enabled": True, "mode": "fixed_repeat", "interval_value": 5, "interval_unit": "days"},
+        )
+        sched.set_due_date.assert_called_with([cid], "5")
+        assert db.get_topic_schedule_state(addon, profile, cid) == (expected_factor, 5.0, 5)
+
+
 def test_apply_custom_schedule_after_answer_skips_topic_already_handled_by_topic_hook():
     fake_card = SimpleNamespace(id=12, ivl=9)
     fake_sched = MagicMock()
@@ -157,16 +185,15 @@ def test_apply_custom_schedule_after_answer_skips_topic_already_handled_by_topic
         ),
         patch.object(custom_schedule, "is_topic_card", return_value=True),
         patch.object(custom_schedule, "consume_handled_topic_answer", return_value=True),
-        patch.object(custom_schedule, "sync_card_review_interval") as sync_interval,
-        patch.object(custom_schedule, "get_topic_schedule", return_value=(1.8, 9)),
-        patch.object(custom_schedule, "set_topic_schedule") as set_topic_schedule,
+        patch.object(custom_schedule, "_apply_manual_topic_interval") as manual_interval,
+        patch.object(custom_schedule, "commit_custom_schedule_review") as commit_review,
         patch.object(custom_schedule, "_active_profile", return_value="TestProfile"),
     ):
         custom_schedule.apply_custom_schedule_after_answer(None, fake_card, 3)
 
     fake_sched.set_due_date.assert_not_called()
-    sync_interval.assert_not_called()
-    set_topic_schedule.assert_not_called()
+    manual_interval.assert_not_called()
+    commit_review.assert_not_called()
 
 
 def test_apply_custom_schedule_after_answer_one_time_clears_rule():

@@ -206,3 +206,34 @@ def test_reviewer_hides_existing_badge_when_next_card_type_is_disabled(tmp_path)
     assert "var enabled = false;" in scripts[-1]
     assert "badge.remove();" in scripts[-1]
     assert "spacer.remove();" in scripts[-1]
+
+
+def test_unseen_topic_badge_uses_the_configured_factor(tmp_path, monkeypatch):
+    import db
+    import sys
+    import topic_scheduler
+
+    path = Path(__file__).resolve().parents[1] / "__init__.py"
+    function = next(node for node in ast.parse(path.read_text()).body
+                    if isinstance(node, ast.FunctionDef) and node.name == "_sync_reviewer_priority_badge")
+    card = SimpleNamespace(id=42, nid=43, ivl=7)
+    rendered = []
+    monkeypatch.setitem(sys.modules, "badge_test.backend.db", db)
+    monkeypatch.setitem(sys.modules, "badge_test.backend.topic_scheduler", topic_scheduler)
+    state = dict(
+        __name__="badge_test", __package__="badge_test", _ADDON_DIR=str(tmp_path), _active_profile=lambda: "P",
+        mw=SimpleNamespace(col=None, addonManager=None, reviewer=SimpleNamespace(
+            card=card, web=SimpleNamespace(eval=rendered.append))),
+        _load_addon_config=lambda *_: {"default_topic_a_factor": 2.25},
+        _is_topic_card=lambda *_args, **_kw: True, _resolve_topic_card_classifier=lambda _cfg: object(),
+        _is_incremento_card=lambda *_args, **_kw: True,
+        should_show_reviewer_priority_badge=should_show_reviewer_priority_badge,
+        get_priority=lambda *_: 10, configured_priority_lower_is_more_important=lambda _cfg: True,
+        get_custom_schedule_rule=lambda *_: None, _format_custom_schedule_rule=lambda _: "",
+        get_card_browser_media_ref=lambda *_: {}, build_reviewer_priority_badge_js=build_reviewer_priority_badge_js,
+    )
+    exec(compile(ast.Module(body=[function], type_ignores=[]), str(path), "exec"), state)
+
+    state["_sync_reviewer_priority_badge"]()
+    assert '"2.250"' in rendered[-1]
+    assert not db.topic_schedule_exists(str(tmp_path), "P", 42)

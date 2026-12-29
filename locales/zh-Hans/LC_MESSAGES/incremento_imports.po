@@ -1712,3 +1712,27 @@ msgstr "已移除：{count}"
 #: frontend/webpage_snapshot_preview.py frontend/webpage_document_dialog.py
 msgid "imports_webpage_preview_failed"
 msgstr "无法读取预览。请重新捕获网页。"
+
+msgid "reviewer_hover_postpone"
+msgstr "暂时隐藏此主题，不评分。"
+
+msgid "reviewer_hover_skip"
+msgstr "暂时隐藏此卡片，稍后再显示。"
+
+msgid "reviewer_hover_more"
+msgstr "让 Incremento 更频繁地安排此主题"
+
+msgid "reviewer_hover_same"
+msgstr "保持此主题当前的复习频率"
+
+msgid "reviewer_hover_less"
+msgstr "让 Incremento 降低此主题的复习频率"
+
+msgid "reviewer_hover_fail"
+msgstr "记录为重来，并让 Anki 重新安排此卡片"
+
+msgid "reviewer_hover_pass"
+msgstr "记录为良好，并让 Anki 安排下次复习"
+
+msgid "hover_quick_tags"
+msgstr "将已保存的一组标签应用到所选笔记"

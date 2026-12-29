@@ -1563,5 +1563,28 @@
   },
   "offline_snapshot_help": {
     "message": "HTML snimke spremaju cijelu stranicu sa snimljenim izgledom. Opseg sadržaja vrijedi za kopije za čitanje i Markdown."
+  },
+  "hover_help_setting": {
+    "message": "Prikaži opise gumba i prečace pri prelasku pokazivačem"
+  },
+  "hover_help_shortcut": {
+    "message": "$DESCRIPTION$ ($SHORTCUT$)",
+    "placeholders": {
+      "description": {
+        "content": "$1"
+      },
+      "shortcut": {
+        "content": "$2"
+      }
+    }
+  },
+  "hover_help_text_capture": {
+    "message": "Otvori alat za odabir i spremanje teksta s trenutačne stranice"
+  },
+  "hover_help_snapshot_capture": {
+    "message": "Odaberi područje trenutačne stranice koje želiš spremiti kao sliku"
+  },
+  "hover_help_offline_document": {
+    "message": "Izradi karticu u Incrementu s lokalnom kopijom ove stranice za izvanmrežno čitanje"
   }
 }

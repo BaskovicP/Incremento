@@ -112,7 +112,9 @@ export function revealPdfExcerpt(textLayer, wrapper, quote, options) {
     return overlay;
   });
   if (!overlays.length) return null;
-  overlays[0].scrollIntoView({block: 'center', inline: 'nearest', behavior: options?.scrollBehavior || 'smooth'});
+  if (options?.scroll !== false) {
+    overlays[0].scrollIntoView({block: 'center', inline: 'nearest', behavior: options?.scrollBehavior || 'smooth'});
+  }
   if (options?.duration === null) return () => overlays.forEach(overlay => overlay.remove());
   return dismissibleReveal(() => overlays.forEach(overlay => overlay.remove()), options);
 }

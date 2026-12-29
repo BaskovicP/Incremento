@@ -1,4 +1,5 @@
 import { extensionApi as chrome } from "../shared/extensionApi.js";
+import { installCompanionButtonHoverHelp } from "../shared/buttonHoverHelp.js";
 import {
   buildLinkSaveTitleFromCandidates,
   DEFAULT_LINK_SAVE_SETTINGS,
@@ -366,6 +367,7 @@ import { dismissPageToast, showPageToast } from "./toast.js";
       badge.style.display = "none";
     });
     badge.appendChild(close);
+    installCompanionButtonHoverHelp(badge);
 
     document.documentElement.appendChild(badge);
     return badge;
@@ -964,6 +966,7 @@ import { dismissPageToast, showPageToast } from "./toast.js";
     const shell = document.createElement("div");
     shell.className = "shell";
     shadow.appendChild(shell);
+    installCompanionButtonHoverHelp(shell);
 
     browserCaptureUi = { host, shadow, shell };
     return browserCaptureUi;
@@ -1516,6 +1519,7 @@ import { dismissPageToast, showPageToast } from "./toast.js";
     cancelButton.type = "button";
     cancelButton.className = "secondary-btn";
     cancelButton.textContent = t("language_cancel");
+    cancelButton.setAttribute("data-hover-shortcut", "Esc");
     cancelButton.addEventListener("click", () => closeBrowserCaptureUi());
     actions.appendChild(cancelButton);
 
@@ -1846,6 +1850,7 @@ import { dismissPageToast, showPageToast } from "./toast.js";
       cancelButton.type = "button";
       cancelButton.className = "toolbar-btn";
       cancelButton.textContent = t("language_cancel");
+      cancelButton.setAttribute("data-hover-shortcut", "Esc");
       cancelButton.addEventListener("click", () => closeBrowserCaptureUi());
       toolbar.appendChild(cancelButton);
 

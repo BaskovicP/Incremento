@@ -20,6 +20,7 @@ from aqt.qt import (
     QListWidget,
     QListWidgetItem,
     QPlainTextEdit,
+    QSignalBlocker,
     QPushButton,
     QSplitter,
     QTableWidget,
@@ -220,6 +221,7 @@ class SQLiteEditorDialog(QDialog):
         close_row.addWidget(self._close_btn)
         root.addLayout(close_row)
 
+        self.finished.connect(self._close_connection)
         self._open_connection(read_only=True)
         self._refresh_header()
         self._refresh_schema()
@@ -417,8 +419,9 @@ class SQLiteEditorDialog(QDialog):
                 return
             cur = self._conn.execute(sql)
             rows = cur.fetchmany(self._RESULT_LIMIT)
+            truncated = len(rows) == self._RESULT_LIMIT and cur.fetchone() is not None
             self._populate_table_widget(self._result_table, rows)
-            more_note = t('admin_sqlite_editor_truncated') if len(rows) >= self._RESULT_LIMIT else ""
+            more_note = t('admin_sqlite_editor_truncated') if truncated else ""
             self._sql_status.setText(
                 t('admin_sqlite_editor_query_returned_count_row_s_more_note', count=len(rows), more_note=more_note)
             )
@@ -497,6 +500,10 @@ class SQLiteEditorDialog(QDialog):
             self._sql_status.setText(t('admin_sqlite_editor_cell_update_failed_error', error=exc))
             return
         key_info.setdefault("values", {})[column_name] = new_value
+        key_info["where"] = [
+            (name, new_value if name == column_name else value)
+            for name, value in key_info["where"]
+        ]
         self._sql_status.setText(
             t('admin_sqlite_editor_updated_table_column_at_row_row', table=self._current_table, column=column_name, row=self._row_offset + row_index + 1)
         )
@@ -511,10 +518,10 @@ class SQLiteEditorDialog(QDialog):
             f"WHERE {' AND '.join(where_parts)}"
         )
         params = [new_value] + [value for _, value in key_info["where"]]
-        cur = self._conn.execute(sql, params)
-        self._conn.commit()
-        if cur.rowcount == 0:
-            raise RuntimeError(t('admin_sqlite_editor_the_selected_row_could_not_be_matched_for'))
+        with self._conn:
+            cur = self._conn.execute(sql, params)
+            if cur.rowcount == 0:
+                raise RuntimeError(t('admin_sqlite_editor_the_selected_row_could_not_be_matched_for'))
 
     @staticmethod
     def _coerce_cell_value(raw_text: str, declared_type: str, old_value: object) -> object:
@@ -583,40 +590,33 @@ class SQLiteEditorDialog(QDialog):
         *,
         schema_rows: list[sqlite3.Row] | None = None,
     ) -> None:
-        self._suspend_row_update = True
-        self._clear_table_widget(widget)
-        self._row_update_keys = []
-        self._row_column_names = []
-        self._row_column_types = {}
-        if not rows:
-            self._suspend_row_update = False
-            return
-        first = rows[0]
-        all_columns = list(first.keys()) if hasattr(first, "keys") else [str(index) for index in range(len(first))]
-        includes_rowid = "__incremento_rowid" in all_columns
+        all_columns = []
+        if rows:
+            first = rows[0]
+            all_columns = list(first.keys()) if hasattr(first, "keys") else [str(i) for i in range(len(first))]
         columns = [name for name in all_columns if name != "__incremento_rowid"]
-        self._row_column_names = columns
-        if schema_rows:
-            self._row_column_types = {
-                str(col["name"]): str(col["type"] or "")
-                for col in schema_rows
-            }
-        widget.setColumnCount(len(columns))
-        widget.setHorizontalHeaderLabels(columns)
-        widget.setRowCount(len(rows))
-        for row_index, row in enumerate(rows):
-            if schema_rows:
-                self._row_update_keys.append(
-                    self._row_identity_for_table(row, schema_rows, includes_rowid=includes_rowid)
-                )
-            else:
-                self._row_update_keys.append({"where": [], "values": {}})
-            for column_index, column_name in enumerate(columns):
-                try:
-                    value = row[column_name] if hasattr(row, "keys") else row[column_index]
-                except Exception:
-                    value = ""
-                item = QTableWidgetItem("" if value is None else str(value))
-                widget.setItem(row_index, column_index, item)
-        self._suspend_row_update = False
-        self._sync_row_editability()
+
+        if schema_rows is not None:
+            # Only the main table supplies a schema and owns editable row identities.
+            self._row_column_names = columns
+            self._row_column_types = {str(col["name"]): str(col["type"] or "") for col in schema_rows}
+            includes_rowid = "__incremento_rowid" in all_columns
+            self._row_update_keys = [
+                self._row_identity_for_table(row, schema_rows, includes_rowid=includes_rowid)
+                for row in rows
+            ]
+            self._sync_row_editability()
+
+        with QSignalBlocker(widget):
+            self._clear_table_widget(widget)
+            widget.setColumnCount(len(columns))
+            widget.setHorizontalHeaderLabels(columns)
+            widget.setRowCount(len(rows))
+            for row_index, row in enumerate(rows):
+                for column_index, column_name in enumerate(columns):
+                    try:
+                        value = row[column_name] if hasattr(row, "keys") else row[column_index]
+                    except Exception:
+                        value = ""
+                    item = QTableWidgetItem("" if value is None else str(value))
+                    widget.setItem(row_index, column_index, item)

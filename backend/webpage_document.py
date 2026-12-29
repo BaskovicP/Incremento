@@ -12,6 +12,7 @@ import markdown
 
 try:
     from . import markdown_manager
+    from .webpage_math import preserve_markdown_tex_scripts
     from .content_safety import normalize_external_http_url, external_plain_text_to_markdown
     from .network_safety import open_public_http, read_response_limited
     from .webpage_markdown import convert_webpage_html_to_markdown
@@ -21,6 +22,7 @@ try:
     from .webpage_handoff import requires_verification, WebpageVerificationRequired
 except ImportError:
     import markdown_manager
+    from webpage_math import preserve_markdown_tex_scripts
     from content_safety import normalize_external_http_url, external_plain_text_to_markdown
     from network_safety import open_public_http, read_response_limited
     from webpage_markdown import convert_webpage_html_to_markdown
@@ -67,6 +69,8 @@ def prepare_webpage_document(url: str, *, html: str = "", title: str = "", conte
             snapshot.head.append(snapshot.new_tag("meta", attrs={"name": name, "content": value}))
         snapshot_html = html = str(snapshot)
         check()
+    else:
+        html = preserve_markdown_tex_scripts(html)
     return _prepare_captured_content(url, html, title=title, content_scope=content_scope,
         capture_format=capture_format, captured_at=captured_at, check=check, snapshot_html=snapshot_html)
 

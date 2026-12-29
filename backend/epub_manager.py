@@ -46,7 +46,8 @@ try:
         INCREMENTO_CONTENT_ID_FIELD,
     )
     from .note_type_updates import NoteTypeSpec, ensure_note_type
-    from .scheduler_config import build_ready_filter, load_scheduler_config
+    from .document_library import due_document_extracts
+    from .scheduler_config import load_scheduler_config
     from .statistics import _effective_date
 except ImportError:
     from content_safety import (  # type: ignore
@@ -73,7 +74,8 @@ except ImportError:
         INCREMENTO_CONTENT_ID_FIELD,
     )
     from note_type_updates import NoteTypeSpec, ensure_note_type  # type: ignore
-    from scheduler_config import build_ready_filter, load_scheduler_config  # type: ignore
+    from document_library import due_document_extracts
+    from scheduler_config import load_scheduler_config  # type: ignore
     from statistics import _effective_date  # type: ignore
 
 
@@ -1226,11 +1228,6 @@ def save_epub_due_review_prompt_settings(
     return get_epub_due_review_prompt_settings(addon_dir, profile, card_id)
 
 
-def _plain_first_field(value: str) -> str:
-    text = re.sub(r"<[^>]+>", "", str(value or ""))
-    return " ".join(text.split()).strip()
-
-
 def get_due_epub_source_cards(
     addon_dir: str,
     profile: str,
@@ -1246,79 +1243,7 @@ def get_due_epub_source_cards(
         int(epub_card_id),
         max_section,
     )
-    if not source_rows:
-        return []
-
-    source_by_note: dict[int, dict] = {}
-    for row in source_rows:
-        note_id = int(row.get("note_id", 0) or 0)
-        if note_id <= 0 or note_id in source_by_note:
-            continue
-        source_by_note[note_id] = {
-            "section_index": int(row.get("section_index", 0) or 0),
-            "excerpt": str(row.get("excerpt") or "").strip(),
-        }
-    if not source_by_note:
-        return []
-
-    if col is None:
-        from aqt import mw
-
-        col = mw.col
-
-    note_ids = sorted(source_by_note)
-    note_query = " OR ".join(f"nid:{nid}" for nid in note_ids)
-    ready_filter = build_ready_filter(
-        include_new=False,
-        include_learning=True,
-        include_due=True,
-    )
-    try:
-        due_card_ids = list(col.find_cards(f"({note_query}) {ready_filter}"))
-    except Exception:
-        return []
-
-    rows: list[dict] = []
-    for card_id in due_card_ids:
-        try:
-            card = col.get_card(int(card_id))
-            note = col.get_note(card.nid)
-        except Exception:
-            continue
-        if card is None or note is None:
-            continue
-        source = source_by_note.get(int(getattr(card, "nid", 0) or 0))
-        if not source:
-            continue
-        fields = getattr(note, "fields", []) or []
-        title = _plain_first_field(fields[0] if fields else f"Card {card.id}") or f"Card {card.id}"
-        queue = int(getattr(card, "queue", 0) or 0)
-        due_value = getattr(card, "due", 0)
-        try:
-            due_value = int(due_value or 0)
-        except Exception:
-            due_value = 0
-        rows.append(
-            {
-                "card_id": int(card.id),
-                "note_id": int(card.nid),
-                "section_index": int(source["section_index"]),
-                "title": title,
-                "excerpt": str(source["excerpt"] or ""),
-                "queue": queue,
-                "due": due_value,
-                "due_state": "learning" if queue in {1, 3} else "due",
-            }
-        )
-
-    rows.sort(
-        key=lambda row: (
-            int(row["section_index"]),
-            int(row["due"]),
-            int(row["card_id"]),
-        )
-    )
-    return rows
+    return due_document_extracts(col, source_rows, "section_index")
 
 
 def get_epub_daily_limit_status(

@@ -11,7 +11,7 @@ def snapshot():
     return {'version': 1, 'state': base64.b64encode(b'Qt layout').decode(),
             'geometry': base64.b64encode(b'Qt geometry').decode(), 'panes': [
                 {'name': 'incremento_pdf_dock', 'kind': 'pdf', 'card_id': 42,
-                 'focused': True, 'page': 17, 'zoom': 1.5, 'scroll': .3,
+                 'focused': True, 'zoom': 1.5,
                  'controls': {'collapsed': False, 'groups': {'reading': False}}},
                 {'name': 'incremento_writing_dock', 'kind': 'writing', 'card_id': 71,
                  'controls': {'preview': False, 'wrap': True}}]}
@@ -29,6 +29,22 @@ def test_named_workspaces_survive_config_round_trip_without_crossing_profiles():
     assert saved_workspaces(normalized, 'A') == {'Reading': snapshot()}
     assert saved_workspaces(normalized, 'missing') == {}
     assert normalized['future_setting'] == {'keep': True}
+
+
+def test_legacy_named_pdf_layouts_drop_page_overrides_but_session_checkpoints_keep_them():
+    raw = snapshot()
+    position = {'page': 17, 'scroll': .3, 'resume_position': True}
+    raw['panes'][0].update(position)
+    raw['panes'].append({'name': 'incremento_pdf_reference_saved_2', 'kind': 'pdf_reference',
+                         'card_id': 43, 'zoom': 1.25, **position})
+    normalized = config_service.normalize_config({
+        'workspace_layouts': {'A': {'Reading': raw}}, 'workspace_last_sessions': {'A': raw},
+    })
+    panes = normalized['workspace_layouts']['A']['Reading']['panes']
+    assert panes[0] == snapshot()['panes'][0]
+    assert panes[2] == {'name': 'incremento_pdf_reference_saved_2', 'kind': 'pdf_reference',
+                        'card_id': 43, 'zoom': 1.25}
+    assert normalized['workspace_last_sessions']['A'] == raw
 
 
 @pytest.mark.parametrize('change', [

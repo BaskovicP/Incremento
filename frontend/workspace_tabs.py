@@ -206,6 +206,7 @@ class WorkspaceTabs(QObject):
             return
         context = (self.manager._profile(), self.manager._generation)
         dialog = QDialog(self.manager.main)
+        dialog.setProperty("incrementoButtonHints", True)
         dialog.setWindowTitle(t('workspace_switch_tabs'))
         dialog.resize(520, 360)
         layout = QVBoxLayout(dialog)
@@ -311,6 +312,14 @@ class WorkspaceTabs(QObject):
                         and (sip.isdeleted(watched) or watched.isHidden())):
                     self._closed.append((profile, entry))
             QTimer.singleShot(0, retired)
+            capture_pdf_scroll = getattr(watched, '_capture_pdf_scroll', None)
+            if entry['kind'] == 'pdf' and callable(capture_pdf_scroll):
+                def captured(location):
+                    if (location and profile == self.manager._profile() == location['profile']
+                            and generation == self._history_generation
+                            and location['card_id'] == entry['card_id']):
+                        entry.update(page=location['page'], scroll=location['scroll_ratio'], zoom=location['zoom'])
+                capture_pdf_scroll(captured)
         return False
 
     def details(self, dock):
@@ -461,6 +470,7 @@ class WorkspaceTabs(QObject):
     def resize(self, dock):
         context = (self.manager._profile(), self.manager._generation)
         dialog = QDialog(self.manager.main)
+        dialog.setProperty("incrementoButtonHints", True)
         dialog.setWindowTitle(t('workspace_resize_tabs'))
         layout = QFormLayout(dialog)
         help_text = QLabel(t('workspace_tab_size_help'))
@@ -586,6 +596,7 @@ class WorkspaceTabs(QObject):
                 if owned and bar.tabsClosable():
                     bar.setTabsClosable(False)
                 if owned:
+                    bar.setProperty('incrementoButtonHints', False)
                     if bar.styleSheet() != bar._workspace_original_style:
                         bar.setStyleSheet(bar._workspace_original_style)
                     bar._workspace_colors.active = False
@@ -609,6 +620,8 @@ class WorkspaceTabs(QObject):
                 bar.tabBarClicked.connect(lambda index, b=bar: self._clicked(b, index))
                 bar._workspace_original_style = getattr(bar, '_workspace_original_style', bar.styleSheet())
                 bar._workspace_colors = _TabColors(self, bar)
+            if not bar.property('incrementoButtonHints'):
+                bar.setProperty('incrementoButtonHints', True)
             if not bar.tabsClosable():
                 bar.setTabsClosable(True)
             bar.setMovable(True)

@@ -57,6 +57,7 @@ try:
         build_ready_filter,
     )
     from ..backend.scheduler_preview import compute_expected_mix
+    from ..backend.reading_plan import reading_plan_from_config
     from ..backend.session_selection import incremento_session_deck_name, select_session_cards
     from ..backend.pdf_manager import (
         PDF_NOTE_TYPE,
@@ -76,6 +77,7 @@ try:
 except ImportError:
     import cards as _card_utils
     from config_service import DOCUMENT_MIX_VERSION, configured_day_end_time, load_addon_config, normalize_document_mix, save_addon_config  # type: ignore
+    from reading_plan import reading_plan_from_config  # type: ignore
     from scheduler_config import (
         MAX_SESSION_CARD_COUNT,
         SchedulerConfig,
@@ -411,6 +413,7 @@ class _LiveSchedulerPreviewDialog(QDialog):
 
         self._summary_lbl = QLabel(t("session_live_preview_refresh_hint"))
         self._summary_lbl.setWordWrap(True)
+        self._summary_lbl.setTextFormat(Qt.TextFormat.PlainText)
         self._summary_lbl.setStyleSheet("color: gray;")
         root.addWidget(self._summary_lbl)
 
@@ -657,7 +660,8 @@ class _LiveSchedulerPreviewDialog(QDialog):
             return t("common_none")
         return ", ".join(f"{k}: {v}" for k, v in sorted(counts.items(), key=lambda x: x[0]))
 
-    def _update_summary(self, selected_ids: list[int], picked_meta: dict[int, dict], target: int) -> None:
+    def _update_summary(self, selected_ids: list[int], picked_meta: dict[int, dict], target: int,
+                        reading_plan_status: str = "") -> None:
         type_labels = {kind: t(message_id) for kind, message_id in _PREVIEW_CONTENT_COLUMNS}
         type_counts = {label: 0 for label in type_labels.values()}
         mode_counts: dict[str, int] = {}
@@ -680,11 +684,10 @@ class _LiveSchedulerPreviewDialog(QDialog):
         if prioritized_count:
             status += " " + t("session_preview_ordered", count=prioritized_count)
 
-        self._summary_lbl.setText(
-            t("session_preview_counts", status=status,
-              types=self._fmt_counts(type_counts), modes=self._fmt_counts(mode_counts),
-              tags=self._fmt_counts(tag_counts))
-        )
+        summary = t("session_preview_counts", status=status,
+                    types=self._fmt_counts(type_counts), modes=self._fmt_counts(mode_counts),
+                    tags=self._fmt_counts(tag_counts))
+        self._summary_lbl.setText(f"{summary}\n{reading_plan_status}" if reading_plan_status else summary)
 
     def _show_entry(self, entry: dict) -> None:
         parts = [
@@ -855,7 +858,8 @@ class _LiveSchedulerPreviewDialog(QDialog):
 
     def _render_result(self, cache: dict, entries: list[dict]) -> None:
         try:
-            self._update_summary(cache["selected_ids"], cache["picked_meta"], self._owner._count_spin.value())
+            self._update_summary(cache["selected_ids"], cache["picked_meta"], self._owner._count_spin.value(),
+                                 cache.get("reading_plan_status", ""))
             self._table.setSortingEnabled(False)
             self._table.setRowCount(0)
             self._entries = entries
@@ -1719,6 +1723,7 @@ class SchedulerConfigDialog(QDialog):
         layout.addWidget(self._expected_mix_lbl)
 
         self._expected_counts_lbl = QLabel("")
+        self._expected_counts_lbl.setTextFormat(Qt.TextFormat.PlainText)
         self._expected_counts_lbl.setWordWrap(True)
         self._expected_counts_lbl.setStyleSheet("color: gray; font-size: small;")
         layout.addWidget(self._expected_counts_lbl)
@@ -2816,6 +2821,7 @@ class SchedulerConfigDialog(QDialog):
             row_layout.addWidget(order_edit)
             row_layout.addSpacing(6)
             remove_btn = QPushButton("✕")
+            remove_btn.setAccessibleName(t("hover_remove_tag_group"))
             remove_btn.setFixedWidth(28)
             remove_btn.setStyleSheet(
                 "QPushButton { color: #e05050; font-weight: bold; }"
@@ -3413,6 +3419,7 @@ class SchedulerConfigDialog(QDialog):
 
     def _stop_mix_preview(self, *_args) -> None:
         self._mix_preview_closed = True
+        self._funnel.set_on_changed(None)
         self._mix_preview_generation += 1
         self._mix_preview_timer.stop()
         self._preview_refresh_timer.stop()
@@ -3433,10 +3440,9 @@ class SchedulerConfigDialog(QDialog):
         cached_entries = copy.deepcopy(self._live_preview_entries) if cached is not None else None
         include_entries = self._preview_details_requested
         branch_scope = copy.deepcopy(self._branch_scope)
-        topic_classifier = _card_utils.resolve_topic_card_classifier(
-            copy.deepcopy(load_addon_config(mw.addonManager, _ADDON_PKG)),
-            scheduler_config=cfg,
-        )
+        addon_config = copy.deepcopy(load_addon_config(mw.addonManager, _ADDON_PKG))
+        topic_classifier = _card_utils.resolve_topic_card_classifier(addon_config, scheduler_config=cfg)
+        reading_plan = reading_plan_from_config(addon_config, profile)
         self._mix_preview_running = True
 
         def select(col):
@@ -3453,8 +3459,19 @@ class SchedulerConfigDialog(QDialog):
                     cfg, _ADDON_DIR, col=col, profile=profile,
                     branch_scope=branch_scope, topic_classifier=topic_classifier,
                     session_deck_name=session_deck_name,
+                    reading_plan=reading_plan,
                 )
                 cache = _session_preview_data(result)
+                pending = getattr(result, "reading_plan_pending", ())
+                if len(pending) > 1:
+                    titles = []
+                    for cid in pending[:2]:
+                        fields = dict(col.get_card(cid).note().items())
+                        title = fields.get("Title") or next(iter(fields.values()), "")
+                        titles.append(_compact_text(title) or str(cid))
+                    prerequisite, book = titles
+                    cache["reading_plan_status"] = t("session_preview_reading_plan_waiting",
+                                                     title=book, prerequisite=prerequisite)
             entries = cached_entries
             if include_entries and entries is None:
                 entries = _LiveSchedulerPreviewDialog._build_entries(
@@ -3466,7 +3483,8 @@ class SchedulerConfigDialog(QDialog):
             self._mix_preview_running = False
             if self._mix_preview_closed or profile != _active_profile() or mw.col is not collection:
                 return False
-            if generation != self._mix_preview_generation:
+            if (generation != self._mix_preview_generation
+                    or reading_plan != reading_plan_from_config(load_addon_config(mw.addonManager, _ADDON_PKG), profile)):
                 self._mix_preview_timer.start()
                 return False
             return True
@@ -3481,6 +3499,8 @@ class SchedulerConfigDialog(QDialog):
             status = t("session_preview_scheduled", count=len(selected_ids), target=cfg.session_card_count)
             if len(selected_ids) < cfg.session_card_count:
                 status += " " + t("session_preview_limited")
+            if plan_status := cache.get("reading_plan_status"):
+                status += f"\n{plan_status}"
             self._expected_counts_lbl.setText(status)
             self._update_tag_content_heatmap(selected_ids, picked_meta)
             if self._live_preview_dialog is not None:
@@ -3547,7 +3567,10 @@ class SchedulerConfigDialog(QDialog):
         }
 
     def _selection_signature(self) -> str:
-        return json.dumps(self._selection_signature_payload(), sort_keys=True, ensure_ascii=True)
+        payload = self._selection_signature_payload()
+        config = load_addon_config(mw.addonManager, _ADDON_PKG)
+        payload["reading_plan"] = reading_plan_from_config(config, _active_profile()).record()
+        return json.dumps(payload, sort_keys=True, ensure_ascii=True)
 
     def _cache_live_preview_result(self, result) -> None:
         self._live_preview_cache = _session_preview_data(result)
@@ -3735,40 +3758,47 @@ class SchedulerConfigDialog(QDialog):
         box.button(QMessageBox.StandardButton.No).setText(t("session_no"))
         return box.exec()
 
-    def _delete_daily(self) -> None:
-        if not self._confirm(t("session_delete_today_title"),
-                             t("session_delete_today_message")):
+    def _delete_statistics(
+        self, title, question, success, delete=None, *args, clear_session=False,
+    ) -> None:
+        profile, collection = _active_profile(), mw.col
+        if collection is None or not self._confirm(title, question):
             return
-        delete_daily_stats(
-            _ADDON_DIR,
-            _active_profile(),
-            self._get_day_end_time(),
+        if profile != _active_profile() or collection is not mw.col:
+            return
+        try:
+            if delete is not None:
+                delete(_ADDON_DIR, profile, *args)
+            if clear_session and self._on_clear_session:
+                self._on_clear_session()
+        except Exception as exc:
+            QMessageBox.warning(self, title, t("backend_activity_failed_detail", error=exc))
+            return
+        showInfo(success)
+
+    def _delete_daily(self) -> None:
+        self._delete_statistics(
+            t("session_delete_today_title"), t("session_delete_today_message"),
+            t("session_statistics_today_deleted"), delete_daily_stats, self._get_day_end_time(),
         )
-        showInfo(t("session_statistics_today_deleted"))
 
     def _delete_session(self) -> None:
-        if not self._confirm(t("session_delete_session_title"),
-                             t("session_delete_session_message")):
-            return
-        if self._on_clear_session:
-            self._on_clear_session()
-        showInfo(t("session_statistics_session_cleared"))
+        self._delete_statistics(
+            t("session_delete_session_title"), t("session_delete_session_message"),
+            t("session_statistics_session_cleared"), clear_session=True,
+        )
 
     def _delete_lifetime(self) -> None:
-        if not self._confirm(t("session_delete_all_time_title"),
-                             t("session_delete_all_time_message")):
-            return
-        delete_lifetime_stats(_ADDON_DIR, _active_profile())
-        showInfo(t("session_statistics_all_time_deleted"))
+        self._delete_statistics(
+            t("session_delete_all_time_title"), t("session_delete_all_time_message"),
+            t("session_statistics_all_time_deleted"), delete_lifetime_stats,
+        )
 
     def _delete_all(self) -> None:
-        if not self._confirm(t("session_delete_history_title"),
-                             t("session_delete_history_message")):
-            return
-        delete_all_stats(_ADDON_DIR, _active_profile())
-        if self._on_clear_session:
-            self._on_clear_session()
-        showInfo(t("session_statistics_history_deleted"))
+        self._delete_statistics(
+            t("session_delete_history_title"), t("session_delete_history_message"),
+            t("session_statistics_history_deleted"), delete_all_stats, clear_session=True,
+        )
 
     def _export_json(self) -> None:
         raw = export_stats_data(

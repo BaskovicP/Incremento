@@ -1,5 +1,7 @@
 """Latest-request scheduling must never publish obsolete UI data."""
 
+from weakref import ref
+
 from frontend.latest_query import LatestQuery
 
 
@@ -66,3 +68,48 @@ def test_current_failure_is_reported_and_a_later_request_can_run():
     assert failures == [("bad", "unavailable")]
     runner.submit("retry")
     assert len(dispatched) == 2
+
+
+def test_close_releases_owner_while_a_cancelled_worker_can_still_answer():
+    workers, shown = [], []
+
+    class Dialog:
+        def dispatch(self, *callbacks):
+            workers.append(callbacks)
+
+        def accepts(self, request):
+            return True
+
+        def render(self, request, value):
+            shown.append(value)
+
+    dialog = Dialog()
+    owner = ref(dialog)
+    dialog.query = LatestQuery(dispatch=dialog.dispatch, accept=dialog.accepts,
+                               success=dialog.render, failure=dialog.render, progress=dialog.render)
+    dialog.query.submit("active")
+    dialog.query.submit("pending")
+    dialog.query.close()
+    del dialog
+
+    assert owner() is None
+    (ticket, completed, failed, progress), = workers
+    assert ticket.cancel.is_set() and ticket.payload == "active"
+    progress("late")
+    failed(ValueError("late failure"))
+    completed("duplicate completion")
+    assert shown == [] and len(workers) == 1
+
+
+def test_close_drops_unclaimed_payload_when_dispatch_never_calls_back():
+    class Request:
+        pass
+
+    runner = LatestQuery(dispatch=lambda *_args: None, success=lambda *_args: None,
+                         failure=lambda *_args: None)
+    request = Request()
+    payload = ref(request)
+    runner.submit(request)
+    del request
+    runner.close()
+    assert payload() is None

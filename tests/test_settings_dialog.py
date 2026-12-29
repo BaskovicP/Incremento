@@ -7,6 +7,15 @@ from unittest.mock import Mock
 import pytest
 
 
+def test_button_hover_help_is_editable_and_restores_the_saved_preference():
+    dialog = IncrementoSettingsDialog({})
+    assert dialog.button_hover_help is True
+    dialog = IncrementoSettingsDialog({}, current_button_hover_help=False)
+    assert dialog.button_hover_help is False
+    dialog._button_hover_help_cb.setChecked(True)
+    assert dialog.button_hover_help is True
+
+
 def test_tab_restore_setting_and_navigation_shortcuts_share_normal_settings_validation():
     dialog = IncrementoSettingsDialog({})
     assert dialog.workspace_restore_last_session is True
@@ -14,10 +23,9 @@ def test_tab_restore_setting_and_navigation_shortcuts_share_normal_settings_vali
     assert dialog.workspace_restore_last_session is False
     restored = IncrementoSettingsDialog({}, current_workspace_restore_last_session=False)
     assert restored.workspace_restore_last_session is False
-    from frontend.shortcut_conflicts import find_shortcut_conflicts
     defaults = default_shortcuts()
     assert len([key for key in defaults if key.startswith('workspace_')]) == 14
-    assert not find_shortcut_conflicts(defaults)
+    assert not dialog._shortcut_conflicts()
 
 
 def test_mcp_settings_default_off_and_restore_both_permissions():
@@ -553,6 +561,8 @@ def test_settings_cutoff_changes_only_on_ok_and_preserves_presets(accepted, save
         "study_workspace_enabled": False,
         "bookshelf_caption_fields": ['tags'],
         "bookshelf_reading_queue_by_profile": {'A': [1, 2]},
+        "bookshelf_list_order_by_profile": {'A': [5, 6], 'B': [3, 1]},
+        "bookshelf_selected_list_by_profile": {'A': 5, 'B': 3},
         "reader_default_highlight_color_by_profile": {'A': 'yellow', 'B': 'purple'},
     })
     original = copy.deepcopy(saved)
@@ -565,11 +575,14 @@ def test_settings_cutoff_changes_only_on_ok_and_preserves_presets(accepted, save
 
     def open_dialog(shortcuts, **kwargs):
         # A background side pane can change its own controls while Settings is open.
+        saved['pdf_toolbar_by_profile'] = {'A': {'active': True, 'items': ['search']}}
         saved['pdf_controls_collapsed_by_profile'] = {'A': {'main': False, 'side': True}}
         saved['epub_controls_collapsed_by_profile'] = {'A': {'main': False}}
         saved['bookshelf_caption_fields'] = ['reason']
         saved['bookshelf_sort_by_profile'] = {'A': {'mode': 'priority', 'reverse': True, 'random_seed': 0}}
         saved['bookshelf_reading_queue_by_profile'] = {'A': [2, 1]}
+        saved['bookshelf_list_order_by_profile']['A'] = [6, 5]
+        saved['bookshelf_selected_list_by_profile']['A'] = 6
         saved['reader_default_highlight_color_by_profile']['A'] = '#abcdef'
         saved['pdf_link_preview_size_by_profile'] = {'A': {'width': 760, 'height': 500}}
         saved['study_layout_by_profile'] = {'A': {'book': {'focus': True, 'horizontal': .65}}}
@@ -582,6 +595,7 @@ def test_settings_cutoff_changes_only_on_ok_and_preserves_presets(accepted, save
         assert kwargs["current_day_end_time"] == "05:30"
         assert kwargs["current_pdf_focus_mode"] is True
         assert kwargs["current_epub_focus_mode"] is True
+        assert kwargs["current_button_hover_help"] is True
         assert kwargs['current_study_workspace_enabled'] is False
         assert kwargs['current_reader_default_highlight_color'] == 'yellow'
         assert kwargs['current_bookshelf_caption_fields'] == ['tags']
@@ -598,6 +612,7 @@ def test_settings_cutoff_changes_only_on_ok_and_preserves_presets(accepted, save
             combo.setCurrentIndex(combo.findData('green'))
         dialog._pdf_focus_mode_cb.setChecked(False)
         dialog._epub_focus_mode_cb.setChecked(False)
+        dialog._button_hover_help_cb.setChecked(False)
         dialog._day_end_edit.setTime(_Time(0, 0))
         dialog._companion_browser_combo.setCurrentIndex(1)
         dialog._web_search_engine_combo.setCurrentIndex(1)
@@ -621,10 +636,13 @@ def test_settings_cutoff_changes_only_on_ok_and_preserves_presets(accepted, save
     exec(compile(ast.Module(body=[helper, function], type_ignores=[]), str(path), "exec"), namespace)
     namespace["openSettingsFunction"]()
 
-    assert saved == {**original, 'pdf_controls_collapsed_by_profile': {'A': {'main': False, 'side': True}},
+    assert saved == {**original, 'pdf_toolbar_by_profile': {'A': {'active': True, 'items': ['search']}},
+                     'pdf_controls_collapsed_by_profile': {'A': {'main': False, 'side': True}},
                      'bookshelf_caption_fields': ['reason'],
                      'bookshelf_sort_by_profile': {'A': {'mode': 'priority', 'reverse': True, 'random_seed': 0}},
                      'bookshelf_reading_queue_by_profile': {'A': [2, 1]},
+                     'bookshelf_list_order_by_profile': {'A': [6, 5], 'B': [3, 1]},
+                     'bookshelf_selected_list_by_profile': {'A': 6, 'B': 3},
                      'pdf_link_preview_size_by_profile': {'A': {'width': 760, 'height': 500}},
                      'reader_default_highlight_color_by_profile': {'A': '#abcdef', 'B': 'purple'},
                      'epub_controls_collapsed_by_profile': {'A': {'main': False}},
@@ -639,10 +657,16 @@ def test_settings_cutoff_changes_only_on_ok_and_preserves_presets(accepted, save
         assert stored["search_remember_logins"] is True
         assert stored["pdf_focus_mode"] is False
         assert stored["epub_focus_mode"] is False
+        assert stored["button_hover_help"] is False
+        namespace['_pdf_dock_mod'].apply_pdf_button_hints.assert_called_once_with(stored)
+        namespace['_epub_dock_mod'].apply_epub_button_hints.assert_called_once_with(stored)
+        namespace['_refresh_open_editor_button_hints'].assert_called_once_with(False)
         assert stored['bookshelf_caption_fields'] == (
             ['read_progress', 'cards_created', 'page_count'] if edit_bookshelf_display else ['reason'])
         assert stored['bookshelf_sort_by_profile'] == saved['bookshelf_sort_by_profile']
         assert stored['bookshelf_reading_queue_by_profile'] == {'A': [2, 1]}
+        assert stored['bookshelf_list_order_by_profile'] == {'A': [6, 5], 'B': [3, 1]}
+        assert stored['bookshelf_selected_list_by_profile'] == {'A': 6, 'B': 3}
         assert stored['study_workspace_enabled'] is True
         namespace['_study_workspace_mod'].apply_settings.assert_called_once_with(stored)
         assert stored['reader_default_highlight_color_by_profile'] == {
@@ -1233,7 +1257,7 @@ class TestIncrementoSettingsDialogReviewerButtons:
         assert 'visibility.update(dlg.reviewer_button_visibility)' in body
         assert 'cfg["reviewer_button_visibility"] = visibility' in body
         assert 'cfg["reviewer_button_group_visible"] = dlg.reviewer_button_group_visible' in body
-        assert "_sync_reviewer_button_visibility(mw.reviewer)" in body
+        assert "_sync_reviewer_extract_button(mw.reviewer)" in body
         assert "current_reviewer_parent_context_enabled=configured_reviewer_parent_context_enabled(cfg)" in body
         assert 'cfg["reviewer_parent_context_enabled"] = dlg.reviewer_parent_context_enabled' in body
         assert body.index("_save_settings_with_language_pack(cfg, dlg.pending_language_pack, settings_profile)") < body.index("_reviewer_parent_context_mod.reviewer_shown()")
@@ -1385,6 +1409,37 @@ class TestIncrementoSettingsDialogTopicsDeckCreation:
 
 
 class TestIncrementoSettingsDialogShortcuts:
+    @pytest.mark.parametrize(('action_id', 'default'), [
+        ('browser_quick_tags', 'Ctrl+T'),
+        ('reader_extract_field_1', 'Ctrl+1'),
+        ('reader_extract_field_4', 'Ctrl+4'),
+        ('reader_highlight_selection', 'Alt+H'),
+        ('epub_snapshot_selection', 'Alt+S'),
+        ('epub_text_larger', 'Ctrl+='),
+        ('writing_insert_link', 'Ctrl+K'),
+        ('highlight_note_math', 'Ctrl+M, M'),
+        ('quick_open_first', 'Ctrl+F'),
+        ('add_audio', ''),
+    ])
+    def test_missing_action_accepts_a_new_key_clear_and_restore(self, action_id, default):
+        dialog = IncrementoSettingsDialog({action_id: 'Shift+F8'})
+        assert dialog.shortcuts_map[action_id] == 'Shift+F8'
+        dialog._editors[action_id].clear()
+        assert dialog.shortcuts_map[action_id] == ''
+        dialog._restore_defaults()
+        assert dialog.shortcuts_map[action_id] == default
+
+    @pytest.mark.parametrize("key", ["Ctrl+1", "Meta+1", "Ctrl+F"])
+    def test_rejects_rebinding_two_actions_in_the_same_reader_to_one_key(self, key):
+        dialog = IncrementoSettingsDialog({'epub_snapshot_selection': key})
+        assert dialog._accept_if_shortcuts_valid() is False
+        assert key.lower() in dialog._shortcut_conflict_label.text.lower()
+
+    def test_rejects_a_sequence_that_starts_with_an_existing_single_key_shortcut(self):
+        dialog = IncrementoSettingsDialog({'writing_insert_link': 'Ctrl+K, I'})
+        assert dialog._accept_if_shortcuts_valid() is False
+        assert 'ctrl+k' in dialog._shortcut_conflict_label.text.lower()
+
     def test_document_contents_has_a_configurable_default_shortcut(self):
         assert default_shortcuts()["document_contents"] == "Ctrl+Alt+T"
         assert resolved_runtime_shortcuts({"document_contents": "Alt+C"})["document_contents"] == "Alt+C"

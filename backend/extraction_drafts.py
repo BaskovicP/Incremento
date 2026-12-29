@@ -58,7 +58,7 @@ def _bounded_json(value, *, depth: int = 0):
     if isinstance(value, (list, tuple)):
         return [
             _bounded_json(item, depth=depth + 1)
-            for item in list(value)[:_MAX_CONTAINER_ITEMS]
+            for item in value[:_MAX_CONTAINER_ITEMS]
         ]
     return str(value)[:_MAX_TEXT_CHARS]
 
@@ -68,25 +68,29 @@ def normalize_extraction_draft(
     *,
     now: float | None = None,
 ) -> dict | None:
-    raw = dict(draft or {})
-    try:
-        version = int(raw.get("version", _DRAFT_VERSION) or _DRAFT_VERSION)
-    except Exception:
-        return None
-    if version != _DRAFT_VERSION:
+    raw = draft
+    if not isinstance(raw, Mapping) or str(raw.get("version", _DRAFT_VERSION)) != str(_DRAFT_VERSION):
         return None
 
-    fields = [
-        str(value or "")[:_MAX_FIELD_CHARS]
-        for value in list(raw.get("fields") or [])[:_MAX_FIELDS]
-    ]
+    raw_fields = raw.get("fields")
+    raw_tags = raw.get("tags", [])
+    options = raw.get("extract_options", {})
+    context = raw.get("extract_context", {})
+    if not isinstance(raw_fields, (list, tuple)) or not isinstance(raw_tags, (list, tuple)):
+        return None
+    if not isinstance(options, Mapping) or not isinstance(context, Mapping):
+        return None
+    raw_fields, raw_tags = raw_fields[:_MAX_FIELDS], raw_tags[:_MAX_TAGS]
+    if not all(isinstance(value, str) for value in (*raw_fields, *raw_tags)):
+        return None
+    fields = [value[:_MAX_FIELD_CHARS] for value in raw_fields]
     if not fields or not any(value.strip() for value in fields):
         return None
 
     tags: list[str] = []
     seen_tags: set[str] = set()
-    for value in list(raw.get("tags") or [])[:_MAX_TAGS]:
-        tag = str(value or "").strip()[:_MAX_TAG_CHARS]
+    for value in raw_tags:
+        tag = value.strip()[:_MAX_TAG_CHARS]
         key = tag.casefold()
         if tag and key not in seen_tags:
             seen_tags.add(key)
@@ -110,8 +114,8 @@ def normalize_extraction_draft(
         "deck": str(raw.get("deck") or "").strip()[:200],
         "fields": fields,
         "tags": tags,
-        "extract_options": _bounded_json(dict(raw.get("extract_options") or {})),
-        "extract_context": _bounded_json(dict(raw.get("extract_context") or {})),
+        "extract_options": _bounded_json(options),
+        "extract_context": _bounded_json(context),
     }
 
 
@@ -168,8 +172,12 @@ def load_extraction_draft(addon_dir: str, profile: str) -> dict | None:
     try:
         if path.is_symlink() or not path.is_file() or path.stat().st_size > _MAX_FILE_BYTES:
             return None
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError):
+        with path.open("rb") as handle:
+            data = handle.read(_MAX_FILE_BYTES + 1)
+        if len(data) > _MAX_FILE_BYTES:
+            return None
+        payload = json.loads(data.decode("utf-8"))
+    except (OSError, ValueError, RecursionError):
         return None
     if not isinstance(payload, Mapping):
         return None

@@ -101,12 +101,14 @@ class _CurrentDocumentSearchDialog(QDialog):
             from document_query import DocumentQuery
             from paths import get_active_profile
         profile, collection = get_active_profile(), mw.col
+        self._is_current = lambda: (
+            profile == get_active_profile() and collection is mw.col
+            and (request_is_current is None or request_is_current())
+        )
         self._jobs = DocumentQuery(self,
             read=lambda captured, cid, query, cancel: list(self._search_hits_fn(query, cancel=cancel) or []),
             publish=lambda request, hits: self._render_hits(hits),
-            current=lambda request: (request["profile"] == get_active_profile() and collection is mw.col
-                and request["query"] == self._search.text().strip()
-                and (request_is_current is None or request_is_current())))
+            current=lambda request: self._is_current() and request["query"] == self._search.text().strip())
         self._profile = profile
         self._result_generation = 0
         self.finished.connect(self._jobs.close)
@@ -162,7 +164,7 @@ class _CurrentDocumentSearchDialog(QDialog):
             item = QListWidgetItem(_document_hit_summary(self._document_kind, hit))
             item.setData(Qt.ItemDataRole.UserRole, index)
             self._results.addItem(item)
-        build_in_batches(enumerate(hits), render, valid=lambda: generation == self._result_generation,
+        build_in_batches(enumerate(hits), render, valid=lambda: generation == self._result_generation and self._is_current(),
                          done=lambda: self._results.setCurrentRow(0))
 
     def _open_first_hit(self) -> None:
@@ -173,6 +175,8 @@ class _CurrentDocumentSearchDialog(QDialog):
             self._open_selected_hit(item)
 
     def _open_selected_hit(self, item) -> None:
+        if not self._is_current():
+            return
         try:
             index = int(item.data(Qt.ItemDataRole.UserRole))
         except Exception:
@@ -184,7 +188,7 @@ class _CurrentDocumentSearchDialog(QDialog):
 
     def _open_search_all(self) -> None:
         query = str(self._search.text() or "").strip()
-        if not query:
+        if not query or not self._is_current():
             return
         self._open_search_all_fn(query)
         self.accept()

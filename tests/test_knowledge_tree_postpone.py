@@ -5,6 +5,7 @@ from unittest.mock import patch
 import db
 import knowledge_tree_postpone as ktp
 import priority_manager
+import pytest
 
 
 def test_scope_search_uses_provided_collection_when_global_collection_is_closed(monkeypatch):
@@ -56,7 +57,7 @@ class _FakeCol:
                 for card_id in ids
                 if self._cards[card_id].state in {"due", "learn"}
             }
-        requested = {int(match) for match in re.findall(r"cid:(\d+)", search)}
+        requested = {int(cid) for group in re.findall(r"cid:([\d,]+)", search) for cid in group.split(",")}
         if requested:
             ids &= requested
         return sorted(ids)
@@ -123,6 +124,34 @@ class TestKnowledgeTreePostpone:
             self.cards[int(card.id)] = card
         self.fake_mw.col = _FakeCol(self.cards)
         self.topic_ids = {int(card_id) for card_id in (topic_ids or set())}
+
+    @pytest.mark.parametrize("scope", [ktp.SCOPE_CURRENT_BROWSER, ktp.SCOPE_SELECTED_BRANCH])
+    def test_empty_selected_scope_never_postpones_an_unrelated_card(self, scope):
+        self._set_cards([_FakeCard(21, ivl=12)])
+        config = ktp.default_postpone_preset(branch_root_card_id=999)
+        config.update(scope=scope, method=ktp.METHOD_SKIP_TOP, skip_top_count=0)
+        summary = ktp.apply_postpone_plan(
+            self.addon_dir, "TestProfile", config, branch_root_card_id=999, browser_card_ids=[],
+        )
+
+        assert self.fake_mw.col.sched.calls == []
+        assert summary["candidate_count"] == summary["applied_count"] == 0
+
+    def test_postpone_uses_configured_unseen_topic_factor_for_preview_and_apply(self, monkeypatch):
+        import topic_scheduler
+
+        monkeypatch.setattr(topic_scheduler, "_resolved_config", lambda config=None: {"default_topic_a_factor": 2.1})
+        db.set_knowledge_tree_structure(self.addon_dir, "TestProfile", [{"card_id": 10, "node_kind": "topic"}])
+        self._set_cards([_FakeCard(10, ivl=40)], topic_ids={10})
+        config = ktp.default_postpone_preset(branch_root_card_id=10)
+        config.update(method=ktp.METHOD_SKIP_TOP, skip_top_count=0)
+
+        preview = ktp.simulate_postpone_plan(self.addon_dir, "TestProfile", config)
+        assert preview["details"][0]["new_interval"] == 52
+        assert not db.topic_schedule_exists(self.addon_dir, "TestProfile", 10)
+        ktp.apply_postpone_plan(self.addon_dir, "TestProfile", config)
+        assert self.fake_mw.col.sched.calls == [([10], "52")]
+        assert db.get_topic_schedule_state(self.addon_dir, "TestProfile", 10) == (2.1, 52.0, 52)
 
     def test_simulate_branch_postpone_filters_and_summarizes(self):
         db.set_knowledge_tree_structure(

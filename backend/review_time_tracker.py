@@ -1,8 +1,8 @@
 """Global active-study tracking outside Incremento-owned session totals.
 
-Tracks elapsed time for:
+Tracks foreground elapsed time for:
 - Normal reviewer flow (question shown -> answer shown / leaving review)
-- PDF dock usage outside reviewer state
+- PDF and EPUB dock usage outside reviewer state
 
 It also records one Topic/Item + tag attribution for every review so the
 statistics UI can compare where active study time was spent during free study.
@@ -11,7 +11,6 @@ statistics UI can compare where active study time was spent during free study.
 from __future__ import annotations
 
 import os
-import time
 import types
 
 from aqt import mw
@@ -21,6 +20,7 @@ from .epub_manager import EPUB_NOTE_TYPE
 from .scheduler import NO_TAGS_KEY
 from .session import is_incremento_session_deck_name
 from .statistics import StatsManager, UNTAGGED_STATS_TAG, record_tag_breakdown
+from .study_focus import study_clock
 from .scheduler_config import load_scheduler_config
 from .paths import get_active_profile as _active_profile
 from .topic_scheduler import is_topic_card, resolve_topic_card_classifier
@@ -30,8 +30,9 @@ _ADDON_DIR = os.path.normpath(
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 )
 
-_active_review_cid: int | None = None
+_active_review_card = None
 _active_review_started: float | None = None
+_active_review_session_owned = False
 
 _active_dock_cid: int | None = None
 _active_dock_started: float | None = None
@@ -62,6 +63,11 @@ def get_runtime_session_time() -> dict:
         "type": dict(_runtime_session_time["type"]),
         "tags": dict(_runtime_session_time["tags"]),
     }
+
+
+def reset_runtime_session_time() -> None:
+    _runtime_session_time["type"].clear()
+    _runtime_session_time["tags"].clear()
 
 
 def _primary_tag(note, classifier=None) -> str:
@@ -139,7 +145,7 @@ def _record_breakdown(result, *, include_count: bool, seconds: float, day_end: s
     )
 
 
-def _record_review_time(card_id: int, seconds: float) -> None:
+def _record_review_time(card_id: int, seconds: float, *, session_owned: bool | None = None) -> None:
     if seconds <= 0:
         return
     try:
@@ -148,8 +154,10 @@ def _record_review_time(card_id: int, seconds: float) -> None:
             return
         cfg = load_scheduler_config()
         day_end = cfg.day_end_time
-        if not _current_deck_is_incremento_session():
-            sm = StatsManager(_ADDON_DIR, _active_profile(), day_end_time=day_end)
+        if session_owned is None:
+            session_owned = _current_deck_is_incremento_session()
+        if not session_owned:
+            sm = StatsManager(_ADDON_DIR, _active_profile(), day_end_time=day_end, preload=False)
             sm.record_time_only(result, seconds, study_kind=result.study_kind)
             _add_runtime_time(result.card_type, result.tag, seconds)
         else:
@@ -169,7 +177,7 @@ def _record_pdf_time(card_id: int, seconds: float) -> None:
         return
     if _current_deck_is_incremento_session():
         return
-    _record_review_time(card_id, seconds)
+    _record_review_time(card_id, seconds, session_owned=False)
 
 
 def _active_review_seconds(card, measured_seconds: float) -> float:
@@ -190,16 +198,16 @@ def _active_review_seconds(card, measured_seconds: float) -> float:
     return measured
 
 
-def _stop_active_review(card=None) -> None:
-    global _active_review_cid, _active_review_started
-    if _active_review_cid is None or _active_review_started is None:
+def _stop_active_review() -> None:
+    global _active_review_card, _active_review_started
+    if _active_review_card is None or _active_review_started is None:
         return
     elapsed = _active_review_seconds(
-        card,
-        max(0.0, time.monotonic() - _active_review_started),
+        _active_review_card,
+        study_clock.elapsed() - _active_review_started,
     )
-    _record_review_time(_active_review_cid, elapsed)
-    _active_review_cid = None
+    _record_review_time(_active_review_card.id, elapsed, session_owned=_active_review_session_owned)
+    _active_review_card = None
     _active_review_started = None
 
 
@@ -207,27 +215,30 @@ def _stop_active_dock() -> None:
     global _active_dock_cid, _active_dock_started
     if _active_dock_cid is None or _active_dock_started is None:
         return
-    elapsed = max(0.0, time.monotonic() - _active_dock_started)
-    _record_pdf_time(_active_dock_cid, elapsed)
+    elapsed = study_clock.elapsed() - _active_dock_started
+    _record_review_time(_active_dock_cid, elapsed, session_owned=False)
     _active_dock_cid = None
     _active_dock_started = None
 
 
 def on_reviewer_question_shown(card) -> None:
-    global _active_review_cid, _active_review_started
+    global _active_review_card, _active_review_started, _active_review_session_owned
     _stop_active_review()
     if card is None:
         return
-    _active_review_cid = card.id
-    _active_review_started = time.monotonic()
+    _active_review_card = card
+    _active_review_session_owned = _current_deck_is_incremento_session()
+    _active_review_started = study_clock.elapsed()
 
 
-def on_reviewer_answer_shown(card) -> None:
-    _stop_active_review(card)
+def on_reviewer_answer_shown(_card) -> None:
+    _stop_active_review()
 
 
 def on_reviewer_card_answered(_reviewer, card, _ease: int) -> None:
-    """Count free-study answers and attribute every answer to one pie slice."""
+    """Count focused answers and attribute them to a Topic/Item tag."""
+    if not study_clock.focused:
+        return
     try:
         card_id = int(getattr(card, "id", 0) or 0)
         if card_id <= 0:
@@ -238,7 +249,7 @@ def on_reviewer_card_answered(_reviewer, card, _ease: int) -> None:
         cfg = load_scheduler_config()
         day_end = cfg.day_end_time
         if not _current_deck_is_incremento_session():
-            sm = StatsManager(_ADDON_DIR, _active_profile(), day_end_time=day_end)
+            sm = StatsManager(_ADDON_DIR, _active_profile(), day_end_time=day_end, preload=False)
             sm.record(result, "daily", study_kind=result.study_kind)
         else:
             _record_breakdown(
@@ -253,8 +264,14 @@ def on_reviewer_card_answered(_reviewer, card, _ease: int) -> None:
 
 def on_state_did_change(new_state: str, old_state: str) -> None:
     if old_state == "review" and new_state != "review":
-        active_card = getattr(getattr(mw, "reviewer", None), "card", None)
-        _stop_active_review(active_card)
+        _stop_active_review()
+    elif new_state == "review" and old_state != "review":
+        _stop_active_dock()
+
+
+def on_profile_will_close() -> None:
+    _stop_active_review()
+    _stop_active_dock()
 
 
 def on_pdf_view_started(card_id: int) -> None:
@@ -268,7 +285,7 @@ def on_pdf_view_started(card_id: int) -> None:
         return
     _stop_active_dock()
     _active_dock_cid = card_id
-    _active_dock_started = time.monotonic()
+    _active_dock_started = study_clock.elapsed()
 
 
 def on_pdf_view_stopped(card_id: int | None = None) -> None:

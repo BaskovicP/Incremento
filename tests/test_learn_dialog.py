@@ -289,6 +289,7 @@ def _availability_preview_dialog(monkeypatch, target=500):
     dialog._mix_preview_closed = False
     dialog._mix_preview_running = False
     dialog._mix_preview_generation = 0
+    dialog._funnel = SimpleNamespace(set_on_changed=lambda callback: None)
     dialog._mix_preview_timer = SimpleNamespace(
         start=lambda: timer_starts.append(True), stop=lambda: None)
     dialog._preview_refresh_timer = SimpleNamespace(stop=lambda: None)
@@ -340,7 +341,8 @@ def test_500_card_target_shows_only_20_selected_cards_in_summary_and_heatmap(mon
 
     assert calls == [(500, {'col': collection, 'profile': 'PreviewProfile',
                             'branch_scope': {'root_card_id': 1, 'card_ids': [1, 2]},
-                            'topic_classifier': 'classifier', 'session_deck_name': 'Incremento Session'})]
+                            'topic_classifier': 'classifier', 'session_deck_name': 'Incremento Session',
+                            'reading_plan': _MOD.reading_plan_from_config({}, 'PreviewProfile')})]
     assert '20 / 500' in labels['_expected_counts_lbl']
     assert 'Limited by current availability' in labels['_expected_counts_lbl']
     assert [items[(0, col)] for col in range(1, 5)] == ['0', '7', '13', '20']
@@ -358,6 +360,34 @@ def test_available_mix_renders_empty_single_and_full_sessions(monkeypatch, selec
     assert f'{selected_count} / 500' in labels['_expected_counts_lbl']
     assert ('Limited by current availability' in labels['_expected_counts_lbl']) == (selected_count < 500)
     assert [items[(0, col)] for col in range(1, 5)] == ['0', '0', str(selected_count), str(selected_count)]
+
+
+def test_available_mix_explains_the_next_books_prerequisite(monkeypatch):
+    dialog, labels, _items, _rows, requests, _starts = _availability_preview_dialog(monkeypatch)
+    config = {'bookshelf_reading_plan_by_profile': {'PreviewProfile': {'order': [11, 12]}}}
+    monkeypatch.setattr(_MOD, 'load_addon_config', lambda *_args: config)
+    books = {11: {'Title': '<b>First book</b>'}, 12: {'Title': 'Second book'}}
+    collection = SimpleNamespace(get_card=lambda cid: SimpleNamespace(note=lambda: books[cid]))
+    monkeypatch.setattr(_MOD.mw, 'col', collection)
+
+    def select(_cfg, _addon_dir, **kwargs):
+        assert kwargs['reading_plan'].order == (11, 12)
+        return SimpleNamespace(
+            selected_ids=[11],
+            picked_meta={11: {'card_type': 'pdf'}},
+            stats=SimpleNamespace(session={}, session_time={}),
+            picker_snapshot=None,
+            reading_plan_pending=(11, 12),
+        )
+
+    monkeypatch.setattr(_MOD, 'select_session_cards', select)
+    dialog._refresh_available_mix()
+    request = requests[0]
+    request['success'](request['op'](collection))
+
+    assert labels['_expected_counts_lbl'].endswith(
+        'Second book is waiting for First book in the reading plan.'
+    )
 
 
 def test_available_heatmap_keeps_document_items_out_of_document_topic_column(monkeypatch):
@@ -499,7 +529,7 @@ def test_session_debug_translates_enums_and_preserves_note_content(monkeypatch):
                     and node.name == '_show_scheduled_debug')
     output = []
     dialog = SimpleNamespace(setWindowTitle=lambda value: None, resize=lambda *args: None,
-                             accept=lambda: None, exec=lambda: None)
+                             accept=lambda: None, exec=lambda: None, setProperty=lambda *_: None)
     layout = SimpleNamespace(addWidget=lambda value: None)
     edit = SimpleNamespace(setReadOnly=lambda value: None, setFontFamily=lambda value: None,
                            setPlainText=output.append)
@@ -634,15 +664,94 @@ def test_delete_today_uses_the_dialog_logical_day_boundary(monkeypatch):
         ),
     )
     monkeypatch.setattr(_MOD, "_active_profile", lambda: "TestProfile")
+    monkeypatch.setattr(_MOD.mw, "col", object())
     monkeypatch.setattr(_MOD, "showInfo", lambda *_args, **_kwargs: None)
-    dialog = SimpleNamespace(
-        _confirm=lambda *_args: True,
-        _get_day_end_time=lambda: "05:30",
-    )
+    dialog = SchedulerConfigDialog.__new__(SchedulerConfigDialog)
+    dialog._confirm = lambda *_args: True
+    dialog._get_day_end_time = lambda: "05:30"
 
     SchedulerConfigDialog._delete_daily(dialog)
 
     assert calls == [(_MOD._ADDON_DIR, "TestProfile", "05:30")]
+
+
+@pytest.mark.parametrize("handler,backend", [
+    ("_delete_daily", "delete_daily_stats"),
+    ("_delete_lifetime", "delete_lifetime_stats"),
+    ("_delete_all", "delete_all_stats"),
+    ("_delete_session", None),
+])
+@pytest.mark.parametrize("same_profile", [True, False])
+def test_statistics_deletion_ignores_confirmation_from_replaced_collection(
+    monkeypatch, handler, backend, same_profile,
+):
+    profile = ["First"]
+    events = []
+    monkeypatch.setattr(_MOD, "_active_profile", lambda: profile[0])
+    monkeypatch.setattr(_MOD.mw, "col", object())
+    monkeypatch.setattr(_MOD, "showInfo", lambda message: events.append(message))
+    if backend:
+        monkeypatch.setattr(_MOD, backend, lambda *args: events.append(args))
+
+    def accept_after_replacement(*_args):
+        _MOD.mw.col = object()
+        if not same_profile:
+            profile[0] = "Second"
+        return True
+
+    dialog = SchedulerConfigDialog.__new__(SchedulerConfigDialog)
+    dialog._confirm = accept_after_replacement
+    dialog._get_day_end_time = lambda: "04:00"
+    dialog._on_clear_session = lambda: events.append("session reset")
+    getattr(dialog, handler)()
+
+    assert events == []
+
+
+@pytest.mark.parametrize("handler,backend", [
+    ("_delete_daily", "delete_daily_stats"),
+    ("_delete_lifetime", "delete_lifetime_stats"),
+    ("_delete_all", "delete_all_stats"),
+])
+def test_statistics_deletion_failure_shows_error_and_preserves_session(
+    monkeypatch, handler, backend,
+):
+    events = []
+    warnings = []
+    monkeypatch.setattr(_MOD, "_active_profile", lambda: "First")
+    monkeypatch.setattr(_MOD.mw, "col", object())
+    monkeypatch.setattr(_MOD, "showInfo", lambda message: events.append(message))
+    monkeypatch.setattr(_MOD.QMessageBox, "warning", lambda _dialog, title, message: warnings.append((title, message)))
+
+    def fail(*_args):
+        raise OSError("storage is read-only")
+
+    monkeypatch.setattr(_MOD, backend, fail)
+    dialog = SchedulerConfigDialog.__new__(SchedulerConfigDialog)
+    dialog._confirm = lambda *_args: True
+    dialog._get_day_end_time = lambda: "04:00"
+    dialog._on_clear_session = lambda: events.append("session reset")
+    getattr(dialog, handler)()
+
+    assert events == []
+    assert len(warnings) == 1 and "storage is read-only" in warnings[0][1]
+
+
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_delete_all_statistics_resets_session_after_confirmed_storage_write(monkeypatch, confirmed):
+    events = []
+    monkeypatch.setattr(_MOD, "_active_profile", lambda: "First")
+    monkeypatch.setattr(_MOD.mw, "col", object())
+    monkeypatch.setattr(_MOD, "delete_all_stats", lambda _addon, profile: events.append(profile))
+    monkeypatch.setattr(_MOD, "showInfo", events.append)
+    dialog = SchedulerConfigDialog.__new__(SchedulerConfigDialog)
+    dialog._confirm = lambda *_args: confirmed
+    dialog._on_clear_session = lambda: events.append("session reset")
+
+    dialog._delete_all()
+
+    expected = ["First", "session reset", _MOD.t("session_statistics_history_deleted")]
+    assert events == (expected if confirmed else [])
 
 
 class _FakeButton:

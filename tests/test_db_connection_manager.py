@@ -85,3 +85,28 @@ def test_initializing_one_profile_does_not_block_another_threads_ready_connectio
         slow_thread.join(5)
         manager.close_all()
     assert errors == []
+
+
+def test_workers_opening_one_new_profile_all_reach_the_same_complete_schema(tmp_path):
+    from threading import Barrier
+    import db
+
+    path = tmp_path / "incremento.db"
+    manager = ProfileConnectionManager()
+    workers = 6
+    start = Barrier(workers)
+
+    def open_first_handle(_):
+        start.wait(timeout=5)
+        conn = manager.get(cache_key=str(path), db_path=path, initialize=db._initialize_database)
+        return conn.execute("PRAGMA user_version").fetchone()[0]
+
+    try:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            assert list(pool.map(open_first_handle, range(workers))) == [db._SCHEMA_MIGRATIONS[-1][0]] * workers
+        with sqlite3.connect(path) as conn:
+            assert conn.execute("SELECT version FROM schema_migrations ORDER BY version").fetchall() == [
+                (version,) for version in range(1, db._SCHEMA_MIGRATIONS[-1][0] + 1)
+            ]
+    finally:
+        manager.close_all()

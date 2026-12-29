@@ -13,14 +13,23 @@ test('Ctrl and Cmd H highlight the PDF selection and stop the native shortcut', 
     let stopped = 0;
     const selection = { isCollapsed: false, rangeCount: 1, getRangeAt: () => ({ commonAncestorContainer: {} }), removeAllRanges() {} };
     const block = source.slice(source.indexOf('    const idxFromShortcut'), source.indexOf('  // ── Copy cleaned selection'));
+    const window = { getSelection: () => selection, addEventListener: (_name, fn) => { handler = fn; } };
     vm.runInNewContext('(function(){' + block.slice(0, block.lastIndexOf('  }, [textLayerRef')) + '})()', {
-      window: { getSelection: () => selection, addEventListener: (_name, fn) => { handler = fn; } },
+      window,
       textLayerRef: { current: { contains: () => true } }, makeHighlight: () => { made++; },
     });
-    handler({ code: 'KeyH', key: 'h', [modifier]: true, preventDefault: () => { prevented++; }, stopPropagation: () => { stopped++; } });
+    const event = { code: 'KeyH', key: 'h', [modifier]: true, preventDefault: () => { prevented++; }, stopPropagation: () => { stopped++; } };
+    handler(event);
     assert.equal(made, 1);
     assert.equal(prevented, 1);
     assert.equal(stopped, 1);
+
+    window._incrementoNativeReaderShortcuts = true;
+    handler(event);
+    assert.equal(made, 1);
+    assert.equal(prevented, 1);
+    assert.equal(window.incrementoHighlightPdfSelection(), true);
+    assert.equal(made, 2);
   }
 });
 

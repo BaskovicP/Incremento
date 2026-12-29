@@ -46,6 +46,7 @@ class PaneTitleBar(QWidget):
         find_tabs.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_ArrowDown))
         find_tabs.setAccessibleName(t('workspace_switch_tabs'))
         find_tabs.setToolTip(t('workspace_switch_tabs'))
+        find_tabs.setProperty('incrementoHoverActionId', 'workspace_switch_tabs')
         find_tabs.clicked.connect(lambda: controller.manager._tabs.show_switcher())
         row.addWidget(find_tabs)
         for key, icon, callback in (

@@ -23,11 +23,16 @@ export function createPdfPageWindow(doc, {schedule, cancel, createCanvas = () =>
     }
     return memoryPressure;
   };
-  const pause = () => {
+  const pause = (requestedPage = null) => {
     ++generation; active = false;
     if (timer !== null) cancel(timer);
     timer = null; pending = [];
-    try {warming?.cancel();} catch (_) {}
+    if (warming) {
+      warming.requested = warming.number === requestedPage;
+      if (!warming.requested) {
+        try { warming.task?.cancel(); } catch (_) {}
+      }
+    }
   };
   const enqueue = () => {
     if (closed || !visible || !active || busy || timer !== null || !pending.length) return;
@@ -41,9 +46,12 @@ export function createPdfPageWindow(doc, {schedule, cancel, createCanvas = () =>
       busy = true;
       let page, canvas;
       const preparation = {};
+      const job = {number, task: null, requested: false};
+      warming = job;
+      const stillUseful = () => !closed && (job.requested || (token === generation && active));
       try {
         page = await doc.getPage(number);
-        if (token !== generation || !active || closed) return;
+        if (!stillUseful()) return;
         retainPdfPage(page, preparation);
         // getOperatorList uses a separate PDF.js intent/cache. A tiny display
         // render warms the exact image/operator resources used on page turns.
@@ -53,10 +61,10 @@ export function createPdfPageWindow(doc, {schedule, cancel, createCanvas = () =>
           canvas = createCanvas();
           canvas.width = Math.max(1, Math.ceil(viewport.width));
           canvas.height = Math.max(1, Math.ceil(viewport.height));
-          warming = page.render({canvasContext: canvas.getContext('2d'), viewport});
-          await warming.promise;
+          job.task = page.render({canvasContext: canvas.getContext('2d'), viewport});
+          await job.task.promise;
         } else await page.getOperatorList?.();
-        if (token === generation && active && !closed) {
+        if (stillUseful()) {
           retainPdfPage(page, owner); held.set(number, page);
           if (trim()) pending = [];
         }

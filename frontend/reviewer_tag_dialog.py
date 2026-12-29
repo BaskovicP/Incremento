@@ -14,6 +14,7 @@ from aqt.qt import (
     QPushButton,
     QShortcut,
     QKeySequence,
+    QSignalBlocker,
     Qt,
     QVBoxLayout,
     QWidget,
@@ -21,10 +22,10 @@ from aqt.qt import (
 
 try:
     from ..backend.reviewer_tags import filter_tags, normalize_tag_list
-    from ..backend.i18n import t as _t
+    from ..backend.i18n import t as _t, tn as _tn
 except ImportError:
     from backend.reviewer_tags import filter_tags, normalize_tag_list
-    from backend.i18n import t as _t
+    from backend.i18n import t as _t, tn as _tn
 
 
 def _tags_summary(tags: list[str], *, empty_text: str) -> str:
@@ -42,6 +43,7 @@ class ReviewerTagDialog(QDialog):
         recent_tags,
         all_tags,
         parent=None,
+        book_count: int | None = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle(_t("imports_reviewer_tags_title"))
@@ -61,16 +63,17 @@ class ReviewerTagDialog(QDialog):
         root.setSpacing(10)
 
         intro = QLabel(
-            _t("imports_reviewer_tags_intro")
+            _t("imports_reviewer_tags_intro") if book_count is None else
+            _tn("reader_library_selected_books", book_count)
         )
         intro.setWordWrap(True)
         root.addWidget(intro)
 
-        current_wrap = self._build_info_card(
-            _t("imports_reviewer_current_tags"),
-            _tags_summary(self._current_tags, empty_text=_t("imports_reviewer_no_tags")),
-        )
-        root.addWidget(current_wrap)
+        if book_count is None:
+            root.addWidget(self._build_info_card(
+                _t("imports_reviewer_current_tags"),
+                _tags_summary(self._current_tags, empty_text=_t("imports_reviewer_no_tags")),
+            ))
 
         recent_card = QFrame(self)
         recent_card.setFrameShape(QFrame.Shape.StyledPanel)
@@ -88,11 +91,12 @@ class ReviewerTagDialog(QDialog):
         recent_layout.addWidget(self._recent_host)
         if self._recent_tags:
             self._populate_recent_buttons()
-        else:
+        elif book_count is None:
             recent_empty = QLabel(_t("imports_reviewer_no_recent"))
             recent_empty.setStyleSheet("color: palette(mid);")
             recent_layout.addWidget(recent_empty)
         root.addWidget(recent_card)
+        recent_card.setVisible(bool(self._recent_tags) or book_count is None)
 
         search_row = QHBoxLayout()
         search_label = QLabel(_t("imports_reviewer_search"))
@@ -194,8 +198,7 @@ class ReviewerTagDialog(QDialog):
         for tag in typed:
             self._ensure_tag_known(tag)
             self._pending_keys.add(tag.lower())
-        self._rebuild_list()
-        self._sync_pending_summary()
+        self._apply_filter(self._search.text())
 
     def _toggle_visible_index(self, index: int) -> None:
         if index < 0:
@@ -214,18 +217,20 @@ class ReviewerTagDialog(QDialog):
             self._add_typed_tags()
 
     def _rebuild_list(self) -> None:
-        self._list.clear()
-        for tag in self._visible_tags:
-            item = QListWidgetItem(f"#{tag}")
-            item.setData(Qt.ItemDataRole.UserRole, tag)
-            key = tag.lower()
-            if key in self._current_tag_keys:
-                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsSelectable)
-                item.setToolTip(_t("imports_reviewer_already_present"))
-                item.setForeground(self.palette().mid())
-            self._list.addItem(item)
-            if key in self._pending_keys and key not in self._current_tag_keys:
-                item.setSelected(True)
+        # Clearing or restoring rows must not behave like a user deselection.
+        with QSignalBlocker(self._list):
+            self._list.clear()
+            for tag in self._visible_tags:
+                item = QListWidgetItem(f"#{tag}")
+                item.setData(Qt.ItemDataRole.UserRole, tag)
+                key = tag.lower()
+                if key in self._current_tag_keys:
+                    item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsSelectable)
+                    item.setToolTip(_t("imports_reviewer_already_present"))
+                    item.setForeground(self.palette().mid())
+                self._list.addItem(item)
+                if key in self._pending_keys and key not in self._current_tag_keys:
+                    item.setSelected(True)
 
     def _sync_pending_from_visible_list(self) -> None:
         visible_keys = {

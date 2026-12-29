@@ -65,11 +65,11 @@ def test_side_footnote_size_uses_its_captured_profile_and_rejects_stale_or_missi
 
 @pytest.mark.parametrize('main_open', [False, True])
 def test_side_sync_refreshes_replaced_byte_sources_in_the_main_or_all_matching_panes(reader, main_open):
-    callbacks, main, panes = [], [], []
+    callbacks, main, panes, pushed = [], [], [], []
     s = reader.service
     s._annotation_queue = SimpleNamespace(request=lambda *args, callback, **kw: callbacks.append(callback))
     s.current_pdf_card_id = lambda: 7 if main_open else None
-    s._push_pdf_highlights = lambda *_: None
+    s._push_pdf_highlights = pushed.append
     s._reload_current_pdf_annotations = main.append
     s._refresh_reference_pdf_state = lambda *args, **kw: panes.append((args, kw))
     reader.bridge.owner._reader_path = '/unused/reader.pdf'
@@ -79,6 +79,28 @@ def test_side_sync_refreshes_replaced_byte_sources_in_the_main_or_all_matching_p
     callbacks.pop()(result, None)
     assert main == ([result] if main_open else [])
     assert panes == ([] if main_open else [((7, 'highlights'), {'annotation_result': result})])
+    assert pushed == [] and reader.scripts == []
+
+
+@pytest.mark.parametrize('work', ['appearance', 'source', 'overlay'])
+def test_side_sync_refreshes_source_and_highlights_together_for_each_affected_pane(reader, work):
+    callbacks, main, side, pushed = [], [], [], []
+    s = reader.service
+    s._annotation_queue = SimpleNamespace(request=lambda *args, callback, **kw: callbacks.append(callback))
+    s.current_pdf_card_id = lambda: 7
+    s._push_pdf_highlights = pushed.append
+    s._reload_current_pdf_annotations = main.append
+    reader.bridge.owner._reader_path = '/unused/reader.pdf'
+    reader.bridge.owner.reload_reader = lambda result, **options: side.append((result, options))
+    reader.bridge.sync_annotations(dirty=True)
+    result = {'reader_path': '/unused/new.pdf' if work == 'source' else '/unused/reader.pdf',
+              'reader_changed': False, 'appearance_changed': work == 'appearance'}
+    callbacks.pop()(result, None)
+
+    assert main == ([result] if work == 'appearance' else [])
+    assert pushed == ([] if work == 'appearance' else [7])
+    assert side == ([] if work == 'overlay' else [(result, {'refresh': True})])
+    assert reader.scripts == (['window.incrementoReceivePdfHighlights?.([]);'] if work == 'overlay' else [])
 
 
 def test_side_highlight_add_edit_delete_uses_the_original_documents_storage(reader):
@@ -120,6 +142,26 @@ def test_side_navigation_keeps_independent_position_and_respects_the_limit(reade
     reader.bridge.handle('incremento_pdf_nav:8:2')
     assert (reader.state.page, reader.state.scroll_ratio) == (9, .6)
     assert reader.changed == []
+    from backend.pdf_manager import get_pdf_side_position
+    assert get_pdf_side_position(reader.service._ADDON_DIR, 'A', 7, 'book.pdf') is None
+
+
+def test_workspace_side_progress_rejects_stale_scroll_and_transient_find_jumps(reader):
+    from backend.pdf_manager import get_pdf_side_position
+
+    reader.bridge.owner.remember_reading_position = True
+    assert reader.bridge.handle('incremento_pdf_nav:7:9')
+    assert send(reader, 'incremento_pdf_scroll', {'cardId': 7, 'page': 9, 'scrollRatio': .6})
+    assert not send(reader, 'incremento_pdf_scroll', {'cardId': 7, 'page': 4, 'scrollRatio': .3})
+    assert reader.bridge.handle('incremento_pdf_nav:7:11:find')
+    assert send(reader, 'incremento_pdf_scroll', {'cardId': 7, 'page': 11, 'scrollRatio': .8})
+    reader.profile[0] = 'B'
+    assert not reader.bridge.handle('incremento_pdf_nav:7:12')
+
+    addon_dir = reader.service._ADDON_DIR
+    assert get_pdf_side_position(addon_dir, 'A', 7, 'book.pdf') == (9, .6)
+    assert get_pdf_side_position(addon_dir, 'B', 7, 'book.pdf') is None
+    assert get_pdf_side_position(addon_dir, 'A', 7, 'replacement.pdf') is None
 
 
 def test_side_bookmarks_are_shared_with_the_main_reader_and_other_profiles_are_untouched(reader):

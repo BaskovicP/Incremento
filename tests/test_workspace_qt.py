@@ -221,7 +221,8 @@ def test_saved_reference_slot_remains_attached_to_its_open_window():
         main.addonManager = Manager()
         class Session:
             def capture(self, panes, done):
-                done([{'kind': 'pdf_reference', 'name': dock.objectName(), 'card_id': 42} for dock in panes])
+                done([{'kind': 'pdf_reference', 'name': dock.objectName(), 'card_id': 42,
+                       'page': 17, 'scroll': .3, 'zoom': 1.5} for dock in panes])
         dock = QtWidgets.QDockWidget('PDF', main)
         dock.setObjectName('incremento_pdf_reference_nonce')
         dock.setWidget(QtWidgets.QTextEdit('Synthetic reader'))
@@ -232,6 +233,9 @@ def test_saved_reference_slot_remains_attached_to_its_open_window():
         manager.save_named('Desk', saved.append)
         assert saved == [True]
         entry = stored['workspace_layouts']['A']['Desk']['panes'][0]
+        assert entry == {'kind': 'pdf_reference', 'name': 'incremento_pdf_reference_saved_0',
+                         'card_id': 42, 'zoom': 1.5}
+        assert dock.remember_reading_position is True
         assert dock._workspace_saved_name == entry['name']
         assert dock.objectName() == 'incremento_pdf_reference_nonce'
         main.close()

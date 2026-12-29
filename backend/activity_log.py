@@ -177,6 +177,15 @@ def cancel_activity(activity_id: str, *, now: float | None = None) -> bool:
     return True
 
 
+def detach_activity_callbacks(activity_id: str) -> None:
+    """Keep an activity's history after its UI owner closes."""
+    with _lock:
+        activity = _activities.get(activity_id)
+        if activity is not None:
+            activity.cancel_callback = None
+            activity.retry_callback = None
+
+
 def retry_activity(activity_id: str, *, now: float | None = None) -> bool:
     with _lock:
         activity = _activities.get(str(activity_id or ""))

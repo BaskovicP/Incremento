@@ -135,17 +135,18 @@ def test_full_backup_keeps_progress_until_completion_and_hides_it_before_resumin
         "incremento.backend.backup_media": types.ModuleType("backup_media"),
         "incremento.backend.db": types.ModuleType("db"),
         "incremento.backend.export_bundle": types.ModuleType("export_bundle"),
+        "incremento.backend.restore_bundle": types.ModuleType("restore_bundle"),
     }.items():
         monkeypatch.setitem(sys.modules, name, module)
     database = sys.modules["incremento.backend.db"]
-    for name in (
-        "get_connection", "DB_NAME", "export_priorities_json",
-        "export_pdf_progress_json", "export_highlights_json", "export_stats_json",
-    ):
+    for name in ("get_connection", "DB_NAME"):
         setattr(database, name, object())
     sys.modules["incremento.backend.backup_media"].FullBackupPackageExporter = object
     sys.modules["incremento.backend.export_bundle"].snapshot_tree = object()
-    sys.modules["incremento.backend.export_bundle"].snapshot_database = object()
+    sys.modules["incremento.backend.export_bundle"].walk_profile_tree = object()
+    sys.modules["incremento.backend.export_bundle"].snapshot_profile_database = object()
+    sys.modules["incremento.backend.export_bundle"].write_snapshot_summaries = object()
+    sys.modules["incremento.backend.restore_bundle"].verify_profile_file_counts = object()
 
     progress_module = types.ModuleType("incremento.frontend.backup_progress")
 
