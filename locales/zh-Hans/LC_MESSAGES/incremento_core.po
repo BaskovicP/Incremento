@@ -923,3 +923,90 @@ msgstr "搜索卡片和已编入索引的文档"
 
 msgid "hover_settings"
 msgstr "更改 Incremento 偏好设置和键盘快捷键"
+
+msgid "shortcut_reader_extract_field_1"
+msgstr "阅读器：提取到字段 1"
+
+msgid "shortcut_reader_extract_field_2"
+msgstr "阅读器：提取到字段 2"
+
+msgid "shortcut_reader_extract_field_3"
+msgstr "阅读器：提取到字段 3"
+
+msgid "shortcut_reader_extract_field_4"
+msgstr "阅读器：提取到字段 4"
+
+msgid "shortcut_reader_highlight_selection"
+msgstr "PDF 和 EPUB：高亮所选内容"
+
+msgid "shortcut_epub_snapshot_selection"
+msgstr "EPUB：截取所选内容"
+
+msgid "shortcut_epub_text_smaller"
+msgstr "EPUB：缩小文字"
+
+msgid "shortcut_epub_text_larger"
+msgstr "EPUB：放大文字"
+
+msgid "shortcut_browser_quick_tags"
+msgstr "浏览器：快捷标签"
+
+msgid "shortcut_quick_open_first"
+msgstr "快速打开：打开第一项"
+
+msgid "shortcut_quick_open_random"
+msgstr "快速打开：随机打开一项"
+
+msgid "shortcut_quick_open_last"
+msgstr "快速打开：打开上次打开的项目"
+
+msgid "shortcut_writing_heading_one"
+msgstr "写作：一级标题"
+
+msgid "shortcut_writing_bold"
+msgstr "写作：加粗"
+
+msgid "shortcut_writing_italic"
+msgstr "写作：斜体"
+
+msgid "shortcut_writing_wrap"
+msgstr "写作：切换自动换行"
+
+msgid "shortcut_writing_set_marker"
+msgstr "写作：设置位置标记"
+
+msgid "shortcut_writing_jump"
+msgstr "写作：跳转到位置标记"
+
+msgid "shortcut_writing_clear"
+msgstr "写作：清除位置标记"
+
+msgid "shortcut_writing_insert_link"
+msgstr "写作：插入链接"
+
+msgid "shortcut_writing_smaller_text"
+msgstr "写作：缩小文字"
+
+msgid "shortcut_writing_larger_text"
+msgstr "写作：放大文字"
+
+msgid "shortcut_writing_preview_excerpt"
+msgstr "写作：预览光标处的摘录"
+
+msgid "shortcut_highlight_note_bold"
+msgstr "高亮笔记：加粗"
+
+msgid "shortcut_highlight_note_italic"
+msgstr "高亮笔记：斜体"
+
+msgid "shortcut_highlight_note_underline"
+msgstr "高亮笔记：下划线"
+
+msgid "shortcut_highlight_note_math"
+msgstr "高亮笔记：插入公式"
+
+msgid "shortcut_highlight_note_link"
+msgstr "高亮笔记：编辑链接"
+
+msgid "shortcut_google_search_address"
+msgstr "Google 搜索：聚焦地址栏"

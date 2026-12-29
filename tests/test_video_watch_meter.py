@@ -41,3 +41,19 @@ def test_watch_meter_requires_reported_video_and_bounded_progress():
         ("A", 11, "2026-10-14", 1.0),
         ("A", 11, "2026-10-14", 1.0),
     ]
+
+
+def test_watch_meter_excludes_focus_loss_between_status_samples():
+    writes = []
+    meter = VideoWatchMeter(lambda *args: writes.append(args))
+
+    meter.observe("A", 11, "2026-10-14", 10, 0, paused=False, focused_since=0)
+    meter.observe("A", 11, "2026-10-14", 11, 1, paused=False, focused_since=0)
+    # Focus was lost and regained before the next playback callback.
+    meter.observe("A", 11, "2026-10-14", 13, 3, paused=False, focused_since=2.5)
+    meter.observe("A", 11, "2026-10-14", 14, 4, paused=False, focused_since=2.5)
+    meter.observe("A", 11, "2026-10-14", 15, 5, paused=False, focused_since=None)
+    meter.observe("A", 11, "2026-10-14", 16, 6, paused=False, focused_since=None)
+    meter.flush()
+
+    assert writes == [("A", 11, "2026-10-14", 2.0)]

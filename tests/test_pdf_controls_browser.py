@@ -24,13 +24,21 @@ def test_pdf_essential_controls_and_drawers_fit_narrow_and_wide_readers(tmp_path
             page = browser.new_page(viewport={'width':900, 'height':700}, device_scale_factor=float(sys.argv[3]))
             page.goto((root/'web/pdf_dock.html').as_uri())
             page.wait_for_function('typeof window.incrementoPdfStart === "function"')
-            # PDF rendering is tested separately. Give the real toolbar a card;
-            # no user document, profile or network resource is opened.
+            # Highlights become visible only when the first page is displayed.
+            # A rejected load would leave them staged for a page that never arrives.
             page.evaluate("""() => {
                 window.testCommands=[];window.pycmd=c=>window.testCommands.push(c);
-                window.pdfjsLib.getDocument=()=>({destroy:()=>Promise.resolve(),promise:Promise.reject(new Error('Synthetic layout-only document'))});
+                window.pdfjsLib = {...window.pdfjsLib, getDocument: () => ({
+                    destroy: async () => {},
+                    promise: Promise.resolve({numPages: 1, getPage: async () => ({
+                        pageNumber: 1,
+                        getViewport: ({scale}) => ({scale, width: 600 * scale, height: 800 * scale}),
+                        render: () => ({cancel() {}, promise: Promise.resolve()}),
+                    })}),
+                })};
                 window.incrementoPdfStart(42,'synthetic.pdf',1,1,0,1);
             }""")
+            page.locator('canvas[data-pdf-card="42"]:visible').wait_for(timeout=5000)
             controls = page.locator('#pdf-controls')
             read_next = controls.get_by_role('button', name='Read next', exact=True)
             assert read_next.count() == 0
@@ -39,6 +47,16 @@ def test_pdf_essential_controls_and_drawers_fit_narrow_and_wide_readers(tmp_path
             page.evaluate("window.incrementoSetPdfReadingQueueNext({cardId:42,label:'Read next'})")
             read_next.click()
             assert page.evaluate("testCommands.includes('incremento_pdf_read_next:42')")
+            complete = controls.get_by_role('button', name='Mark complete', exact=True)
+            page.evaluate("window.incrementoSetPdfReadingQueueNext({cardId:99,plan:{label:'Mark complete',complete:true}})")
+            assert complete.count() == 0
+            page.evaluate("window.incrementoSetPdfReadingQueueNext({cardId:42,plan:{label:'Mark complete',complete:true}})")
+            complete.click()
+            assert page.evaluate("testCommands.includes('incremento_pdf_plan_completion:42:1')")
+            page.evaluate("window.incrementoSetPdfReadingQueueNext({cardId:42,plan:{label:'Mark unfinished',complete:false}})")
+            controls.get_by_role('button', name='Mark unfinished', exact=True).click()
+            assert page.evaluate("testCommands.includes('incremento_pdf_plan_completion:42:0')")
+            page.evaluate("window.incrementoSetPdfReadingQueueNext({cardId:42,label:'Read next'})")
             for width in (900,350):
                 page.set_viewport_size({'width':width, 'height':700})
                 for label in ('Read to here','Extract','Review All'):

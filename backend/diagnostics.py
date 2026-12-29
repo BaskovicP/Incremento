@@ -357,6 +357,7 @@ _KNOWN_CONFIG_KEYS = {
     "automatic_backups",
     "bookshelf_caption_fields",
     "bookshelf_list_order_by_profile",
+    "bookshelf_selected_list_by_profile",
     "bookshelf_reading_queue_by_profile",
     "bookshelf_sort_by_profile",
     "button_hover_help",
@@ -598,6 +599,7 @@ _SENSITIVE_COLLECTION_KEYS = {
 }
 _ALWAYS_REDACT_CONFIG_KEYS = {
     "bookshelf_list_order_by_profile",
+    "bookshelf_selected_list_by_profile",
     "bookshelf_reading_queue_by_profile",
     "bookshelf_sort_by_profile",
     "reader_default_highlight_color_by_profile",

@@ -806,9 +806,9 @@ msgstr "跳转到 EPUB 页面 · {location}"
 msgid "reader_epub_highlight_count_accessible"
 msgstr "EPUB 阅读器高亮数量"
 
-#. EPUB reader display: Highlight the current selection (Alt+H)
+#. EPUB reader display: Highlight the current selection
 msgid "reader_epub_highlight_tooltip"
-msgstr "高亮当前选区（Alt+H）"
+msgstr "高亮当前选区"
 
 #. EPUB reader display: Highlights {count}
 msgid "reader_epub_highlights_count"
@@ -946,9 +946,9 @@ msgstr "搜索此 EPUB"
 msgid "reader_epub_show_full_controls"
 msgstr "显示完整的 EPUB 阅读器控件"
 
-#. EPUB reader display: Capture the current selection as an image (Alt+S)
+#. EPUB reader display: Capture the current selection as an image
 msgid "reader_epub_snapshot_tooltip"
-msgstr "将当前选区截取为图片（Alt+S）"
+msgstr "将当前选区截取为图片"
 
 #. EPUB reader display: You reached this EPUB's daily page limit. / Allowed today: up to page {allowed}. Target: page {target}.
 msgid "reader_epub_soft_limit_summary"
@@ -4331,7 +4331,7 @@ msgid "reader_default_annotation_color"
 msgstr "默认颜色"
 
 msgid "reader_default_annotation_color_help"
-msgstr "选择新高亮的默认颜色（Ctrl/Cmd+H）。选择其他颜色不会更改此默认值。"
+msgstr "选择新高亮的默认颜色。选择其他颜色不会更改此默认值。"
 
 msgid "reader_bookshelf_sort_by"
 msgstr "排序方式："
@@ -4830,8 +4830,14 @@ msgid "reader_bookshelf_queue_next"
 msgstr "阅读下一本"
 
 #: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_description"
+msgstr ""
+"在多本书之间轮换阅读。点击“阅读下一本”会打开第一本书，并将它移到队尾。"
+"例如，如果《生物学入门》排在《化学入门》前面，点击“阅读下一本”会打开《生物学入门》，并让《化学入门》排到队首。"
+
+#: frontend/pdf_bookshelf.py
 msgid "reader_bookshelf_queue_hint"
-msgstr "拖动书籍可调整顺序。点击“阅读下一本”会打开第一本书，并将它移到队尾。"
+msgstr "拖动书籍可调整顺序。"
 
 #: frontend/pdf_bookshelf.py
 msgid "reader_bookshelf_queue_empty"
@@ -4848,6 +4854,85 @@ msgstr "下移书籍"
 #: frontend/pdf_bookshelf.py
 msgid "reader_bookshelf_queue_unavailable"
 msgstr "找不到这本书的文件。"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan"
+msgstr "阅读计划"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan_description"
+msgstr ""
+"在 Incremento 学习会话中按计划顺序学习。"
+"例如，如果第一本是《生物学入门》，第二本是《化学入门》，符合会话设置时，会话可以选入《生物学入门》。"
+"只有将《生物学入门》标记为完成后，《化学入门》才有资格加入学习会话。"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan_open_next"
+msgstr "打开下一本书"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan_remove"
+msgstr "移除"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan_missing"
+msgstr "书籍缺失"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan_unavailable"
+msgstr "这本书不可用。"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan_complete"
+msgstr "已完成"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan_waiting"
+msgstr "等待完成《{title}》"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan_next"
+msgstr "计划下一本"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan_progress"
+msgstr "已完成 {complete}/{total} 本书"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan_finished"
+msgstr "阅读计划已完成。"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan_empty"
+msgstr "在书架上选择要添加到计划的书籍。"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan_reopen"
+msgstr "标记为未完成"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan_mark_complete"
+msgstr "标记为完成"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan_changed"
+msgstr "阅读计划已更改，请重试。"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan_limit"
+msgstr "阅读计划最多可容纳 {count} 本书。"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan_reorder_hint"
+msgstr "拖动条目或使用箭头按钮调整书籍顺序。"
+
+#: frontend/reading_plan_actions.py
+msgid "reader_plan_complete_saved"
+msgstr "已在阅读计划中将本书标记为完成。"
+
+#: frontend/reading_plan_actions.py
+msgid "reader_plan_unfinished_saved"
+msgstr "已在阅读计划中将本书标记为未完成。"
 
 #: frontend/pdf_bookshelf.py
 msgid "reader_bookshelf_queue_changed"

@@ -21,8 +21,10 @@ except ImportError:
 
 try:
     from ..backend.config_service import load_addon_config
+    from ..backend.study_focus import study_clock
 except ImportError:
     from config_service import load_addon_config  # type: ignore
+    from backend.study_focus import study_clock
 
 # Addon root — same derivation used by learn_dialog.py and scheduler_config.py
 _ADDON_DIR = os.path.normpath(
@@ -172,7 +174,7 @@ def _persisted_daily_reading() -> dict:
 
 def record_card_answered() -> None:
     """Count an answered card only while a focus timer is actively running."""
-    if not _timer_running:
+    if not _timer_running or not study_clock.focused:
         return
     global _timer_cards_answered, _timer_daily_cards_answered
     _ensure_daily_activity_date()
@@ -182,6 +184,8 @@ def record_card_answered() -> None:
 
 def record_pdf_page_read(card_id: int, page: int) -> None:
     """Persist a PDF page view; add it to timer counters while active."""
+    if not study_clock.focused:
+        return
     try:
         cid = int(card_id)
         pg = int(page)
@@ -199,6 +203,8 @@ def record_pdf_page_read(card_id: int, page: int) -> None:
 
 def record_epub_page_read(card_id: int, page_index: int) -> None:
     """Persist an EPUB page view; add it to timer counters while active."""
+    if not study_clock.focused:
+        return
     try:
         cid = int(card_id)
         pg = int(page_index) + 1

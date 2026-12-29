@@ -182,3 +182,29 @@ def test_learning_history_uses_calendar_cutoffs_across_a_25_hour_day(review_coll
             assert end - start == 25 * 60 * 60 * 1000
     finally:
         time.tzset()
+
+
+def test_history_reads_each_review_once_and_counts_unique_failures_across_batches(review_collection):
+    db, collection = review_collection
+    stamp = int(datetime(2026, 10, 13, 4).timestamp() * 1000)
+    db.executemany("INSERT INTO revlog VALUES (?, ?, ?, ?)", [
+        (stamp+i, 1 if i % 500 == 0 else i+100, 1, 1 if i % 500 == 0 else 3)
+        for i in range(6001)
+    ])
+    # Bound SQLite work, independent of CPU speed. Re-grouping the full
+    # window per result page exhausts this budget.
+    steps = 0
+
+    def progress():
+        nonlocal steps
+        steps += 1
+        return int(steps > 500)
+
+    db.set_progress_handler(progress, 1000)
+    history = statistics.learning_outcome_history_from_collection(
+        collection, classifier=object(), topic_predicate=lambda *_args, **_kw: False,
+    )
+    assert history is not None, steps
+    assert history[-1]["cards"] == 5989
+    assert history[-1]["failed_cards"] == 1
+    assert history[-1]["stages"]["review"]["again"] == 13

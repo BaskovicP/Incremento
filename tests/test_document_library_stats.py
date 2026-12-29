@@ -114,3 +114,51 @@ def test_empty_library_does_not_query_storage(stats_boundary, metric):
     b = stats_boundary
     assert b.stats.load_document_statistics("/synthetic", "Captured", [], col=b.col, metric=metric) == {}
     assert b.profiles == b.reads == b.searches == []
+
+
+def test_library_parent_metadata_batched_with_exact_fields_and_nested_links(tmp_path):
+    import subprocess
+    import sys
+    from pathlib import Path
+    from textwrap import dedent
+    script = dedent(r"""
+        import sys
+        from anki.collection import Collection
+        from backend import db
+        from backend.document_library_stats import load_document_statistics
+        root = sys.argv[1]
+        col = Collection(root + '/fixture.anki2')
+        try:
+            model = col.models.by_name("Basic")
+            model["name"] = "Example"
+            col.models.add_field(model, col.models.new_field("Incremento_Parent_Card_ID"))
+            col.models.update_dict(model)
+            for i, parent in enumerate(["101", "1010", " 101", "101 ", "102", "101"]):
+                note = col.new_note(model)
+                note["Front"] = str(i)
+                note["Incremento_Parent_Card_ID"] = parent
+                col.add_note(note, 1)
+                if i == 0:
+                    direct = note.card_ids()[0]
+                if i == 4:
+                    nested = note.card_ids()[0]
+            db.set_knowledge_tree_structure(root, "A", [
+                dict(card_id=direct, parent_card_id=None, node_kind="item", sort_order=0),
+                dict(card_id=nested, parent_card_id=direct, node_kind="item", sort_order=0),
+            ])
+            searches = []
+            find = col.find_notes
+            def observe(query):
+                searches.append(query)
+                return find(query)
+            col.find_notes = observe
+            docs = [(cid, "PDF") for cid in range(101, 151)]
+            counts = load_document_statistics(root, "A", docs, col=col, metric="cards")
+            assert counts[101] == 3 and counts[102] == 1 and sum(counts.values()) == 4, counts
+            assert len(searches) <= 1, len(searches)
+        finally:
+            col.close()
+    """)
+    result = subprocess.run([sys.executable, "-c", script, str(tmp_path)],
+                            cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr

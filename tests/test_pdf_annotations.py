@@ -308,6 +308,15 @@ def test_external_text_mark_import_updates_highlights_without_replacing_the_read
     assert (reader.read_bytes(), reader.stat().st_ino, reader.stat().st_mtime_ns) == before
 
 
+def test_first_display_copy_cannot_reuse_managed_bytes_when_native_marks_are_removed(tmp_path):
+    filename = pdf_file(tmp_path)
+    change_pdf(filename, add_native)
+    result = sync(tmp_path)
+    assert native_rows(filename)
+    assert native_rows(Path(result['reader_path'])) == []
+    assert result['reader_matches_managed'] is False
+
+
 @pytest.mark.parametrize('kind', ['FreeText', 'Circle'])
 def test_native_appearance_edits_still_replace_the_reader_copy(tmp_path, kind):
     filename = pdf_file(tmp_path)

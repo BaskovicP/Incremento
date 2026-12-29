@@ -39,8 +39,8 @@ def test_daily_memory_grades_and_topic_exclusion_in_real_anki(tmp_path):
 
         try:
             topics = col.decks.id("Topics::Synthetic")
-            item = add("Memory item", [], 1)
-            topic = add("Topic tag", ["topic"], 1)
+            item = add("Memory item", ["__internal", "history"], 1)
+            topic = add("Topic tag", ["topic", "vocabulary"], 1)
             topic_deck = add("Topic deck", [], topics)
             override = add("Item override", ["topic", "item"], topics)
             answer(item, 1)
@@ -52,10 +52,18 @@ def test_daily_memory_grades_and_topic_exclusion_in_real_anki(tmp_path):
             assert result["cards"] == 2, result
             assert result["failed_cards"] == 1, result
             assert result["stages"]["learning"] == {"again": 1, "hard": 0, "good": 2, "easy": 0}, result
+            tags = statistics.daily_tag_breakdown_from_collection(col, classifier=classifier)
+            assert tags["counts"] == {
+                "topics": {"vocabulary": 1, "(untagged)": 1},
+                "items": {"history": 2, "(untagged)": 1},
+            }, tags
             assert col.undo_status().undo == "Answer Card"
             assert history()[-1] == result
             col.undo()
             assert load()["stages"]["learning"]["good"] == 1
+            assert statistics.daily_tag_breakdown_from_collection(
+                col, classifier=classifier,
+            )["counts"]["items"]["history"] == 1
             assert history()[-1]["stages"]["learning"]["good"] == 1
             col.redo()
             assert load() == result

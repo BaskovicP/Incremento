@@ -130,3 +130,30 @@ def test_document_search_matches_literal_casefold_expansions_and_canonical_accen
     for query, matching in [("Straße uli", texts[:2]), ("Četvr šum", texts[3:5]),
                             (normalize("NFD", "Četvr šum"), texts[3:5]), ("İstanbul", texts[6:])]:
         assert [row[-1] for row in run(query)] == matching
+
+
+def test_two_prefix_ranking_avoids_repeated_full_scans_for_reverse_order(monkeypatch):
+    checks = []
+
+    class Word(str):
+        def startswith(self, prefix):
+            checks.append(prefix)
+            return super().startswith(prefix)
+
+    query = db.CompiledSearch("alpha beta")
+    words = [Word("beta")] + [Word("middle")] * 1000 + [Word("alphabet")]
+    monkeypatch.setattr(db, "_SEARCH_WORD_RE", type("Words", (), {"findall": lambda self, text: words})())
+    assert query.score("synthetic") == (2, 1001, 0, 1002)
+    assert len(checks) <= 2 * len(words)
+
+
+@pytest.mark.parametrize("query,text,expected", [
+    ("car cardinal", "cardinal careful", (2, 1, 0, 2)),
+    ("car cardinal", "cardinal word cardinal", (1, 2, 0, 3)),
+    ("cardinal car", "cardinal only", None),
+    ("alpha alpha", "alpha word alphabet alpha", (0, 1, 2, 4)),
+    ("aa bb", "aa other bb aa bb", (0, 1, 3, 5)),
+    ("alpha beta gamma", "alpha alpha beta gamma", (0, 2, 1, 4)),
+])
+def test_prefix_ranking_keeps_first_match_and_distinct_token_rules(query, text, expected):
+    assert db.CompiledSearch(query).score(text) == expected

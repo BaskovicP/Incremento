@@ -227,7 +227,7 @@
   "study_resources": "Materijali za učenje",
   "study_link_recording": "Poveži snimku…",
   "reader_default_annotation_color": "Zadana boja",
-  "reader_default_annotation_color_help": "Odaberite spremljenu boju za nova označavanja (Ctrl/Cmd+H). Odabir drugih boja ne mijenja ovu zadanu boju.",
+  "reader_default_annotation_color_help": "Odaberite spremljenu boju za nova označavanja. Odabir drugih boja ne mijenja ovu zadanu boju.",
   "reader_annotation_style": "Stil",
   "reader_annotation_appearance": "Izgled oznake",
   "reader_annotation_style_help": "Odaberite stil i boju, zatim označite odabrani tekst.",

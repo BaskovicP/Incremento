@@ -21,6 +21,7 @@ except ImportError:
 from .file_shell import open_companion_url
 from .browser_profiles import create_browser_profile, destroy_browser
 from .selection_search import browser_address_url
+from .scoped_shortcuts import bind_scoped_shortcut
 
 
 def _http_url(url) -> bool:
@@ -174,9 +175,7 @@ class GoogleSearchDialog(QDockWidget):
         self._escape = QShortcut(QKeySequence(QKeySequence.StandardKey.Cancel), self)
         self._escape.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self._escape.activated.connect(self.close)
-        self._address_shortcut = QShortcut(QKeySequence("Ctrl+L"), self)
-        self._address_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
-        self._address_shortcut.activated.connect(self._focus_address)
+        bind_scoped_shortcut(self, "google_search_address", self._focus_address)
         if isinstance(parent, QMainWindow):
             parent.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self)
         self.setFloating(True)

@@ -9,6 +9,149 @@ from textwrap import dedent
 import pytest
 
 
+def test_bookshelf_explains_each_reading_list_on_hover_and_when_opened(tmp_path):
+    script = dedent('''
+        import sys, types
+        from pathlib import Path
+        from aqt.qt import QApplication, QEvent, QHelpEvent, QLabel, QTextDocument, QToolTip
+        package = types.ModuleType('incremento')
+        package.__path__ = [str(Path.cwd())]
+        sys.modules['incremento'] = package
+        from incremento.backend import paths
+        from incremento.frontend import pdf_bookshelf as shelf
+        from incremento.frontend.qt_button_hints import configure_button_hover_help
+
+        app = QApplication([])
+        configure_button_hover_help(True, {})
+        root = sys.argv[1]
+        paths.set_active_profile('Reading')
+        shelf.mw = types.SimpleNamespace(
+            addonManager=types.SimpleNamespace(getConfig=lambda *_: {}),
+            col=types.SimpleNamespace(media=types.SimpleNamespace(dir=lambda: root)))
+        dialog = shelf._DocumentBookshelfDialog(addon_dir=root, entries=[])
+        dialog.show()
+        app.processEvents()
+
+        for button, panel, description in (
+            (dialog._queue_button, dialog._queue_panel,
+             'Rotate through books. Read next opens the first book and moves it to the end of the queue. '
+             'For example, with Biology 101 followed by Chemistry 101, Read next opens Biology 101 '
+             'and puts Chemistry 101 first.'),
+            (dialog._plan_button, dialog._plan_panel,
+             'Study your planned books in order in Incremento sessions. '
+             'For example, if Biology 101 is first and Chemistry 101 is second, '
+             'the session can pick Biology 101 if it meets your session settings. '
+             'Chemistry 101 becomes eligible only after you mark Biology 101 complete.'),
+        ):
+            pos = button.rect().center()
+            app.sendEvent(button, QHelpEvent(QEvent.Type.ToolTip, pos, button.mapToGlobal(pos)))
+            tooltip = QTextDocument()
+            tooltip.setHtml(QToolTip.text())
+            assert tooltip.toPlainText() == description, button.text()
+            assert button.accessibleDescription() == description
+            QToolTip.hideText()
+            button.click()
+            app.processEvents()
+            assert any(label.isVisible() and label.text() == description for label in panel.findChildren(QLabel))
+
+        dialog.reject()
+    ''')
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path)],
+        cwd=Path(__file__).resolve().parents[1], env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+        capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_reading_plan_reorders_advances_and_can_reopen_completed_books(tmp_path):
+    script = dedent('''
+        import sys, types
+        from copy import deepcopy
+        from pathlib import Path
+        from aqt.qt import QApplication, QModelIndex, Qt
+        package = types.ModuleType('incremento')
+        package.__path__ = [str(Path.cwd())]
+        sys.modules['incremento'] = package
+        from incremento.backend import paths
+        from incremento.frontend import pdf_bookshelf as shelf
+        app = QApplication([])
+        root = sys.argv[1]
+        paths.set_active_profile('Reading')
+        saved = {}
+        manager = types.SimpleNamespace(getConfig=lambda *_: deepcopy(saved),
+                                        writeConfig=lambda _, cfg: saved.update(deepcopy(cfg)))
+        shelf.mw = types.SimpleNamespace(addonManager=manager,
+            col=types.SimpleNamespace(media=types.SimpleNamespace(dir=lambda: root)))
+        shelf._bookshelf_source_path = lambda entry, **kw: entry.source_filename
+        entries = [shelf._BookshelfEntry('First', 1, 'PDF', source_filename='first.pdf'),
+                   shelf._BookshelfEntry('Second', 2, 'EPUB', source_filename='second.epub')]
+
+        def open_shelf(**kwargs):
+            dialog = shelf._DocumentBookshelfDialog(addon_dir=root, entries=entries, **kwargs)
+            dialog.show()
+            app.processEvents()
+            return dialog
+
+        def saved_plan():
+            return saved['bookshelf_reading_plan_by_profile']['Reading']
+
+        dialog = open_shelf()
+        dialog._queue_button.click()
+        dialog._plan_button.click()
+        panel = dialog._plan_panel
+        assert panel.isVisible() and not dialog._queue_panel.isVisible()
+        for row in range(dialog._list.count()):
+            dialog._list.item(row).setSelected(True)
+        panel._add.click()
+        panel._add.click()
+        assert saved_plan()['order'] == [1, 2] and saved_plan()['completed'] == []
+        entry_tokens = saved_plan()['entry_tokens'].copy()
+        assert set(entry_tokens) == {'1', '2'}
+        assert panel.books.item(1).text() == '2. Second\\nWaiting for First'
+        assert panel.books.model().moveRow(QModelIndex(), 1, QModelIndex(), 0)
+        app.processEvents()
+        assert saved_plan()['order'] == [2, 1]
+        assert panel.books.item(1).text() == '2. First\\nWaiting for Second'
+        panel.books.setCurrentRow(0)
+        panel._complete.click()
+        assert panel.books.item(0).text() == '1. Second\\nComplete'
+        assert panel.books.currentItem().data(Qt.ItemDataRole.UserRole) == 1
+        assert saved_plan() == {'order': [2, 1], 'completed': [2], 'entry_tokens': entry_tokens}
+        dialog.reject()
+
+        dialog = open_shelf()
+        panel = dialog._plan_panel
+        assert panel.books.item(1).text() == '2. First\\nNext in plan'
+        panel._open_next.click()
+        assert dialog.selected_card_id == 1 and not dialog.open_card_to_study
+        assert saved_plan() == {'order': [2, 1], 'completed': [2], 'entry_tokens': entry_tokens}
+
+        dialog = open_shelf()
+        panel = dialog._plan_panel
+        panel.books.setCurrentRow(0)
+        panel._complete.click()
+        assert saved_plan()['completed'] == []
+        assert saved_plan()['entry_tokens']['2'] != entry_tokens['2']
+        assert saved_plan()['entry_tokens']['1'] == entry_tokens['1']
+        assert panel.books.item(1).text() == '2. First\\nWaiting for Second'
+        dialog.reject()
+        selector = open_shelf(selection_only=True)
+        assert not hasattr(selector, '_plan_button')
+        selector.reject()
+        paths.set_active_profile('Other')
+        dialog = open_shelf()
+        assert dialog._plan_panel.books.count() == 0
+        dialog.reject()
+    ''')
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path)],
+        cwd=Path(__file__).resolve().parents[1], env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+        capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_reading_queue_reorders_and_rotates_across_bookshelf_visits(tmp_path):
     script = dedent('''
         import sys, types
@@ -152,15 +295,18 @@ def test_bookshelf_custom_list_moves_keep_filters_pinned_and_persist_per_profile
             assert bool(flags & Qt.ItemFlag.ItemIsDragEnabled) == (row >= len(pinned))
             assert not flags & Qt.ItemFlag.ItemIsDropEnabled
         widget.setCurrentRow(5)
+        assert len(writes) == 1  # Selecting a list now saves its stable ID.
+        assert writes[0]['bookshelf_selected_list_by_profile'] == {'Reading': zulu}
         move(widget, 5, 3)
         assert order(widget) == pinned + [zulu, alpha, middle]
         assert widget.currentItem().data(Qt.ItemDataRole.UserRole) == zulu
         assert dialog._list.count() == 1
         assert widget.currentItem().text() == 'Zulu  1'
-        assert len(writes) == 1
+        assert len(writes) == 2
+        assert writes[-1]['bookshelf_list_order_by_profile'] == {'Reading': [zulu, alpha, middle]}
         move(widget, 3, 0)
         assert order(widget) == pinned + [zulu, alpha, middle]
-        assert len(writes) == 1
+        assert len(writes) == 2
         dialog.reject()
 
         document_lists.rename_document_list(root, 'Reading', zulu, 'Renamed')
@@ -183,6 +329,102 @@ def test_bookshelf_custom_list_moves_keep_filters_pinned_and_persist_per_profile
         dialog = open_shelf()
         assert order(dialog._list_sidebar) == pinned + [zulu, middle, added]
         dialog.reject()
+    ''')
+    result = subprocess.run([sys.executable, "-c", script, str(tmp_path)],
+        cwd=Path(__file__).resolve().parents[1], env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+        capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_bookshelf_restores_last_list_and_visible_books_per_profile(tmp_path):
+    script = dedent('''
+        import sys, types, json
+        from pathlib import Path
+        from aqt.qt import QApplication, Qt
+        package = types.ModuleType('incremento')
+        package.__path__ = [str(Path.cwd())]
+        sys.modules['incremento'] = package
+        from incremento.backend import document_lists, paths
+        from incremento.frontend import pdf_bookshelf as shelf
+        app = QApplication([])
+        root = sys.argv[1]
+        config_path = Path(root) / 'config.json'
+        config_path.write_text('{}')
+        writes = []
+        def write_config(_package, config):
+            writes.append(config['bookshelf_selected_list_by_profile'].copy())
+            config_path.write_text(json.dumps(config))
+        shelf.mw = types.SimpleNamespace(
+            addonManager=types.SimpleNamespace(getConfig=lambda *_: json.loads(config_path.read_text()),
+                                              writeConfig=write_config),
+            col=types.SimpleNamespace(media=types.SimpleNamespace(dir=lambda: root)))
+        shelf.configured_priority_lower_is_more_important = lambda: True
+        paths.set_active_profile('Reading')
+        selected = document_lists.create_document_list(root, 'Reading', 'Learning')
+        other = document_lists.create_document_list(root, 'Reading', 'Other books')
+        entries = [shelf._BookshelfEntry('Learning book', 1, 'PDF', source_filename='one.pdf',
+                                         list_ids=(selected,)),
+                   shelf._BookshelfEntry('Other book', 2, 'EPUB', source_filename='two.epub',
+                                         list_ids=(other,)),
+                   shelf._BookshelfEntry('Unlisted', 3, 'PDF', source_filename='three.pdf')]
+        def open_shelf(**kwargs):
+            return shelf._DocumentBookshelfDialog(addon_dir=root, entries=entries, **kwargs)
+        def select(dialog, scope):
+            widget = dialog._list_sidebar
+            widget.setCurrentItem(next(widget.item(i) for i in range(widget.count())
+                                       if widget.item(i).data(Qt.ItemDataRole.UserRole) == scope))
+        def assert_scope(dialog, scope, cards):
+            assert dialog._list_sidebar.currentItem().data(Qt.ItemDataRole.UserRole) == scope
+            assert {dialog._list.item(i).data(Qt.ItemDataRole.UserRole).card_id
+                    for i in range(dialog._list.count())} == set(cards)
+
+        dialog = open_shelf()
+        assert_scope(dialog, 'all', [1, 2, 3])
+        select(dialog, selected)
+        assert_scope(dialog, selected, [1])
+        dialog.reject()
+        document_lists.rename_document_list(root, 'Reading', selected, 'Renamed')
+        dialog = open_shelf()
+        assert_scope(dialog, selected, [1])
+        assert writes == [{'Reading': selected}]  # Opening is read-only.
+        dialog.reject()
+
+        # A temporary document picker must not overwrite normal bookshelf state.
+        picker = open_shelf(selection_only=True)
+        assert_scope(picker, 'all', [1, 2, 3])
+        select(picker, other)
+        picker.reject()
+        assert writes == [{'Reading': selected}]
+
+        paths.set_active_profile('Other')
+        document_lists.create_document_list(root, 'Other', 'Unrelated list')
+        dialog = open_shelf()
+        assert_scope(dialog, 'all', [1, 2, 3])
+        select(dialog, 'unlisted')
+        assert_scope(dialog, 'unlisted', [3])
+        dialog.reject()
+        dialog = open_shelf()
+        assert_scope(dialog, 'unlisted', [3])
+        paths.set_active_profile('Reading')
+        select(dialog, 'all')  # A stale dialog cannot change either profile's saved choice.
+        dialog.reject()
+        dialog = open_shelf()
+        assert_scope(dialog, selected, [1])
+        dialog.reject()
+        document_lists.delete_document_list(root, 'Reading', selected)
+        dialog = open_shelf()
+        assert_scope(dialog, 'all', [1, 2, 3])
+        select(dialog, 'no_reason')
+        dialog.reject()
+        dialog = open_shelf()
+        assert_scope(dialog, 'no_reason', [1, 2, 3])
+        select(dialog, 'all')
+        dialog.reject()
+        dialog = open_shelf()
+        assert_scope(dialog, 'all', [1, 2, 3])
+        dialog.reject()
+        assert json.loads(config_path.read_text())['bookshelf_selected_list_by_profile'] == {
+            'Reading': 'all', 'Other': 'unlisted'}
     ''')
     result = subprocess.run([sys.executable, "-c", script, str(tmp_path)],
         cwd=Path(__file__).resolve().parents[1], env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
@@ -250,7 +492,8 @@ def test_pdf_source_typing_uses_loaded_shortcuts_and_refreshes_bindings_on_setti
             addonManager=object(), taskman=types.SimpleNamespace(run_in_background=lambda *a, **kw: None))
         from incremento.frontend.pdf_dialog import AddPdfDialog
         from incremento.frontend.qt_button_hints import configure_button_hover_help
-        from incremento.frontend.settings_dialog import resolved_runtime_shortcuts
+        from incremento.frontend.scoped_shortcuts import apply_scoped_shortcuts, dispatch_scoped_shortcut
+        from incremento.frontend.settings_dialog import default_shortcuts, resolved_runtime_shortcuts
         dialog = AddPdfDialog(root, deck_names=['Topics'])
         source_pdf = str(Path(root) / 'synthetic.pdf')
         Path(source_pdf).write_bytes(b'%PDF-1.7')
@@ -594,7 +837,10 @@ def test_bookshelf_edits_shared_document_notes_filters_lists_and_keeps_import_dr
         shelf._active_profile = paths.get_active_profile
         shelf.configured_priority_lower_is_more_important = lambda: True
         shelf._start = None
+        config = {}
         shelf.mw = types.SimpleNamespace(col=types.SimpleNamespace(media=types.SimpleNamespace(dir=lambda:root)),
+            addonManager=types.SimpleNamespace(getConfig=lambda *_: dict(config),
+                                              writeConfig=lambda _, values: config.update(values)),
             taskman=types.SimpleNamespace(run_in_background=lambda *a, **k:None))
         biology=library.create_document_list(root,'Captured','Biology')
         psychology=library.create_document_list(root,'Captured','Psychology')
@@ -603,7 +849,7 @@ def test_bookshelf_edits_shared_document_notes_filters_lists_and_keeps_import_dr
                  shelf._BookshelfEntry('An EPUB',3,'EPUB',source_filename='other.epub')]
         dialog=shelf._DocumentBookshelfDialog(addon_dir=root,entries=entries)
         editor=dialog._book_details
-        assert dialog._splitter.count()==4  # Lists, covers, Details, and the collapsed reading queue.
+        assert dialog._splitter.count()==5  # Lists, covers, Details, and both collapsed reading panels.
         editor._reason.setPlainText('ChatGPT suggested it for biology.')
         editor._source.setText('A blog I liked')
         def choose_lists():

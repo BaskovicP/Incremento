@@ -90,6 +90,46 @@ def test_asset_redirects_rebase_css_and_repeated_images_are_fetched_once(assets)
     assert assets.calls.count("https://cdn.test/assets/photo.png") == 1
 
 
+@pytest.mark.parametrize("layout", ["website", "article"])
+def test_offline_pdf_recovers_medium_picture_when_primary_image_is_unavailable(assets, layout):
+    from webpage_export import prepare_export_html
+
+    url = "https://medium.com/@example/article"
+    cdn = "https://miro.medium.com/v2/resize:fit:"
+    preferred = cdn + "1155/1*fixture.png"
+    webp = cdn + "640/format:webp/1*fixture.png"
+    original = cdn + "640/1*fixture.png"
+    assets.files[preferred] = ("text/html", b"Image unavailable")
+    assets.files[webp] = ("text/html", b"Image variant unavailable")
+    assets.files[original] = ("image/png", PNG)
+    html = f"""<article><h1>Article</h1><figure><picture>
+        <source type="image/webp" srcset="{webp} 640w">
+        <source srcset="{original} 640w">
+        <img src="{preferred}" width="700" height="400" loading="lazy" alt="Article diagram">
+        </picture><figcaption>Diagram caption</figcaption></figure></article>"""
+
+    prepared = prepare_export_html(html, url, style=layout)
+    soup = BeautifulSoup(webpage_resources.build_offline_webpage_html(prepared, url), "html.parser")
+
+    assert soup.img.get("src") == "data:image/png;base64," + base64.b64encode(PNG).decode()
+    assert soup.img["alt"] == "Article diagram"
+    assert soup.figcaption.get_text() == "Diagram caption"
+    assert soup.source is None
+    assert assets.calls == [preferred, webp, original]
+
+
+def test_offline_snapshot_uses_guarded_srcset_fallback_for_an_image_without_src(assets):
+    public = "https://example.test/diagram,a.png"
+    assets.files[public] = ("image/png", PNG)
+    html = f'<img srcset="file:///private/diagram.png 1x, http://127.0.0.1/diagram.png 2x, {public} 3x">'
+
+    soup = BeautifulSoup(webpage_resources.build_offline_webpage_html(html, "https://example.test"), "html.parser")
+
+    assert soup.img.get("src") == "data:image/png;base64," + base64.b64encode(PNG).decode()
+    assert not soup.img.has_attr("srcset")
+    assert assets.calls == [public]
+
+
 @pytest.mark.parametrize("base, destination, metadata, label", [
     ("https://example.test/guide", "/docs/guide", 'aria-label="Open &lt;guide&gt;"', "Open <guide>"),
     ("https://example.test/guide", "/docs/guide", "", "docs / guide"),

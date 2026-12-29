@@ -806,9 +806,9 @@ msgstr "Idi na stranicu EPUB-a · {location}"
 msgid "reader_epub_highlight_count_accessible"
 msgstr "Broj oznaka u EPUB čitaču"
 
-#. EPUB reader display: Highlight the current selection (Alt+H)
+#. EPUB reader display: Highlight the current selection
 msgid "reader_epub_highlight_tooltip"
-msgstr "Označi trenutačni odabir (Alt+H)"
+msgstr "Označi trenutačni odabir"
 
 #. EPUB reader display: Highlights {count}
 msgid "reader_epub_highlights_count"
@@ -946,9 +946,9 @@ msgstr "Pretraži ovaj EPUB"
 msgid "reader_epub_show_full_controls"
 msgstr "Prikaži sve kontrole EPUB čitača"
 
-#. EPUB reader display: Capture the current selection as an image (Alt+S)
+#. EPUB reader display: Capture the current selection as an image
 msgid "reader_epub_snapshot_tooltip"
-msgstr "Snimi trenutačni odabir kao sliku (Alt+S)"
+msgstr "Snimi trenutačni odabir kao sliku"
 
 #. EPUB reader display: You reached this EPUB's daily page limit. / Allowed today: up to page {allowed}. Target: page {target}.
 msgid "reader_epub_soft_limit_summary"
@@ -4419,7 +4419,7 @@ msgid "reader_default_annotation_color"
 msgstr "Zadana boja"
 
 msgid "reader_default_annotation_color_help"
-msgstr "Odaberite spremljenu boju za nova označavanja (Ctrl/Cmd+H). Odabir drugih boja ne mijenja ovu zadanu boju."
+msgstr "Odaberite spremljenu boju za nova označavanja. Odabir drugih boja ne mijenja ovu zadanu boju."
 
 msgid "reader_bookshelf_sort_by"
 msgstr "Poredaj po:"
@@ -4922,8 +4922,14 @@ msgid "reader_bookshelf_queue_next"
 msgstr "Čitaj sljedeću"
 
 #: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_description"
+msgstr ""
+"Izmjenjujte knjige koje čitate. Gumb „Čitaj sljedeću” otvara prvu knjigu i premješta je na kraj reda. "
+"Primjerice, ako nakon knjige „Osnove biologije” slijedi „Osnove kemije”, gumb „Čitaj sljedeću” otvorit će „Osnove biologije” i staviti „Osnove kemije” na prvo mjesto."
+
+#: frontend/pdf_bookshelf.py
 msgid "reader_bookshelf_queue_hint"
-msgstr "Povucite knjige da ih preuredite. Čitaj sljedeću otvara prvu knjigu i premješta je na kraj."
+msgstr "Povucite knjige za promjenu redoslijeda."
 
 #: frontend/pdf_bookshelf.py
 msgid "reader_bookshelf_queue_empty"
@@ -4940,6 +4946,85 @@ msgstr "Pomakni knjigu dolje"
 #: frontend/pdf_bookshelf.py
 msgid "reader_bookshelf_queue_unavailable"
 msgstr "Datoteka ove knjige nije dostupna."
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan"
+msgstr "Plan čitanja"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan_description"
+msgstr ""
+"U sesijama učenja u Incrementu učite iz knjiga redoslijedom iz plana. "
+"Primjerice, ako je prva knjiga „Osnove biologije”, a druga „Osnove kemije”, prva se može uključiti u sesiju ako zadovoljava njezine postavke. "
+"„Osnove kemije” mogu ući u sesiju tek kada knjigu „Osnove biologije” označite kao dovršenu."
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan_open_next"
+msgstr "Otvori sljedeću knjigu"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan_remove"
+msgstr "Ukloni"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan_missing"
+msgstr "Knjiga nedostaje"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan_unavailable"
+msgstr "Knjiga nije dostupna."
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan_complete"
+msgstr "Dovršeno"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan_waiting"
+msgstr "Čeka dovršetak knjige {title}"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan_next"
+msgstr "Sljedeća u planu"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan_progress"
+msgstr "Dovršeno {complete} od {total} knjiga"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan_finished"
+msgstr "Plan čitanja je dovršen."
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan_empty"
+msgstr "Na polici odaberite knjige koje želite dodati u plan."
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan_reopen"
+msgstr "Označi kao nedovršeno"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan_mark_complete"
+msgstr "Označi kao dovršeno"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan_changed"
+msgstr "Plan čitanja je promijenjen. Pokušajte ponovno."
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan_limit"
+msgstr "Plan čitanja može sadržavati najviše {count} knjiga."
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan_reorder_hint"
+msgstr "Povucite retke ili upotrijebite strelice za promjenu redoslijeda knjiga."
+
+#: frontend/reading_plan_actions.py
+msgid "reader_plan_complete_saved"
+msgstr "Knjiga je označena kao dovršena u planu čitanja."
+
+#: frontend/reading_plan_actions.py
+msgid "reader_plan_unfinished_saved"
+msgstr "Knjiga je označena kao nedovršena u planu čitanja."
 
 #: frontend/pdf_bookshelf.py
 msgid "reader_bookshelf_queue_changed"

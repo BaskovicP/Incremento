@@ -223,7 +223,7 @@
   "study_resources": "学习资源",
   "study_link_recording": "关联录音或视频…",
   "reader_default_annotation_color": "默认颜色",
-  "reader_default_annotation_color_help": "选择新高亮的默认颜色（Ctrl/Cmd+H）。选择其他颜色不会更改此默认值。",
+  "reader_default_annotation_color_help": "选择新高亮的默认颜色。选择其他颜色不会更改此默认值。",
   "reader_annotation_style": "样式",
   "reader_annotation_appearance": "标注外观",
   "reader_annotation_style_help": "选择样式和颜色，然后标记所选文字。",

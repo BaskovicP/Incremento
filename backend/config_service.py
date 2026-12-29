@@ -11,9 +11,11 @@ from typing import Any, Mapping
 try:
     from .i18n import normalize_language_choice
     from .highlight_colors import normalize_highlight_color
+    from .reading_plan import READING_PLANS_KEY, normalize_reading_plans, reading_plan_from_config
 except ImportError:
     from i18n import normalize_language_choice
     from highlight_colors import normalize_highlight_color
+    from reading_plan import READING_PLANS_KEY, normalize_reading_plans, reading_plan_from_config
 
 try:
     from .backup_schedule import normalize_policy
@@ -119,6 +121,17 @@ def normalize_bookshelf_sort_preferences(value: Any) -> dict:
             'random_seed': seed if type(seed) is int and 0 <= seed < 2**63 else 0,
         }
     return result
+
+
+def normalize_bookshelf_selected_lists(value: Any) -> dict[str, str | int]:
+    if not isinstance(value, Mapping):
+        return {}
+    return {
+        profile: scope for profile, scope in value.items()
+        if isinstance(profile, str) and 0 < len(profile) <= 255
+        and ((type(scope) is int and 0 < scope < 2**63)
+             or (isinstance(scope, str) and scope in ('all', 'unlisted', 'no_reason')))
+    }
 
 
 def _normalize_ordered_ids_by_profile(value: Any) -> dict[str, list[int]]:
@@ -513,17 +526,22 @@ def normalize_pdf_snapshot_auto_fields(value: Any) -> dict[str, str]:
 
 def normalize_config(raw: Mapping[str, Any] | None) -> dict:
     """Return a validated config while preserving forward-compatible keys."""
-    config = copy.deepcopy(dict(raw or {}))
+    source = dict(raw or {})
+    # Dialog normalization and the preset alias each make their own copies.
+    config = copy.deepcopy({key: value for key, value in source.items()
+                            if key not in {"dialog", "profiles", "scheduler_presets"}})
     config["companion_browser"] = configured_companion_browser(config)
     config["web_search_engine"] = configured_web_search_engine(config)
     config["search_remember_logins"] = configured_search_remember_logins(config)
-    config["day_end_time"] = configured_day_end_time(config)
+    config["day_end_time"] = configured_day_end_time(source)
     config["ui_language"] = normalize_language_choice(config.get("ui_language"))
     config['study_workspace_enabled'] = configured_study_workspace_enabled(config)
     config['bookshelf_caption_fields'] = normalize_bookshelf_caption_fields(config.get('bookshelf_caption_fields'))
     config['bookshelf_sort_by_profile'] = normalize_bookshelf_sort_preferences(config.get('bookshelf_sort_by_profile'))
+    config['bookshelf_selected_list_by_profile'] = normalize_bookshelf_selected_lists(config.get('bookshelf_selected_list_by_profile'))
     for key in ('bookshelf_reading_queue_by_profile', 'bookshelf_list_order_by_profile'):
         config[key] = _normalize_ordered_ids_by_profile(config.get(key))
+    config[READING_PLANS_KEY] = normalize_reading_plans(config.get(READING_PLANS_KEY))
     config["config_schema_version"] = CONFIG_SCHEMA_VERSION
     config["extract_default_type"] = configured_extract_default_type(config)
     config["topic_done_tag"] = configured_topic_done_tag(config)
@@ -606,14 +624,14 @@ def normalize_config(raw: Mapping[str, Any] | None) -> dict:
                 config.get(key), number_default, minimum, maximum, cast
             )
 
-    config["dialog"] = _normalize_dialog(config.get("dialog"))
+    config["dialog"] = _normalize_dialog(source.get("dialog"))
 
     # "profiles" was the historical name for scheduler presets and was often
     # confused with Anki profiles. Keep a synchronized compatibility alias
     # while new code and exported config use the explicit name.
-    presets = config.get("scheduler_presets")
+    presets = source.get("scheduler_presets")
     if not isinstance(presets, Mapping):
-        presets = config.get("profiles")
+        presets = source.get("profiles")
     normalized_presets = {
         str(name): _normalize_dialog(values)
         for name, values in (presets.items() if isinstance(presets, Mapping) else [])
@@ -661,6 +679,21 @@ def save_addon_config(addon_manager, addon_package: str, config: Mapping[str, An
         return config
     addon_manager.writeConfig(addon_package, normalized)
     return normalized
+
+
+def set_reading_plan_book_complete(
+    addon_manager, addon_package: str, profile: str, card_id: int, *, complete: bool, col=None,
+) -> bool | None:
+    """Set explicit completion for a current plan member. Return whether it changed."""
+    config = load_addon_config(addon_manager, addon_package)
+    plan = reading_plan_from_config(config, profile)
+    if card_id not in plan.order:
+        return None
+    if complete == (card_id in plan.completed_books((card_id,), col=col)):
+        return False
+    config[READING_PLANS_KEY][profile] = plan.with_completion(card_id, complete=complete).record()
+    save_addon_config(addon_manager, addon_package, config)
+    return True
 
 
 def migrate_persisted_config(addon_manager, addon_package: str) -> tuple[dict, bool]:

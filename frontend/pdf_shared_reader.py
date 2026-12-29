@@ -5,6 +5,12 @@ module globals: navigation, callbacks, and document identity belong to this pane
 """
 import json
 import math
+import sqlite3
+
+try:
+    from ..backend.pdf_manager import set_pdf_side_position
+except ImportError:
+    from backend.pdf_manager import set_pdf_side_position
 
 
 # Only reader tools are accepted; review/card/scheduling commands never reach
@@ -44,6 +50,7 @@ class SharedPdfReader:
         self.search_generation = 0
         self._find_queries = None
         self.page_labels = ()
+        self._find_transient = False
 
     def current(self):
         return self.state.is_current(self.service._active_profile(), self.nonce)
@@ -58,6 +65,17 @@ class SharedPdfReader:
 
     def page_allowed(self, value, *, zero=False):
         return type(value) is int and (0 if zero else 1) <= value <= self.state.max_page
+
+    def _save_reading_position(self):
+        if not getattr(self.owner, 'remember_reading_position', False) or self._find_transient:
+            return
+        state = self.state
+        try:
+            set_pdf_side_position(self.service._ADDON_DIR, state.profile, state.card_id,
+                                  state.filename, state.page, state.scroll_ratio)
+        except sqlite3.Error:
+            # A busy or unavailable progress store must not interrupt reading.
+            pass
 
     def refresh(self, kind):
         if not self.current():
@@ -157,6 +175,8 @@ class SharedPdfReader:
                     return False
                 self.search_generation += 1
                 state.page, state.scroll_ratio = page, 0
+                self._find_transient = bool(options)
+                self._save_reading_position()
                 self.owner.command('position')
             else:
                 if options:
@@ -169,7 +189,11 @@ class SharedPdfReader:
             ratio = data.get('scrollRatio')
             if type(ratio) not in (int, float) or not math.isfinite(ratio) or not 0 <= ratio <= 1:
                 return False
+            if 'page' in data and (type(data['page']) is not int or data['page'] != state.page):
+                return False
             state.scroll_ratio = ratio
+            if data.get('cardId') == state.card_id and data.get('page') == state.page:
+                self._save_reading_position()
         elif name in ('incremento_pdf_hl_add', 'incremento_pdf_hl_update'):
             highlight = data['highlight']
             if not isinstance(highlight, dict) or not self.page_allowed(highlight.get('page')):

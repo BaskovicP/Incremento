@@ -324,7 +324,7 @@ def _logical_date_bounds_ms(logical_date: date, day_end: str) -> tuple[int, int]
     return int(start.timestamp() * 1000), int(end.timestamp() * 1000)
 
 
-def _daily_breakdown_tag(note, classifier) -> str:
+def _daily_breakdown_tag(tags, classifier) -> str:
     excluded = {
         str(tag or "").strip().casefold()
         for tag in (
@@ -333,7 +333,7 @@ def _daily_breakdown_tag(note, classifier) -> str:
         )
         if str(tag or "").strip()
     }
-    for raw_tag in getattr(note, "tags", None) or ():
+    for raw_tag in tags or ():
         tag = str(raw_tag or "").strip()
         if tag and not tag.startswith("__") and tag.casefold() not in excluded:
             return tag
@@ -433,7 +433,7 @@ def learning_outcome_history_from_collection(
 
 
 def _learning_outcomes_for_ranges(collection, ranges, *, classifier, topic_predicate, should_cancel):
-    """Bound grouped rows with a (card, day) cursor without truncating totals."""
+    """Page by revlog timestamp, keeping distinct card IDs for one day only."""
     if collection is None:
         return None
     try:
@@ -455,57 +455,56 @@ def _learning_outcomes_for_ranges(collection, ranges, *, classifier, topic_predi
             "failed_cards": 0,
             "stages": {stage: dict.fromkeys(ratings, 0) for stage in stages},
         } for logical_date, _start, _end in ranges]
-        # Explicit timestamp boundaries avoid SQLite/host timezone differences.
-        day_case = "CASE " + " ".join(
-            f"WHEN id < ? THEN {index}" for index in range(len(ranges))
-        ) + " END"
-        day_ends = [end for _day, _start, end in ranges]
-        sums = ", ".join(
-            f"SUM(CASE WHEN type = {stage} AND ease = {ease} THEN 1 ELSE 0 END)"
-            for stage in range(3) for ease in range(1, 5)
-        )
-        last_card_id = 0
-        last_day_index = -1
+        # Revlog IDs are ordered timestamps. Advance the lower bound rather
+        # than grouping the entire remaining window for each page of cards.
+        lower = ranges[0][1]
+        day_index = 0
+        seen: set[int] = set()
+        failed: set[int] = set()
         while True:
             if should_cancel is not None and should_cancel():
                 return None
             rows = collection.db.all(
-                f"SELECT cid, {day_case} AS day_index, {sums} FROM revlog "
-                "WHERE id >= ? AND id < ? AND cid >= ? "
-                "AND type IN (0, 1, 2) AND ease BETWEEN 1 AND 4 "
-                "GROUP BY cid, day_index HAVING cid > ? OR day_index > ? "
-                "ORDER BY cid, day_index LIMIT 500",
-                *day_ends, ranges[0][1], ranges[-1][2], last_card_id,
-                last_card_id, last_day_index,
+                "SELECT id, cid, type, ease FROM revlog WHERE id >= ? AND id < ? "
+                "AND cid > 0 AND type IN (0, 1, 2) AND ease BETWEEN 1 AND 4 "
+                "ORDER BY id LIMIT 500",
+                lower, ranges[-1][2],
             )
             if not rows:
                 break
             item_ids = None
+            candidates = {row[1] for row in rows}
             if use_bulk:
                 partition = _bulk_classify_candidate_ids(
-                    sorted({row[0] for row in rows}), collection=collection, classifier=classifier,
+                    candidates, collection=collection, classifier=classifier,
                 )
                 if partition is not None:
                     item_ids = set(partition[1])
-            for row in rows:
-                if should_cancel is not None and should_cancel():
-                    return None
-                card_id = int(row[0])
-                if item_ids is not None:
-                    if card_id not in item_ids:
-                        continue
-                elif topic_predicate(
-                    collection.get_card(card_id), classifier=classifier, col=collection,
-                ):
+            if item_ids is None:
+                item_ids = set()
+                for cid in candidates:
+                    if should_cancel is not None and should_cancel():
+                        return None
+                    if not topic_predicate(collection.get_card(cid), classifier=classifier, col=collection):
+                        item_ids.add(cid)
+            for timestamp, cid, stage, ease in rows:
+                if cid not in item_ids:
                     continue
-                day = result[int(row[1])]
-                day["cards"] += 1
-                day["failed_cards"] += int(any(row[index] for index in (2, 6, 10)))
-                for stage_index, stage in enumerate(stages):
-                    for rating_index, rating in enumerate(ratings):
-                        day["stages"][stage][rating] += int(row[2 + stage_index * 4 + rating_index])
-            last_card_id = int(rows[-1][0])
-            last_day_index = int(rows[-1][1])
+                while timestamp >= ranges[day_index][2]:
+                    day_index += 1
+                    seen.clear()
+                    failed.clear()
+                day = result[day_index]
+                if cid not in seen:
+                    seen.add(cid)
+                    day["cards"] += 1
+                if ease == 1 and cid not in failed:
+                    failed.add(cid)
+                    day["failed_cards"] += 1
+                day["stages"][stages[stage]][ratings[ease - 1]] += 1
+            if len(rows) < 500:
+                break
+            lower = rows[-1][0] + 1
         return result
     except Exception:
         return None
@@ -525,6 +524,7 @@ def daily_tag_breakdown_from_collection(
     """
     if collection is None:
         return None
+    default_predicate = topic_predicate is None
     try:
         if classifier is None or topic_predicate is None:
             try:
@@ -554,6 +554,26 @@ def daily_tag_breakdown_from_collection(
         return None
 
     result = _empty_tag_breakdown()
+    if default_predicate:
+        try:
+            from .cards import _bulk_classify_candidate_ids, _supports_bulk_topic_classification
+        except ImportError:
+            from cards import _bulk_classify_candidate_ids, _supports_bulk_topic_classification
+        if _supports_bulk_topic_classification(collection, classifier):
+            tags_by_id: dict[int, list[str]] = {}
+            partition = _bulk_classify_candidate_ids(
+                [cid for cid, _ in review_rows], collection=collection, classifier=classifier,
+                tags_by_id=tags_by_id,
+            )
+            if partition is not None:
+                topics = set(partition[0])
+                for cid, count in review_rows:
+                    if cid in tags_by_id:
+                        tag = _daily_breakdown_tag(tags_by_id[cid], classifier)
+                        counts = result["counts"]["topics" if cid in topics else "items"]
+                        counts[tag] = counts.get(tag, 0) + count
+                return result
+
     context_by_card: dict[int, tuple[str, str] | None] = {}
     for row in review_rows:
         try:
@@ -582,7 +602,7 @@ def daily_tag_breakdown_from_collection(
                 )
                 context_by_card[card_id] = (
                     kind,
-                    _daily_breakdown_tag(note, classifier),
+                    _daily_breakdown_tag(getattr(note, "tags", None), classifier),
                 )
             except Exception:
                 context_by_card[card_id] = None
@@ -666,11 +686,11 @@ def _load_stats_from_db(addon_dir: str, profile: str, *, connection=None) -> dic
 
 def save_stats(addon_dir: str, profile: str, stats: dict) -> None:
     with _stats_lock(addon_dir, profile):
-        _save_stats_unlocked(addon_dir, profile, stats)
+        _save_stats_unlocked(addon_dir, profile, _normalize_stats(stats))
 
 
 def _save_stats_unlocked(addon_dir: str, profile: str, stats: dict) -> None:
-    stats = _normalize_stats(stats)
+    """Persist an already normalized snapshot while holding the profile lock."""
     _write_stats_file_atomic(addon_dir, profile, stats)
     _mirror_stats_to_db(addon_dir, profile, stats)
 
@@ -685,13 +705,7 @@ def _write_stats_file_atomic(addon_dir: str, profile: str, stats: dict) -> None:
     )
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            json.dump(
-                stats,
-                handle,
-                ensure_ascii=False,
-                sort_keys=True,
-                separators=(",", ":"),
-            )
+            handle.write(_json_payload(stats))
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(tmp_name, path)
@@ -762,7 +776,8 @@ def mutate_stats(addon_dir: str, profile: str, mutator) -> dict:
     """Atomically read, mutate and persist one profile's aggregate stats."""
     with _stats_lock(addon_dir, profile):
         current = _load_stats_unlocked(addon_dir, profile, require_fallback=True)
-        updated = mutator(_normalize_stats(current))
+        # Loading either store produces a private, normalized snapshot.
+        updated = mutator(current)
         normalized = _normalize_stats(updated)
         _save_stats_unlocked(addon_dir, profile, normalized)
         return normalized
@@ -1178,10 +1193,10 @@ def _apply_tag_breakdown_delta(
     daily_value = raw.get("daily")
     daily_raw: dict = daily_value if isinstance(daily_value, dict) else {}
     if daily_raw.get("date") == logical_date:
-        daily = _normalize_tag_breakdown_block(daily_raw)
+        daily = daily_raw
     else:
         daily = _empty_tag_breakdown()
-    lifetime = _normalize_tag_breakdown_block(raw.get("lifetime"))
+    lifetime = raw.get("lifetime") or _empty_tag_breakdown()
 
     for block in (daily, lifetime):
         if include_count:
@@ -1235,20 +1250,13 @@ def _record_persistent_delta(
     )
 
     def apply_delta(stats: dict) -> dict:
-        daily_raw = stats.get("daily") if isinstance(stats.get("daily"), dict) else {}
-        if daily_raw.get("date") == logical_date:
-            daily = _normalize_counts_block(daily_raw.get("counts"))
-        else:
-            daily = _empty()
-        lifetime = _normalize_counts_block(stats.get("lifetime"))
-
-        time_raw = stats.get("time") if isinstance(stats.get("time"), dict) else {}
-        daily_time_raw = time_raw.get("daily") if isinstance(time_raw.get("daily"), dict) else {}
-        if daily_time_raw.get("date") == logical_date:
-            daily_time = _normalize_time_block(daily_time_raw.get("seconds"))
-        else:
-            daily_time = _empty_time()
-        lifetime_time = _normalize_time_block(time_raw.get("lifetime"))
+        daily_raw = stats.get("daily", {})
+        daily = daily_raw["counts"] if daily_raw.get("date") == logical_date else _empty()
+        lifetime = stats.get("lifetime") or _empty()
+        time_raw = stats.get("time", {})
+        daily_time_raw = time_raw.get("daily", {})
+        daily_time = daily_time_raw["seconds"] if daily_time_raw.get("date") == logical_date else _empty_time()
+        lifetime_time = time_raw.get("lifetime") or _empty_time()
 
         if include_count:
             for block in (daily, lifetime):
@@ -1349,41 +1357,16 @@ def delete_all_stats(addon_dir: str, profile: str) -> None:
 
 
 class StatsManager:
-    def __init__(self, addon_dir: str, profile: str, day_end_time: str = "04:00"):
+    def __init__(self, addon_dir: str, profile: str, day_end_time: str = "04:00", *, preload: bool = True):
         self._addon_dir = addon_dir
         self._profile = profile
         self._day_end_time = day_end_time
         self.session = _empty()
         self.session_time = _empty_time()
 
-        raw = load_stats(addon_dir, profile)
-
-        self.lifetime = _normalize_counts_block(raw.get("lifetime"))
-
-        daily_raw = raw.get("daily", {})
-        if (
-            isinstance(daily_raw, dict)
-            and daily_raw.get("date") == _effective_date(self._day_end_time)
-            and _is_valid_counts_block(daily_raw.get("counts"))
-        ):
-            self.daily = _normalize_counts_block(daily_raw["counts"])
-        else:
-            self.daily = _empty()
-
-        raw_time = raw.get("time") if isinstance(raw.get("time"), dict) else {}
-
-        daily_time_raw = raw_time.get("daily") if isinstance(raw_time, dict) else {}
-        if (
-            isinstance(daily_time_raw, dict)
-            and daily_time_raw.get("date") == _effective_date(self._day_end_time)
-            and _is_valid_time_block(daily_time_raw.get("seconds"))
-        ):
-            self.daily_time = _normalize_time_block(daily_time_raw["seconds"])
-        else:
-            self.daily_time = _empty_time()
-
-        lt_time = raw_time.get("lifetime") if isinstance(raw_time, dict) else None
-        self.lifetime_time = _normalize_time_block(lt_time)
+        # One-shot reviewer events already read the latest state under the
+        # mutation lock. Session pickers need the counters before any write.
+        self._load_persisted_state(load_stats(addon_dir, profile) if preload else {})
 
     def counts_for(self, scope: str) -> dict:
         """Return a LIVE reference to the counts dict for *scope*.
@@ -1435,13 +1418,15 @@ class StatsManager:
             )
 
     def _load_persisted_state(self, raw: dict) -> None:
-        daily_raw = raw.get("daily") if isinstance(raw.get("daily"), dict) else {}
-        self.daily = _normalize_counts_block(daily_raw.get("counts"))
-        self.lifetime = _normalize_counts_block(raw.get("lifetime"))
-        time_raw = raw.get("time") if isinstance(raw.get("time"), dict) else {}
-        daily_time_raw = time_raw.get("daily") if isinstance(time_raw.get("daily"), dict) else {}
-        self.daily_time = _normalize_time_block(daily_time_raw.get("seconds"))
-        self.lifetime_time = _normalize_time_block(time_raw.get("lifetime"))
+        """Take ownership of the normalized, private snapshot from load/mutate."""
+        today = _effective_date(self._day_end_time)
+        daily = raw.get("daily", {})
+        self.daily = daily["counts"] if daily.get("date") == today else _empty()
+        self.lifetime = raw.get("lifetime") or _empty()
+        time_raw = raw.get("time", {})
+        daily_time = time_raw.get("daily", {})
+        self.daily_time = daily_time["seconds"] if daily_time.get("date") == today else _empty_time()
+        self.lifetime_time = time_raw.get("lifetime") or _empty_time()
 
     def record_time_only(self, result, seconds: float, *, study_kind: str | None = None) -> None:
         """Record time without counts; study_kind adds joint attribution atomically."""

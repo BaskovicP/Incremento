@@ -325,6 +325,55 @@ def test_workspace_load_keeps_a_live_pdf_position_that_advanced_after_background
     assert reader.show_pdf_in_dock.call_args.kwargs['scroll_ratio_override'] == .8
 
 
+def test_named_workspace_side_pdf_resumes_reading_after_the_pane_closes(tmp_path, monkeypatch, module):
+    from backend.pdf_manager import get_pdf_resume_position, set_page
+    from backend.pdf_reader_state import PdfReaderState
+    from frontend.pdf_shared_reader import SharedPdfReader
+
+    addon_dir = str(tmp_path)
+    monkeypatch.setattr(module, '_ADDON_DIR', addon_dir)
+    root = tmp_path / 'user_files' / 'A' / 'pdfs'
+    root.mkdir(parents=True)
+    (root / 'book.pdf').write_bytes(b'%PDF-synthetic')
+
+    class Note(dict):
+        def note_type(self):
+            return {'name': 'Incremento PDF'}
+
+    note = Note(PDF_Filename='book.pdf', Title='Synthetic document')
+    col = SimpleNamespace(get_card=lambda cid: SimpleNamespace(nid=5), get_note=lambda nid: note)
+    set_page(addon_dir, 'A', 42, 17)
+    monkeypatch.setattr(module, 'get_pdf_daily_limit_status', lambda *args, **kw: {'enabled': False})
+    main = SimpleNamespace(_live_pdf_location=lambda cid: None)
+    name = 'incremento_pdf_reference_saved_0'
+    service = SimpleNamespace(_active_profile=lambda: 'A', _ADDON_DIR=addon_dir)
+
+    def create(snapshot, *, profile, page, scroll_ratio, zoom, max_page, **kwargs):
+        state = PdfReaderState(profile, snapshot['card_id'], snapshot['filename'],
+                               page=page, scroll_ratio=scroll_ratio, zoom=zoom, max_page=max_page)
+        dock = SimpleNamespace(state=state, objectName=lambda: name, setObjectName=Mock(),
+                               command=lambda *a: None)
+        dock.reader = SharedPdfReader(dock, service=service)
+        return dock
+
+    side = SimpleNamespace(_windows=[], _pending_windows=set(), _MAX_WINDOWS=8, ReferenceWindow=create)
+    session = module.WorkspaceSession(SimpleNamespace(), lambda: 'A')
+    monkeypatch.setattr(session, '_module', lambda kind: main if kind == 'pdf' else side)
+    monkeypatch.setattr(session, '_restore_pdf_controls', Mock())
+    entry = {'kind': 'pdf_reference', 'card_id': 42, 'name': name, 'zoom': 1.5}
+    dock = session._open(entry, session._resolve(col, 'A', entry))
+    assert dock.state.page == 17
+
+    assert dock.reader.handle('incremento_pdf_nav:42:18')
+    assert dock.reader.handle('incremento_pdf_scroll:{"cardId":42,"page":18,"scrollRatio":0.65}')
+    dock.state.close()
+    side._windows.remove(dock)
+
+    reopened = session._open(entry, session._resolve(col, 'A', entry))
+    assert (reopened.state.page, reopened.state.scroll_ratio, reopened.state.zoom) == (18, .65, 1.5)
+    assert get_pdf_resume_position(addon_dir, 'A', 42) == (17, 0)
+
+
 @pytest.mark.parametrize('live,via_link,preserve_history,expected', [
     pytest.param(None, False, False, (False, False), id='closed-pdf-saves-normally'),
     pytest.param(('A', 'book.pdf'), False, False, (False, False), id='open-pdf-keeps-saving'),

@@ -102,6 +102,14 @@ def test_real_renderer_keeps_styles_images_and_large_html_without_browser_networ
             origin + '/missing-menu.jpg': ('text/html', b'Image unavailable'),
             **dict.fromkeys(gif_replays.values(), ('application/octet-stream', gif)),
         }
+        photo = f'<img src="{asset_path}">'
+        if opened_page and not replay:
+            # Companion's selected source can be unavailable when fetched
+            # again. Keep the responsive alternative in the printed PDF.
+            failed_photo = origin + '/preferred-photo.webp'
+            assets[failed_photo] = ('text/html', b'Image unavailable')
+            photo = (f'<picture><source srcset="{asset_path} 900w">'
+                     f'<img src="{failed_photo}" alt="Article diagram"></picture>')
         calls = []
         def fetch(request, *, timeout):
             assert threading.current_thread() is not threading.main_thread()
@@ -126,7 +134,7 @@ def test_real_renderer_keeps_styles_images_and_large_html_without_browser_networ
                 r'<p>\[ \left(\frac14\right)^{15} \]</p>'
                 '<p class="screen-only">SCREEN MEDIA TEXT</p>'
                 '<a href="/docs/guide"><img src="/missing-menu.jpg" alt=""></a>'
-                f'<p class="hidden">HIDDEN NAVIGATION</p><img src="{asset_path}">{diagrams}'
+                f'<p class="hidden">HIDDEN NAVIGATION</p>{photo}{diagrams}'
                 '<script>document.body.textContent="SCRIPT EXECUTED"</script></body></html>')
         def fetch_webpage(url, *, timeout_sec):
             assert threading.current_thread() is not threading.main_thread()

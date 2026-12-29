@@ -226,7 +226,10 @@ def test_table_live_preview_and_session_share_counts_and_card_ids():
                         note.tags.append('item')
                     col.add_note(note, col.decks.id('Topics' if index < 12 else 'Default'))
 
-                fake_mw = SimpleNamespace(addonManager=object(), col=col)
+                fake_mw = SimpleNamespace(
+                    addonManager=SimpleNamespace(writeConfig=lambda *_: None),
+                    col=col,
+                )
                 learn._ADDON_DIR = session._ADDON_DIR = root
                 learn._active_profile = session._active_profile = lambda: 'Fixture'
                 learn.mw = session.mw = fake_mw
@@ -332,6 +335,7 @@ def test_table_live_preview_and_session_share_counts_and_card_ids():
                         success(op(col))
                     session._run_collection_query = session._run_collection_mutation_without_progress = run_operation
                     session._defer_profile_ui_action = lambda _profile, callback: callback()
+                    session._defer_initial_session_activation = lambda callback, is_current: callback() if is_current() else None
                     session._activate_incremento_session = lambda result, **kwargs: built.append(result)
                     session.release_expired_timed_postpones = lambda: None
                     dialog.exec = lambda: 1

@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from http.client import IncompleteRead
+from itertools import islice
 from posixpath import splitext
 import re
 from threading import Lock
@@ -29,6 +30,8 @@ MAX_RESOURCES = 256
 MAX_CONCURRENT_IMAGE_DOWNLOADS = 2
 MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024
 MAX_HTML_BYTES = 16 * 1024 * 1024
+_MAX_IMAGE_CANDIDATES = 5
+_SRCSET_URL = re.compile(r"[^,\t\n\f\r ][^\t\n\f\r ]*")
 _MAX_CSS_DEPTH = 4
 _CSS_STRING = r'''(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')'''
 _CSS_URL = rf'''url\(\s*(?:{_CSS_STRING}|[^)"']*)\s*\)'''
@@ -99,6 +102,35 @@ def _declared_image_area(image) -> int:
     if all(0 < len(value) <= 5 and value.isascii() and value.isdecimal() for value in (width, height)):
         return int(width) * int(height)
     return 0
+
+
+def _srcset_urls(srcset: str):
+    offset = 0
+    while match := _SRCSET_URL.search(srcset, offset):
+        url = match.group()
+        yield url.rstrip(",")
+        if url.endswith(","):
+            offset = match.end()
+        else:
+            # Commas within the URL token are part of the URL. Skip the
+            # descriptors up to the separator before looking for another URL.
+            separator = srcset.find(",", match.end())
+            if separator < 0:
+                break
+            offset = separator + 1
+
+
+def _image_references(image):
+    for attr in ("data-src", "data-lazy-src", "src"):
+        if reference := str(image.get(attr) or "").strip():
+            yield reference
+    if image.parent and image.parent.name == "picture":
+        for source in reversed(image.find_previous_siblings("source")):
+            srcset = str(source.get("data-srcset") or source.get("srcset") or "")
+            # Leave room to try other formats if this source is unavailable.
+            yield from islice(_srcset_urls(srcset), 2)
+    for attr in ("data-srcset", "srcset"):
+        yield from _srcset_urls(str(image.get(attr) or ""))
 
 
 def _image_link_label(anchor, images, target: str) -> str:
@@ -245,7 +277,8 @@ class _Resources:
             if not styles:
                 break
 
-    def data_url(self, reference: str, base_url: str, *, css: bool = False, chain: tuple[str, ...] = ()) -> str:
+    def data_url(self, reference: str, base_url: str, *, css: bool = False, chain: tuple[str, ...] = (),
+                 image_only: bool = False) -> str:
         reference = str(reference or "").strip()
         if reference.startswith("#"):
             return reference
@@ -274,7 +307,7 @@ class _Resources:
         if value is None:
             return ""
         mime, raw, final_url = value
-        if (mime == "text/css") != css:
+        if (mime == "text/css") != css or (image_only and not mime.startswith("image/")):
             return ""
         if css:
             raw = self.css(raw.decode("utf-8-sig", errors="replace"), final_url, chain + (url,)).encode("utf-8")
@@ -296,6 +329,42 @@ class _Resources:
         return _CSS_RESOURCE.sub(rewrite, text).replace("<", "\\3c ")
 
 
+def _image_candidates(image, base_url: str):
+    seen = set()
+    for reference in _image_references(image):
+        if not reference or reference.startswith("#"):
+            continue
+        url = reference if reference.lower().startswith("data:image/") else _Resources.absolute(reference, base_url)
+        if url and url not in seen:
+            seen.add(url)
+            yield url
+
+
+def _embed_images(images, resources: _Resources, base_url: str) -> None:
+    # Give large illustrations a head start on icons. Download alternatives
+    # only for images that still need a source, using the same shared budgets.
+    pending = [(image, _image_candidates(image, base_url))
+               for image in sorted(images, key=_declared_image_area, reverse=True)]
+    embedded = {}
+    for _ in range(_MAX_IMAGE_CANDIDATES):
+        batch = [(image, candidates, url) for image, candidates in pending if (url := next(candidates, ""))]
+        resources.preload([url for _, _, url in batch if not url.lower().startswith("data:")],
+                          max_workers=MAX_CONCURRENT_IMAGE_DOWNLOADS)
+        pending = []
+        for image, candidates, url in batch:
+            if source := resources.data_url(url, base_url, image_only=True):
+                embedded[id(image)] = source
+            else:
+                pending.append((image, candidates))
+        if not pending:
+            break
+    for image in images:
+        for attr in ("src", "srcset", "sizes", "loading", "data-src", "data-srcset", "data-lazy-src"):
+            image.attrs.pop(attr, None)
+        if source := embedded.get(id(image)):
+            image["src"] = source
+
+
 def build_offline_webpage_html(html: str, base_url: str, *, timeout_sec: float = 30.0) -> str:
     """Capture bounded CSS, fonts, and images before an offline-only Qt render.
 
@@ -314,10 +383,6 @@ def build_offline_webpage_html(html: str, base_url: str, *, timeout_sec: float =
     resources = _Resources(timeout_sec, html_bytes)
     stylesheets = [tag for tag in soup.find_all("link") if "stylesheet" in tag.get("rel", [])]
     images = soup.find_all("img")
-    sources = {
-        id(img): str(img.get("data-src") or img.get("data-lazy-src") or img.get("src") or "")
-        for img in images
-    }
     resources.preload([
         resources.absolute(str(tag.get("href") or ""), base_url) for tag in stylesheets
     ])
@@ -347,16 +412,7 @@ def build_offline_webpage_html(html: str, base_url: str, *, timeout_sec: float =
         link.replace_with(style)
     for tag in soup.find_all(style=True):
         tag["style"] = resources.css(str(tag["style"]), base_url)
-    # Keep styles first, then give large illustrations a head start on icons.
-    by_size = sorted(images, key=_declared_image_area, reverse=True)
-    resources.preload([resources.absolute(sources[id(img)], base_url) for img in by_size],
-                      max_workers=MAX_CONCURRENT_IMAGE_DOWNLOADS)
-    for img in images:
-        source = resources.data_url(sources[id(img)], base_url)
-        for key in ("src", "srcset", "sizes", "loading", "data-src", "data-srcset", "data-lazy-src"):
-            img.attrs.pop(key, None)
-        if source:
-            img["src"] = source
+    _embed_images(images, resources, base_url)
     for source in soup.find_all("source"):
         source.decompose()  # <picture> falls back to its captured <img>.
     for tag in soup.find_all(True):

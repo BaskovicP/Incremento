@@ -223,7 +223,8 @@ try:
         INCREMENTO_SOURCE_LINK_FIELD,
     )
     from .note_type_updates import NoteTypeSpec, ensure_note_type
-    from .scheduler_config import build_ready_filter, load_scheduler_config
+    from .document_library import due_document_extracts
+    from .scheduler_config import load_scheduler_config
     from .statistics import _effective_date
 except ImportError:
     from content_safety import (  # type: ignore
@@ -255,7 +256,8 @@ except ImportError:
         INCREMENTO_SOURCE_LINK_FIELD,
     )
     from note_type_updates import NoteTypeSpec, ensure_note_type  # type: ignore
-    from scheduler_config import build_ready_filter, load_scheduler_config  # type: ignore
+    from document_library import due_document_extracts
+    from scheduler_config import load_scheduler_config  # type: ignore
     from statistics import _effective_date  # type: ignore
 
 
@@ -581,6 +583,28 @@ def get_pdf_resume_position(addon_dir: str, profile: str, card_id: int) -> tuple
     return (max(1, row[0]), _normalize_scroll_ratio(row[1])) if row else (1, 0.0)
 
 
+def get_pdf_side_position(
+    addon_dir: str, profile: str, card_id: int, filename: str,
+) -> tuple[int, float] | None:
+    row = get_connection(addon_dir, profile).execute(
+        "SELECT page, scroll_ratio FROM pdf_side_progress WHERE card_id = ? AND filename = ?",
+        (card_id, filename),
+    ).fetchone()
+    return (row[0], row[1]) if row else None
+
+
+def set_pdf_side_position(
+    addon_dir: str, profile: str, card_id: int, filename: str, page: int, scroll_ratio: float,
+) -> None:
+    with get_connection(addon_dir, profile) as conn:
+        conn.execute(
+            "INSERT INTO pdf_side_progress (card_id, filename, page, scroll_ratio) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(card_id) DO UPDATE SET filename = excluded.filename, page = excluded.page, "
+            "scroll_ratio = excluded.scroll_ratio",
+            (card_id, filename, page, scroll_ratio),
+        )
+
+
 def get_pdf_appearance_mode(
     addon_dir: str,
     profile: str,
@@ -843,78 +867,7 @@ def get_due_pdf_source_cards(
         return []
 
     source_rows = get_pdf_card_sources_up_to_page(addon_dir, profile, int(pdf_card_id), max_pg)
-    if not source_rows:
-        return []
-
-    source_by_note: dict[int, dict] = {}
-    for row in source_rows:
-        note_id = int(row.get("note_id", 0) or 0)
-        if note_id <= 0 or note_id in source_by_note:
-            continue
-        source_by_note[note_id] = {
-            "page": int(row.get("page", 0) or 0),
-            "excerpt": str(row.get("excerpt") or "").strip(),
-        }
-    if not source_by_note:
-        return []
-
-    if col is None:
-        from aqt import mw
-
-        col = mw.col
-
-    note_ids = sorted(source_by_note)
-    note_query = " OR ".join(f"nid:{nid}" for nid in note_ids)
-    ready_filter = build_ready_filter(
-        include_new=False,
-        include_learning=True,
-        include_due=True,
-    )
-    try:
-        due_card_ids = list(col.find_cards(f"({note_query}) {ready_filter}"))
-    except Exception:
-        return []
-
-    rows: list[dict] = []
-    for card_id in due_card_ids:
-        try:
-            card = col.get_card(int(card_id))
-        except Exception:
-            continue
-        if card is None:
-            continue
-        source = source_by_note.get(int(getattr(card, "nid", 0) or 0))
-        if not source:
-            continue
-        try:
-            note = col.get_note(card.nid)
-        except Exception:
-            continue
-        if note is None:
-            continue
-        fields = getattr(note, "fields", []) or []
-        title = _plain_first_field(fields[0] if fields else f"Card {card.id}") or f"Card {card.id}"
-        queue = int(getattr(card, "queue", 0) or 0)
-        due_value = getattr(card, "due", 0)
-        try:
-            due_value = int(due_value or 0)
-        except Exception:
-            due_value = 0
-        rows.append(
-            {
-                "card_id": int(card.id),
-                "note_id": int(card.nid),
-                "page": int(source["page"]),
-                "title": title,
-                "excerpt": str(source["excerpt"] or ""),
-                "queue": queue,
-                "due": due_value,
-                "due_state": "learning" if queue in {1, 3} else "due",
-            }
-        )
-
-    rows.sort(key=lambda row: (int(row["page"]), int(row["due"]), int(row["card_id"])))
-    return rows
+    return due_document_extracts(col, source_rows, "page")
 
 
 def get_pdf_daily_limit_status(

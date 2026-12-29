@@ -78,12 +78,14 @@ except ImportError:
 try:
     from ..backend.paths import get_active_profile as _active_profile
     from ..backend.reading_queue import READING_QUEUES_KEY, rotate_reading_queue
+    from ..backend.reading_plan import MAX_PLAN_BOOKS, READING_PLANS_KEY, ReadingPlan, reading_plan_from_config
     from ..backend import document_lists as _document_lists
     from ..backend import bookshelf_cover_cache as _cover_cache
     from ..backend.config_service import load_addon_config, save_addon_config, normalize_bookshelf_caption_fields
 except ImportError:
     from paths import get_active_profile as _active_profile
     from reading_queue import READING_QUEUES_KEY, rotate_reading_queue
+    from reading_plan import MAX_PLAN_BOOKS, READING_PLANS_KEY, ReadingPlan, reading_plan_from_config
     import document_lists as _document_lists
     import bookshelf_cover_cache as _cover_cache
     from config_service import load_addon_config, save_addon_config, normalize_bookshelf_caption_fields
@@ -150,6 +152,7 @@ _KIND_ALL = "ALL"
 _KIND_PDF = "PDF"
 _KIND_EPUB = "EPUB"
 _LIBRARY_LIST_ORDER_KEY = "bookshelf_list_order_by_profile"
+_LIBRARY_SELECTED_LIST_KEY = "bookshelf_selected_list_by_profile"
 _LIBRARY_FILTERS = (
     ("all", "reader_library_all_books"),
     ("unlisted", "reader_library_unlisted"),
@@ -1640,6 +1643,196 @@ class _LibrarySidebar(QListWidget):
             super().dropEvent(event)
 
 
+class _ReadingPlanPanel(QWidget):
+    """A compact, ordered list that stays visible while selecting books."""
+
+    def __init__(self, shelf, plan: ReadingPlan):
+        super().__init__(shelf)
+        self._shelf = shelf
+        self.plan = plan
+        self._books = {}
+        self._completed = frozenset()
+        self._next_id = None
+        self.setMinimumWidth(255)
+        layout = QVBoxLayout(self)
+        description = QLabel(t("reader_bookshelf_plan_description"))
+        description.setTextFormat(Qt.TextFormat.PlainText)
+        description.setWordWrap(True)
+        layout.addWidget(description)
+        self._status = QLabel()
+        self._status.setTextFormat(Qt.TextFormat.PlainText)
+        self._status.setWordWrap(True)
+        layout.addWidget(self._status)
+        self._add = QPushButton(t("reader_bookshelf_queue_add"))
+        self._open_next = QPushButton(t("reader_bookshelf_plan_open_next"))
+        layout.addWidget(self._add)
+        layout.addWidget(self._open_next)
+
+        self.books = QListWidget()
+        self.books.setAccessibleName(t("reader_bookshelf_plan"))
+        self.books.setAccessibleDescription(t("reader_bookshelf_plan_reorder_hint"))
+        self.books.setWordWrap(True)
+        self.books.setStyleSheet("QListWidget::item { padding: 5px 6px; }")
+        self.books.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        self.books.setDragDropOverwriteMode(False)
+
+        row = QHBoxLayout()
+        self._complete = QPushButton()
+        self._remove = QPushButton(t("reader_bookshelf_plan_remove"))
+        row.addWidget(self._complete, 1)
+        row.addWidget(self._remove)
+        layout.addLayout(row)
+        self._up = QPushButton()
+        self._down = QPushButton()
+        for button, icon, key, direction in (
+            (self._up, QStyle.StandardPixmap.SP_ArrowUp, "reader_bookshelf_queue_up", -1),
+            (self._down, QStyle.StandardPixmap.SP_ArrowDown, "reader_bookshelf_queue_down", 1),
+        ):
+            button.setIcon(self.style().standardIcon(icon))
+            button.setAccessibleName(t(key))
+            button.setToolTip(t(key))
+            qconnect(button.clicked, lambda _checked=False, step=direction: self._move(step))
+            row.addWidget(button)
+        for button in (self._add, self._open_next, self._complete, self._remove, self._up, self._down):
+            button.setAutoDefault(False)
+        layout.addWidget(self.books, 1)
+
+        qconnect(self._add.clicked, self.add_selection)
+        qconnect(self._open_next.clicked, lambda: self._open(self._next_id))
+        qconnect(self._complete.clicked, self._toggle_complete)
+        qconnect(self._remove.clicked, self._remove_selected)
+        qconnect(self.books.itemActivated, lambda item: self._open(item.data(Qt.ItemDataRole.UserRole)))
+        qconnect(self.books.currentItemChanged, self.update_actions)
+        self.books.model().rowsMoved.connect(self._save_order, Qt.ConnectionType.QueuedConnection)
+
+    def refresh(self, *, select_id=None, advance=False) -> None:
+        selected = self._selected_id() if select_id is None else select_id
+        plan = self.plan
+        planned_ids = set(plan.order)
+        self._books = {entry.card_id: entry for entry in self._shelf._entries if entry.card_id in planned_ids}
+        self._completed = plan.completed_books(self._books, col=getattr(mw, "col", None))
+        pending = tuple(cid for cid in plan.order if cid in self._books and cid not in self._completed)
+        self._next_id = pending[0] if pending else None
+        if advance or selected not in planned_ids:
+            selected = self._next_id
+        with QSignalBlocker(self.books):
+            self.books.clear()
+            prerequisite = None
+            for position, cid in enumerate(plan.order, 1):
+                entry = self._books.get(cid)
+                title = entry.title if entry else t("reader_bookshelf_plan_missing")
+                if entry is None:
+                    status = t("reader_bookshelf_plan_unavailable")
+                elif cid in self._completed:
+                    status = t("reader_bookshelf_plan_complete")
+                else:
+                    status = (t("reader_bookshelf_plan_waiting", title=prerequisite)
+                              if prerequisite is not None else t("reader_bookshelf_plan_next"))
+                    prerequisite = title
+                item = QListWidgetItem(f"{position}. {title}\n{status}")
+                item.setToolTip("<qt>" + html.escape(f"{title} — {status}") + "</qt>")
+                item.setData(Qt.ItemDataRole.UserRole, cid)
+                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsDropEnabled)
+                self.books.addItem(item)
+                if cid == selected:
+                    self.books.setCurrentItem(item)
+            if self.books.currentRow() < 0 and self.books.count():
+                self.books.setCurrentRow(0)
+        if self._next_id is not None:
+            self._status.setText(t("reader_bookshelf_plan_progress",
+                                   complete=len(self._books) - len(pending), total=len(self._books)))
+        elif self._books:
+            self._status.setText(t("reader_bookshelf_plan_finished"))
+        else:
+            self._status.setText(t("reader_bookshelf_plan_empty"))
+        self.update_actions()
+
+    def _selected_id(self):
+        item = self.books.currentItem()
+        return item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+
+    def _addable(self) -> tuple[int, ...]:
+        existing = set(self.plan.order)
+        # Follow the visible shelf order for a multi-selection.
+        book_list = self._shelf._list
+        return tuple(dict.fromkeys(
+            entry.card_id for item in sorted(book_list.selectedItems(), key=book_list.row)
+            if isinstance(entry := item.data(Qt.ItemDataRole.UserRole), _BookshelfEntry)
+            and entry.source_filename and entry.card_id not in existing
+        ))
+
+    def update_actions(self, *_args) -> None:
+        cid = self._selected_id()
+        row = self.books.currentRow()
+        completed = cid in self._completed
+        self._complete.setText(t("reader_bookshelf_plan_reopen") if completed
+                               else t("reader_bookshelf_plan_mark_complete"))
+        self._complete.setEnabled(cid in self._books)
+        self._remove.setEnabled(cid is not None)
+        self._up.setEnabled(row > 0)
+        self._down.setEnabled(0 <= row < self.books.count() - 1)
+        self._open_next.setEnabled(self._next_id is not None)
+        self._add.setEnabled(len(self.plan.order) < MAX_PLAN_BOOKS and bool(self._addable()))
+
+    def _save(self, plan: ReadingPlan, *, select_id=None, advance=False) -> None:
+        if not self._shelf._library_current():
+            return
+        try:
+            config = load_addon_config(mw.addonManager, _ADDON_PKG)
+            profile = self._shelf._profile
+            current = reading_plan_from_config(config, profile)
+            if current != self.plan:
+                self.plan = current
+                tooltip(t("reader_bookshelf_plan_changed"), parent=self)
+            elif plan != current:
+                saved = config[READING_PLANS_KEY]
+                save_addon_config(mw.addonManager, _ADDON_PKG, {
+                    **config, READING_PLANS_KEY: {**saved, profile: plan.record()},
+                })
+                self.plan = plan
+        except Exception:
+            tooltip(t("settings_save_failed"), parent=self)
+        self.refresh(select_id=select_id, advance=advance)
+
+    def add_selection(self) -> None:
+        added = self._addable()
+        if not added:
+            return
+        if len(self.plan.order) + len(added) > MAX_PLAN_BOOKS:
+            tooltip(t("reader_bookshelf_plan_limit", count=MAX_PLAN_BOOKS), parent=self)
+            return
+        self._save(self.plan.with_order(self.plan.order + added), select_id=added[0])
+
+    def _save_order(self, *_args) -> None:
+        order = tuple(self.books.item(row).data(Qt.ItemDataRole.UserRole) for row in range(self.books.count()))
+        if order != self.plan.order:
+            self._save(self.plan.with_order(order))
+
+    def _move(self, offset: int) -> None:
+        row = self.books.currentRow()
+        target = row + offset
+        if 0 <= row < self.books.count() and 0 <= target < self.books.count():
+            order = list(self.plan.order)
+            cid = order.pop(row)
+            order.insert(target, cid)
+            self._save(self.plan.with_order(tuple(order)), select_id=cid)
+
+    def _toggle_complete(self) -> None:
+        cid = self._selected_id()
+        if cid in self._books:
+            self._save(self.plan.with_completion(cid, complete=cid not in self._completed),
+                       advance=cid == self._next_id)
+
+    def _remove_selected(self) -> None:
+        cid = self._selected_id()
+        self._save(self.plan.with_order(tuple(book for book in self.plan.order if book != cid)))
+
+    def _open(self, cid) -> None:
+        entry = self._books.get(cid)
+        if entry is not None:
+            self._shelf._accept_plan_entry(entry)
+
+
 class _DocumentBookshelfDialog(QDialog):
     """A searchable, progressively loaded grid of PDF and EPUB covers."""
 
@@ -1681,10 +1874,12 @@ class _DocumentBookshelfDialog(QDialog):
         self._last_opened_card_id = last_opened_card_id
         self._book_drafts: dict[tuple[str, str], dict] = {}
         self._book_current_key = None
-        self._library_scope: str | int = "all"
+        self._library_scope: str | int = ("all" if self._selection_only else
+            config.get(_LIBRARY_SELECTED_LIST_KEY, {}).get(self._profile, "all"))
         self._library_lists: list[tuple[int, str]] = []
         self._library_list_order = config.get(_LIBRARY_LIST_ORDER_KEY, {}).get(self._profile, [])
         self._list_update_pending = False
+        self._tag_update_pending = False
         self._selection_revision = 0
         self._selection_restore_ids: set[int] = set()
         self._thumbnail_generation = 0
@@ -1925,6 +2120,12 @@ class _DocumentBookshelfDialog(QDialog):
         self._count_label.setStyleSheet(f"color: {muted_color};")
         count_row = QHBoxLayout()
         count_row.addWidget(self._count_label, 1)
+        self._add_tags_button = QPushButton(t("imports_quick_tags_action"))
+        self._add_tags_button.setAutoDefault(False)
+        self._add_tags_button.setToolTip(t("reader_library_multi_select_hint"))
+        self._add_tags_button.setVisible(not self._selection_only)
+        qconnect(self._add_tags_button.clicked, self._add_selected_tags)
+        count_row.addWidget(self._add_tags_button)
         self._add_to_list_button = QPushButton(t("reader_library_add_selected_to_list"))
         self._add_to_list_button.setAutoDefault(False)
         self._add_to_list_button.setToolTip(t("reader_library_multi_select_hint"))
@@ -2034,7 +2235,8 @@ class _DocumentBookshelfDialog(QDialog):
         self._splitter.addWidget(details_panel)
         if not self._selection_only:
             self._setup_reading_queue(heading)
-        self._splitter.setSizes([170, 790, 310, 270] if not self._selection_only else [170, 790, 310])
+            self._setup_reading_plan(heading, reading_plan_from_config(config, self._profile))
+        self._splitter.setSizes([170, 790, 310, 270, 300] if not self._selection_only else [170, 790, 310])
         details_panel.hide()
         qconnect(self._details_button.toggled, details_panel.setVisible)
 
@@ -2088,14 +2290,21 @@ class _DocumentBookshelfDialog(QDialog):
         self._search.setFocus()
 
     def _setup_reading_queue(self, heading) -> None:
+        description = t("reader_bookshelf_queue_description")
         self._queue_button = QPushButton()
         self._queue_button.setCheckable(True)
         self._queue_button.setAutoDefault(False)
+        self._queue_button.setToolTip("<qt>" + html.escape(description) + "</qt>")
+        self._queue_button.setAccessibleDescription(description)
         heading.addWidget(self._queue_button)
 
         self._queue_panel = QWidget()
         self._queue_panel.setMinimumWidth(240)
         layout = QVBoxLayout(self._queue_panel)
+        help_label = QLabel(description)
+        help_label.setTextFormat(Qt.TextFormat.PlainText)
+        help_label.setWordWrap(True)
+        layout.addWidget(help_label)
         self._queue_hint = QLabel()
         self._queue_hint.setWordWrap(True)
         layout.addWidget(self._queue_hint)
@@ -2149,6 +2358,45 @@ class _DocumentBookshelfDialog(QDialog):
         qconnect(self._queue_button.toggled, self._queue_panel.setVisible)
         self._queue_button.setChecked(bool(self._queue_ids))
         self._queue_panel.setVisible(self._queue_button.isChecked())
+
+    def _setup_reading_plan(self, heading, plan: ReadingPlan) -> None:
+        description = t("reader_bookshelf_plan_description")
+        self._plan_button = QPushButton(t("reader_bookshelf_plan"))
+        self._plan_button.setCheckable(True)
+        self._plan_button.setAutoDefault(False)
+        self._plan_button.setToolTip("<qt>" + html.escape(description) + "</qt>")
+        self._plan_button.setAccessibleDescription(description)
+        heading.addWidget(self._plan_button)
+        self._plan_panel = _ReadingPlanPanel(self, plan)
+        self._splitter.addWidget(self._plan_panel)
+        self._splitter.setCollapsible(self._splitter.indexOf(self._plan_panel), False)
+        self._plan_panel.hide()
+
+        def toggle_plan(visible: bool) -> None:
+            if visible:
+                self._queue_button.setChecked(False)
+                self._plan_panel.refresh()
+            self._plan_panel.setVisible(visible)
+
+        qconnect(self._plan_button.toggled, toggle_plan)
+        qconnect(self._queue_button.toggled, lambda visible: self._plan_button.setChecked(False) if visible else None)
+        if plan.order and not self._queue_button.isChecked():
+            self._plan_button.setChecked(True)
+
+    def _refresh_reading_plan(self) -> None:
+        if not self._selection_only:
+            self._plan_panel.refresh()
+
+    def _accept_plan_entry(self, entry: _BookshelfEntry) -> None:
+        if not self._library_current():
+            return
+        if not _bookshelf_source_path(entry, profile=self._profile):
+            tooltip(t("reader_bookshelf_plan_unavailable"), parent=self)
+            return
+        self._queued_entry = entry
+        self.accept()
+        if self.result() != QDialog.DialogCode.Accepted:
+            self._queued_entry = None
 
     def _refresh_reading_queue(self) -> None:
         if self._selection_only:
@@ -2329,6 +2577,7 @@ class _DocumentBookshelfDialog(QDialog):
                          for e in self._entries]
         self._refresh_library_sidebar()
         self._refresh_reading_queue()
+        self._refresh_reading_plan()
 
     def _refresh_library_sidebar(self) -> None:
         if not hasattr(self, "_list_sidebar"):
@@ -2393,9 +2642,24 @@ class _DocumentBookshelfDialog(QDialog):
         self._library_lists = [(list_id, names[list_id]) for list_id in order]
         self._book_details.reload_lists(self._library_lists)
 
+    def _save_library_scope(self) -> None:
+        if self._selection_only or not self._profile or not self._library_current():
+            return
+        try:
+            config = load_addon_config(mw.addonManager, _ADDON_PKG)
+            saved = config[_LIBRARY_SELECTED_LIST_KEY]
+            if saved.get(self._profile, "all") == self._library_scope:
+                return
+            save_addon_config(mw.addonManager, _ADDON_PKG, {
+                **config, _LIBRARY_SELECTED_LIST_KEY: {**saved, self._profile: self._library_scope},
+            })
+        except Exception:
+            tooltip(t("settings_save_failed"), parent=self)
+
     def _library_scope_changed(self, current, _previous=None) -> None:
         if current is not None:
             self._library_scope = current.data(Qt.ItemDataRole.UserRole)
+            self._save_library_scope()
             self._refresh()
 
     def _create_library_list(self) -> None:
@@ -2453,6 +2717,8 @@ class _DocumentBookshelfDialog(QDialog):
         self._selection_revision += 1
         self._selection_restore_ids.clear()
         self._update_book_details()
+        if not self._selection_only:
+            self._plan_panel.update_actions()
 
     def _update_book_details(self, *_args) -> None:
         selected = self._selected_library_entries()
@@ -2483,9 +2749,122 @@ class _DocumentBookshelfDialog(QDialog):
                                        if entry else {})
         self._update_book_save_state()
         self._open_button.setEnabled(entry is not None)
+        self._update_tag_action(selected)
         self._add_to_list_button.setEnabled(bool(selected) and all(e.library_key for e in selected)
                                            and self._library_current() and not self._list_update_pending)
         self._update_queue_actions()
+
+    def _update_tag_action(self, selected) -> None:
+        self._add_tags_button.setEnabled(
+            not self._selection_only and not self._tag_update_pending
+            and bool(_bookshelf_note_ids(selected)) and self._library_current()
+        )
+
+    def _add_selected_tags(self, *_args) -> None:
+        from aqt.operations import CollectionOp, QueryOp
+        try:
+            from .reviewer_tag_dialog import ReviewerTagDialog
+            from ..backend.db import get_recent_reviewer_tags, touch_recent_reviewer_tags
+        except ImportError:
+            from reviewer_tag_dialog import ReviewerTagDialog
+            from db import get_recent_reviewer_tags, touch_recent_reviewer_tags
+
+        selected = self._selected_library_entries()
+        note_ids = _bookshelf_note_ids(selected)
+        collection = mw.col
+
+        def current() -> bool:
+            return self._library_current() and mw.col is collection
+
+        if self._selection_only or self._tag_update_pending or not note_ids or collection is None or not current():
+            return
+        profile, addon_dir = self._profile, self._addon_dir
+        selection_revision = self._selection_revision
+        self._tag_update_pending = True
+        self._update_tag_action(selected)
+
+        def finish() -> None:
+            if current():
+                self._tag_update_pending = False
+                self._update_tag_action(self._selected_library_entries())
+
+        def failed(_error) -> None:
+            if current():
+                finish()
+                tooltip(t("backend_activity_failed"), parent=self)
+
+        def load(col):
+            if col is not collection or not current():
+                raise RuntimeError("Bookshelf collection changed")
+            try:
+                recent = get_recent_reviewer_tags(addon_dir, profile)
+            except Exception:
+                recent = []
+            return col.tags.all(), recent
+
+        def choose(options) -> None:
+            if not current() or self._selection_revision != selection_revision:
+                finish()
+                return
+            all_tags, recent_tags = options
+            picker = ReviewerTagDialog(
+                parent=self, current_tags=[], recent_tags=recent_tags,
+                all_tags=all_tags, book_count=len(note_ids),
+            )
+            try:
+                tags = tuple(picker.selected_tags()) if picker.exec() else ()
+            finally:
+                picker.deleteLater()
+            if not tags or not current():
+                finish()
+                return
+
+            def save(col):
+                if col is not collection or not current():
+                    raise RuntimeError("Bookshelf collection changed")
+                tags_by_note = {
+                    note.note_id: _note_tags((*note.tags, *tags))
+                    for note in load_document_notes(col, note_ids)
+                }
+                if len(tags_by_note) != len(note_ids):
+                    raise ValueError("A selected bookshelf note is unavailable")
+                result = col.tags.bulk_add(note_ids, " ".join(tags))
+                try:
+                    touch_recent_reviewer_tags(addon_dir, profile, tags)
+                except Exception:
+                    pass
+                return SimpleNamespace(changes=result.changes, count=result.count, tags_by_note=tags_by_note)
+
+            def saved(result) -> None:
+                if not current():
+                    return
+                finish()
+                self._entries = [
+                    replace(entry, tags=result.tags_by_note[entry.note_id])
+                    if entry.note_id in result.tags_by_note else entry
+                    for entry in self._entries
+                ]
+                suggestions = _bookshelf_tag_suggestions(self._entries)
+                self._tag_completer.model().setStringList(list(suggestions))
+                self._browse_tags_button.setEnabled(bool(suggestions))
+                self._browse_tags_button.setToolTip(t(
+                    "reader_bookshelf_browse_tags_hint" if suggestions else "reader_bookshelf_no_tags"
+                ))
+                self._refresh_reading_queue()
+                self._refresh_reading_plan()
+                self._refresh(preserve_scroll=True)
+                message = tn("imports_quick_tags_applied", result.count, tags=", ".join(tags))
+                tooltip(html.escape(message), parent=self)
+
+            try:
+                CollectionOp(self, save).success(saved).failure(failed).run_in_background()
+            except Exception as error:
+                failed(error)
+
+        try:
+            QueryOp(parent=self, op=load, success=choose).failure(failed).run_in_background()
+        except Exception as error:
+            failed(error)
 
     def _book_details_changed(self) -> None:
         entry = self._selected_entry()
@@ -3371,6 +3750,7 @@ class _DocumentBookshelfDialog(QDialog):
                 for candidate in self._entries
             ]
             self._refresh_reading_queue()
+            self._refresh_reading_plan()
             # Supersede metadata snapshots that still contain the old name.
             self._duplicate_matches = {}
             self._metadata_scan_pending = True
@@ -3553,6 +3933,7 @@ class _DocumentBookshelfDialog(QDialog):
         }
         self._entries = _without_bookshelf_notes(self._entries, note_ids)
         self._refresh_reading_queue()
+        self._refresh_reading_plan()
         self._attachment_checked_card_ids.difference_update(deleted_card_ids)
         for card_id in deleted_card_ids:
             self._attachment_counts.pop(card_id, None)

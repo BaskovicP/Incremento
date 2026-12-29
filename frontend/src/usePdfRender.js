@@ -188,7 +188,7 @@ export function usePdfRender() {
   const renderPage = useCallback((num, {fit = false, preserveLinks = false} = {}) => {
     const doc = pdfDocRef.current;
     if (!doc) return;
-    pageWindowRef.current?.pause();
+    pageWindowRef.current?.pause(num);
     const sequence = ++renderSequenceRef.current;
     snapshotTaskRef.current?.cancel();
     pendingRenderRef.current = {doc, num, zoom: zoomRef.current, sequence, fit,
@@ -382,7 +382,7 @@ export function usePdfRender() {
         }
         pdfDocRef.current = doc;
         pageWindowRef.current = createPdfPageWindow(doc, {
-          schedule: callback => setTimeout(callback, 150), cancel: clearTimeout,
+          schedule: callback => setTimeout(callback, 45), cancel: clearTimeout,
         });
         pageWindowRef.current.setVisible(!window.document?.hidden);
         const total     = doc.numPages;

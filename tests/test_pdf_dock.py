@@ -1,3 +1,4 @@
+from concurrent.futures import Future
 import json
 import types
 import sys
@@ -6,6 +7,27 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+
+
+def test_annotation_sync_uses_the_non_collection_executor(monkeypatch, tmp_path):
+    class TaskManager:
+        def run_in_background(self, work, done, *, uses_collection=True):
+            assert uses_collection is False
+            completed = Future()
+            completed.set_result(work())
+            done(completed)
+
+    from frontend.pdf_annotation_sync import PdfAnnotationSyncQueue
+
+    monkeypatch.setattr(pdf_dock, "mw", types.SimpleNamespace(taskman=TaskManager()))
+    completed = []
+    queue = PdfAnnotationSyncQueue(
+        pdf_dock._annotation_queue.submit,
+        sync=lambda *args, **kwargs: {"changed": False},
+    )
+    queue.request(str(tmp_path), "Disposable", 12, "book.pdf",
+                  callback=lambda result, error: completed.append((result, error)))
+    assert completed == [({"changed": False}, None)]
 
 
 def test_malformed_passage_cannot_create_a_citation_or_write_the_clipboard(monkeypatch):
@@ -2225,10 +2247,13 @@ def test_annotation_sync_callback_cannot_update_a_different_card_or_profile(monk
     assert scripts == []
 
 
-def test_replaced_reader_bytes_refresh_the_main_byte_source_after_a_highlight_only_sync(monkeypatch):
+@pytest.mark.parametrize("source_replaced", ["reader", "managed"])
+def test_replaced_reader_bytes_refresh_the_main_byte_source_after_a_highlight_only_sync(monkeypatch, source_replaced):
     callbacks, reloaded, scripts = [], [], []
+    path = f"/unused/{source_replaced}.pdf"
     dock = types.SimpleNamespace(_view=types.SimpleNamespace(
-        page=lambda: types.SimpleNamespace(runJavaScript=scripts.append)))
+        page=lambda: types.SimpleNamespace(runJavaScript=scripts.append,
+            _range_bridge=types.SimpleNamespace(source=types.SimpleNamespace(path=Path(path))))))
     monkeypatch.setattr(pdf_dock, '_pdf_dock', dock)
     monkeypatch.setattr(pdf_dock, '_current_pdf_card_id', 42)
     monkeypatch.setattr(pdf_dock, '_current_pdf_filename', 'book.pdf')
@@ -2238,7 +2263,8 @@ def test_replaced_reader_bytes_refresh_the_main_byte_source_after_a_highlight_on
     monkeypatch.setattr(pdf_dock, '_refresh_reference_pdf_state', lambda *_: None)
     monkeypatch.setattr(pdf_dock, '_reload_current_pdf_annotations', reloaded.append)
     pdf_dock._schedule_pdf_annotation_sync()
-    result = {'reader_path': '/unused/reader.pdf', 'reader_changed': True, 'appearance_changed': False}
+    result = {'reader_path': '/unused/reader.pdf', 'reader_changed': source_replaced == "reader",
+              'changed': True, 'appearance_changed': False}
     callbacks.pop()(result, None)
     assert reloaded == [result]
     assert scripts == [], 'The replacement sends its highlights together with the new page'

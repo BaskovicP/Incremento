@@ -177,7 +177,7 @@ def test_other_stays_outside_selected_tags_through_strict_and_soft_refill():
                             card = col.get_card(queue.cards[0].card.id)
                             card.start_timer()
                             col.sched.answerCard(card, 3)
-                            session._record_incremento_answer(state, None, card)
+                            session._record_incremento_answer(state, card)
                             refill = session._maybe_auto_refill_active_session(state, col=col)
                             assert len(refill["new_ids"]) == 1
                             assert len(col.sched.get_queued_cards(fetch_limit=20).cards) == 10

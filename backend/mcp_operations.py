@@ -721,6 +721,7 @@ class McpOperations(McpBackupOperations):
             self._native_card(col, p["card_id"])
         if action == "session_start":
             from dataclasses import asdict
+            from .reading_plan import reading_plan_from_config
             from .scheduler_config import _config_from_dialog_dict, configured_day_end_time
             from .session_selection import SessionPicker
             from .topic_scheduler import resolve_topic_card_classifier
@@ -741,6 +742,7 @@ class McpOperations(McpBackupOperations):
                 profile=self.profile,
                 topic_classifier=resolve_topic_card_classifier(self.config),
                 session_deck_name="Incremento Session",
+                reading_plan=reading_plan_from_config(self.config, self.profile),
             )
             picker.pick_until(cfg.session_card_count)
             if not picker.selected_ids:
@@ -838,9 +840,14 @@ class McpOperations(McpBackupOperations):
         return state
 
     def _op_session_start(self, col, count=50, anki_query="", _runtime_before=None, _session=None):
+        from .reading_plan import reading_plan_from_config
         from .session import _prepare_filtered_review_deck
+        from .session_selection import reading_plan_admission
 
         ids = _session["picker"]["selected_ids"]
+        _, excluded = reading_plan_admission(reading_plan_from_config(self.config, self.profile), col=col)
+        if excluded.intersection(ids):
+            raise AnkiToolError("The reading plan changed. Preview the session again.")
         result = _prepare_filtered_review_deck(
             ids,
             deck_name=_session["deck_name"],

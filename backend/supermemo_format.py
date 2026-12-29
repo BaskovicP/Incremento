@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 import shutil
 import stat
 import struct
@@ -34,6 +35,8 @@ _MAX_ELEMENT_FILES = 1_000_000
 _MAX_HTML_BYTES = 16 * 1024 * 1024
 _DELPHI_EPOCH = datetime(1899, 12, 30)
 _SUPERMEMO_EPOCH = date(1980, 1, 1)
+_HISTORY_RECORD = struct.Struct("<IHHHd6xBh11xB")
+_DISALLOWED_TEXT_CONTROLS = re.compile(r"[\x00-\x08\x0b-\x1f]")
 
 
 class SuperMemoFormatError(ValueError):
@@ -189,18 +192,18 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _fixed_records(data: bytes, record_size: int, count: int, filename: str) -> list[bytes]:
+def _fixed_records(data: bytes, record_size: int, count: int, filename: str):
     expected = record_size * count
     if len(data) != expected:
         raise SuperMemoFormatError(
             f"{filename} has {len(data)} bytes; expected {expected} for {count} elements."
         )
-    return [data[offset : offset + record_size] for offset in range(0, expected, record_size)]
+    return (data[offset : offset + record_size] for offset in range(0, expected, record_size))
 
 
 def _clean_text(value: str, *, limit: int = 2_000_000) -> str:
     value = value.replace("\x00", "").replace("\r\n", "\n").replace("\r", "\n")
-    return "".join(char for char in value[:limit] if char in "\n\t" or ord(char) >= 32).strip()
+    return _DISALLOWED_TEXT_CONTROLS.sub("", value[:limit]).strip()
 
 
 def _decode_registry_text(blob: bytes, offset: int, length: int, member_id: int) -> str:
@@ -211,13 +214,13 @@ def _decode_registry_text(blob: bytes, offset: int, length: int, member_id: int)
     length = int(length)
     if start < 0 or length < 6 or length > 2_000_006 or start + length > len(blob):
         raise SuperMemoFormatError("A SuperMemo registry member points outside its RTX file.")
-    record = blob[start : start + length]
-    if record[-6] != 0:
+    trailer = start + length - 6
+    if blob[trailer] != 0:
         raise SuperMemoFormatError("A SuperMemo registry member has a malformed RTX trailer.")
-    trailer_member_id = int(struct.unpack_from("<I", record, length - 5)[0])
+    trailer_member_id = struct.unpack_from("<I", blob, trailer + 1)[0]
     if trailer_member_id != int(member_id):
         raise SuperMemoFormatError("A SuperMemo registry member identity does not match its RTX trailer.")
-    raw = record[:-6]
+    raw = blob[start:trailer]
     for encoding in ("utf-8", "cp1252"):
         try:
             return _clean_text(raw.decode(encoding))
@@ -409,16 +412,10 @@ def _member_html(members: list[_RegistryMember], member_id: int | None) -> str:
 
 
 def _best_title(texts: list[str], fallback: str) -> str:
-    candidates = [text.strip() for text in texts if text.strip()]
-    candidates = [
-        text
-        for text in candidates
-        if not text.casefold().startswith("imported on ")
-        and not text.casefold().startswith(("http://", "https://"))
-    ]
-    if not candidates:
-        return fallback
-    return min(candidates, key=lambda value: (len(value), candidates.index(value)))[:500]
+    candidates = (text for raw in texts if (text := raw.strip())
+                  and not text.casefold().startswith(("imported on ", "http://", "https://")))
+    shortest = min(candidates, key=len, default=None)
+    return shortest[:500] if shortest is not None else fallback
 
 
 def _parse_history(path: Path, element_count: int) -> dict[int, list[SuperMemoReview]]:
@@ -426,31 +423,25 @@ def _parse_history(path: Path, element_count: int) -> dict[int, list[SuperMemoRe
     if len(data) % REPETITION_HISTORY_RECORD_SIZE:
         raise SuperMemoFormatError("RepetitionHistory.dat has a truncated history record.")
     history: dict[int, list[SuperMemoReview]] = {}
-    for offset in range(0, len(data), REPETITION_HISTORY_RECORD_SIZE):
-        record = data[offset : offset + REPETITION_HISTORY_RECORD_SIZE]
-        element_id = int(struct.unpack_from("<I", record, 0)[0])
-        repetition_number, lapse_count = struct.unpack_from("<HH", record, 4)
+    for (element_id, repetition_number, lapse_count, previous_interval, delphi_value,
+         grade, raw_priority, raw_retrievability) in _HISTORY_RECORD.iter_unpack(data):
         if not 1 <= element_id <= element_count:
             raise SuperMemoFormatError("RepetitionHistory.dat contains an invalid element reference.")
-        delphi_value = struct.unpack_from("<d", record, 10)[0]
         if not math.isfinite(delphi_value) or delphi_value < 0 or delphi_value > 1_000_000:
             raise SuperMemoFormatError("RepetitionHistory.dat contains an invalid timestamp.")
         reviewed_at = _DELPHI_EPOCH + timedelta(days=delphi_value)
-        grade = int(record[24])
-        raw_priority = int(struct.unpack_from("<h", record, 25)[0])
         priority = None if raw_priority < 0 else max(0.0, min(100.0, raw_priority / 100.0))
-        raw_retrievability = int(record[38])
-        history.setdefault(int(element_id), []).append(
+        history.setdefault(element_id, []).append(
             SuperMemoReview(
-                repetition_number=int(repetition_number),
+                repetition_number=repetition_number,
                 reviewed_at=reviewed_at,
                 grade=grade,
-                previous_interval=int(struct.unpack_from("<H", record, 8)[0]),
+                previous_interval=previous_interval,
                 scheduled_interval=0,
                 priority_at_review=priority,
                 retrievability=None if raw_retrievability == 255 else raw_retrievability,
                 is_graded=1 <= grade <= 5,
-                lapse_count=int(lapse_count),
+                lapse_count=lapse_count,
             )
         )
     for entries in history.values():
@@ -549,7 +540,7 @@ def parse_supermemo_collection(kno_path: Path | str, collection_dir: Path | str)
     priorities = _read_required(info_dir / "priority.sub")
     if len(priorities) % 4:
         raise SuperMemoFormatError("priority.sub has a truncated element reference.")
-    priority_ids = [struct.unpack_from("<I", priorities, offset)[0] for offset in range(0, len(priorities), 4)]
+    priority_ids = [element_id for (element_id,) in struct.iter_unpack("<I", priorities)]
     if len(set(priority_ids)) != len(priority_ids) or any(
         element_id < 1 or element_id > element_count for element_id in priority_ids
     ):
@@ -572,12 +563,12 @@ def parse_supermemo_collection(kno_path: Path | str, collection_dir: Path | str)
     )
 
     elements: list[SuperMemoElement] = []
-    for index, record in enumerate(element_records):
+    for index, (record, content) in enumerate(zip(element_records, contents_records, strict=True)):
         element_id = index + 1
         element_type = int(record[0])
         status = int(record[1])
-        deleted = bool(contents_records[index][0])
-        parent = int(struct.unpack_from("<I", contents_records[index], 1)[0])
+        deleted = bool(content[0])
+        parent = int(struct.unpack_from("<I", content, 1)[0])
         parent_id = parent if 1 <= parent <= element_count and parent != element_id else None
         title_member_id = int(struct.unpack_from("<i", record, 2)[0])
         native_title = _member_text(members, title_member_id)

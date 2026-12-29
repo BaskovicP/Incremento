@@ -299,3 +299,44 @@ test('same-document refresh preserves highlight filters and switching PDFs clear
   assert.equal(state.offset, 0);
   assert.equal(state.expanded.size, 0);
 });
+
+test('PDF coverage avoids duplicate scroll messages and retries after a failed save', () => {
+  const {EventTarget, Event} = globalThis;
+  const source = readFileSync(new URL('../src/PdfViewer.jsx', import.meta.url), 'utf8');
+  const start = source.lastIndexOf('  useEffect(', source.indexOf('window.incrementoReceiveCoverage ='));
+  const end = source.indexOf('  useEffect(', source.indexOf('incremento_reader_coverage:'));
+  assert.ok(start > 0 && end > start);
+  const window = new EventTarget();
+  const document = new EventTarget();
+  const sent = [];
+  const cleanups = [];
+  window.innerHeight = 500;
+  window.pycmd = msg => sent.push(msg);
+  document.hidden = true;
+  let now = 100;
+  const scope = {
+    Date: {now: () => now},
+    window, document, page: 2, totalPages: 12, cardIdRef: {current: 7},
+    containerRef: {current: {getBoundingClientRect: () => ({top: 0, bottom: 300})}},
+    renderInfo: {page: 2, cardId: 7}, useEffect: fn => cleanups.push(fn()), setCoverage: () => {},
+  };
+  vm.runInNewContext(source.slice(start, end), scope);
+  assert.equal(sent.length, 0);
+  document.hidden = false;
+  document.dispatchEvent(new Event('visibilitychange'));
+  window.incrementoReceiveCoverage({viewed_percent: 8.33, marked_percent: 0});
+  now += 10000;
+  for (let i = 0; i < 600; i++) window.dispatchEvent(new Event('scroll'));
+  assert.deepEqual(sent, ['incremento_reader_coverage:{"cardId":7,"position":0,"start":1,"end":2,"totalPages":12}']);
+  window.incrementoReceiveCoverage({error: true});
+  window.dispatchEvent(new Event('scroll'));
+  assert.equal(sent.length, 2);
+  now += 1100;
+  window.dispatchEvent(new Event('scroll'));
+  assert.equal(sent.length, 3);
+  scope.cardIdRef.current = 8;
+  document.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(sent.length, 3);
+  cleanups.forEach(fn => fn());
+  assert.equal(window.incrementoReceiveCoverage, undefined);
+});

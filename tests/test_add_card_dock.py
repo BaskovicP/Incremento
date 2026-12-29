@@ -2665,12 +2665,22 @@ def test_embedded_add_dialog_arms_queue_suppression_before_background_add(monkey
     history_calls = []
     load_calls = []
     hook_calls = []
+    model_fields = ["Front", "Back"]
+    new_editor_fields = []
     armed = []
     add_note_calls = []
     audio_stop_calls = []
 
     dlg.addHistory = lambda current_note: history_calls.append(current_note)
-    dlg._load_new_note = lambda sticky_fields_from=None: load_calls.append(sticky_fields_from)
+    def load_note(sticky_fields_from=None):
+        load_calls.append(sticky_fields_from)
+        new_editor_fields.extend(model_fields)
+
+    def add_hook(current_note):
+        hook_calls.append(current_note)
+        model_fields.append("Incremento_Source_Type")
+
+    dlg._load_new_note = load_note
 
     class _FakeAddNoteOp:
         def __init__(self, parent, current_note, target_deck_id):
@@ -2705,7 +2715,7 @@ def test_embedded_add_dialog_arms_queue_suppression_before_background_add(monkey
         dock,
         "gui_hooks",
         types.SimpleNamespace(
-            add_cards_did_add_note=lambda current_note: hook_calls.append(current_note)
+            add_cards_did_add_note=add_hook
         ),
     )
     monkeypatch.setitem(
@@ -2744,6 +2754,7 @@ def test_embedded_add_dialog_arms_queue_suppression_before_background_add(monkey
     assert dlg._last_added_note is note
     assert history_calls == [note]
     assert load_calls == [note]
+    assert new_editor_fields == ["Front", "Back", "Incremento_Source_Type"]
     assert hook_calls == [note]
     assert audio_stop_calls == [True]
 

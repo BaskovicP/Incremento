@@ -54,11 +54,14 @@ from aqt.qt import (
     QWidget,
     Qt,
     QUrl,
-    QEvent,
     qconnect,
 )
 from aqt.utils import showInfo, tooltip
-from PyQt6.QtCore import QObject
+
+try:
+    from .reading_plan_actions import apply_reading_plan_action, reading_plan_action
+except ImportError:
+    from reading_plan_actions import apply_reading_plan_action, reading_plan_action
 from PyQt6.QtWebEngineCore import (
     QWebEnginePage,
     QWebEngineProfile,
@@ -261,9 +264,6 @@ _cb_epub_view_started = None
 _cb_epub_view_stopped = None
 _cb_open_current_document_search_results = None
 _cb_reading_queue_next = None
-_epub_shortcuts_registered = False
-_epub_shortcuts = []
-_epub_key_filter = None
 
 _PYCMD_BRIDGE = "__incremento_epub__:"
 _MSG_FILL_FIELD = "incremento_epub_fill_field:"
@@ -780,9 +780,37 @@ def register_reading_queue_next_callback(open_fn) -> None:
 
 
 def refresh_epub_reading_queue() -> None:
-    button = getattr(_epub_dock, "_read_next_book_btn", None)
-    if button is not None:
-        button.setVisible(bool(reading_queue_candidates(_config(), _active_profile(), current_epub_card_id())))
+    dock = _epub_dock
+    queue_button = getattr(dock, "_read_next_book_btn", None)
+    plan_button = getattr(dock, "_plan_complete_btn", None)
+    if queue_button is None and plan_button is None:
+        return
+    config, profile, card_id = _config(), _active_profile(), current_epub_card_id()
+    has_queue = bool(reading_queue_candidates(config, profile, card_id))
+    plan_action = reading_plan_action(config, profile, card_id, col=getattr(mw, "col", None))
+    if queue_button is not None:
+        queue_button.setVisible(has_queue)
+    if plan_button is not None:
+        dock._plan_completion_target = (profile, card_id, plan_action["complete"]) if plan_action else None
+        if plan_action:
+            plan_button.setText(plan_action["label"])
+            plan_button.setAccessibleName(plan_action["label"])
+        plan_button.setVisible(plan_action is not None)
+        dock._finished_status.setVisible(plan_action is None)
+        if getattr(dock, "_book_actions", None) is not None:
+            dock._book_actions.setVisible(has_queue or plan_action is not None)
+
+
+def _toggle_epub_plan_completion() -> None:
+    target = getattr(_epub_dock, "_plan_completion_target", None)
+    if target is None or not _epub_reader_is_visible():
+        return
+    profile, card_id, complete = target
+    if profile != _active_profile() or card_id != current_epub_card_id():
+        return
+    apply_reading_plan_action(mw.addonManager, _ADDON_PKG, profile, card_id,
+                              complete=complete, col=getattr(mw, "col", None))
+    refresh_epub_reading_queue()
 
 
 def _read_next_epub_queued_book() -> None:
@@ -3659,7 +3687,7 @@ def _build_page_script(
 
       document.removeEventListener('keydown', window._incrementoEpubKeyListener, true);
       window._incrementoEpubKeyListener = function(event) {{
-        if (!event.isTrusted) return;
+        if (window._incrementoNativeReaderShortcuts || !event.isTrusted) return;
         const key = String(event.key || '');
         if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && /^[1-4]$/.test(key)) {{
           if (window.incrementoFillEpubField(Number(key) - 1)) {{
@@ -4371,7 +4399,7 @@ def _sync_epub_link_back_buttons() -> None:
 
 
 def _build_epub_dock() -> None:
-    global _epub_dock, _epub_shortcuts_registered, _epub_key_filter
+    global _epub_dock
 
     _refresh_epub_toolbar_text()
 
@@ -4384,13 +4412,6 @@ def _build_epub_dock() -> None:
     layout = QVBoxLayout(container)
     layout.setContentsMargins(6, 6, 6, 6)
     layout.setSpacing(6)
-
-    if _epub_key_filter is None:
-        _epub_key_filter = _EpubShortcutFilter(mw)
-    app = QApplication.instance()
-    if app is not None:
-        app.installEventFilter(_epub_key_filter)
-    mw.installEventFilter(_epub_key_filter)
 
     # Retain legacy programmatic controls without letting unlaid Qt children
     # float at the dock origin over Anki's native Close/Float buttons.
@@ -4659,10 +4680,19 @@ def _build_epub_dock() -> None:
     controls_layout.setContentsMargins(6, 5, 6, 6)
     controls_layout.setSpacing(5)
     queue_next_label = t("reader_bookshelf_queue_next")
-    dock._read_next_book_btn = _make_epub_button(controls_host, queue_next_label, queue_next_label)
+    dock._book_actions = QWidget(controls_host)
+    book_flow = _FlowLayout(dock._book_actions, margin=0, h_spacing=6, v_spacing=4)
+    dock._read_next_book_btn = _make_epub_button(dock._book_actions, queue_next_label, queue_next_label)
     dock._read_next_book_btn.hide()
     qconnect(dock._read_next_book_btn.clicked, _read_next_epub_queued_book)
-    controls_layout.addWidget(dock._read_next_book_btn, 0, Qt.AlignmentFlag.AlignLeft)
+    book_flow.addWidget(dock._read_next_book_btn)
+    plan_label = t("reader_bookshelf_plan_mark_complete")
+    dock._plan_complete_btn = _make_epub_button(dock._book_actions, plan_label, t("reader_bookshelf_plan"))
+    dock._plan_complete_btn.hide()
+    qconnect(dock._plan_complete_btn.clicked, _toggle_epub_plan_completion)
+    book_flow.addWidget(dock._plan_complete_btn)
+    dock._book_actions.hide()
+    controls_layout.addWidget(dock._book_actions)
 
     controls_expanded = QWidget(controls_host)
     expanded_layout = QVBoxLayout(controls_expanded)
@@ -4763,7 +4793,7 @@ def _build_epub_dock() -> None:
         dock._page_cards_btn,
         dock._add_card_btn,
     )
-    status_stack = _make_epub_toolbar_stack(
+    dock._finished_status = _make_epub_toolbar_stack(
         groups_host,
         t("reader_status"),
         dock._finished_btn,
@@ -4772,7 +4802,7 @@ def _build_epub_dock() -> None:
         "navigation": _make_epub_compound_group(groups_host, t("reader_navigation"), navigate_stack, zoom_stack, appearance_stack),
         "reading": _make_epub_compound_group(groups_host, t("reader_reading"), reading_stack, progress_meter),
         "annotation": _make_epub_compound_group(groups_host, t("reader_annotation_capture"), annotate_stack, capture_stack),
-        "review": _make_epub_compound_group(groups_host, t("reader_review_cards"), review_stack, cards_stack, status_stack),
+        "review": _make_epub_compound_group(groups_host, t("reader_review_cards"), review_stack, cards_stack, dock._finished_status),
     }
     if tuple(control_groups) != tuple(group_id for group_id, _label, _sections in toolbar_spec):
         raise RuntimeError("EPUB toolbar groups no longer match the PDF reference contract.")
@@ -5044,8 +5074,7 @@ def _build_epub_dock() -> None:
             position,
         ),
     )
-    view.installEventFilter(_epub_key_filter)
-    page.installEventFilter(_epub_key_filter)
+    bind_epub_view_shortcuts(view, page, open_current_document_find, _adjust_epub_text_scale)
     dock._epub_profile = profile
     dock._epub_request_interceptor = interceptor
     dock._view = view
@@ -5170,28 +5199,6 @@ def _build_epub_dock() -> None:
     qconnect(dock._default_color_btn.clicked, _choose_epub_default_highlight_color)
     qconnect(view.loadFinished, _on_load_finished)
     qconnect(view.urlChanged, _on_view_url_changed)
-
-    if not _epub_shortcuts_registered:
-        for idx in range(4):
-            def _make_handler(field_idx: int):
-                return lambda: _trigger_epub_extract_shortcut(field_idx)
-
-            for seq in (f"Ctrl+{idx + 1}", f"Meta+{idx + 1}"):
-                sc = QShortcut(QKeySequence(seq), mw)
-                sc.setContext(Qt.ShortcutContext.ApplicationShortcut)
-                sc.activated.connect(_make_handler(idx))
-                _epub_shortcuts.append(sc)
-        for seq, delta in (("Ctrl+-", -0.1), ("Meta+-", -0.1), ("Ctrl+=", 0.1), ("Meta+=", 0.1)):
-            sc = QShortcut(QKeySequence(seq), mw)
-            sc.setContext(Qt.ShortcutContext.ApplicationShortcut)
-            sc.activated.connect(lambda d=delta: _adjust_epub_text_scale(d))
-            _epub_shortcuts.append(sc)
-        for seq in ("Ctrl+F", "Meta+F"):
-            sc = QShortcut(QKeySequence(seq), mw)
-            sc.setContext(Qt.ShortcutContext.ApplicationShortcut)
-            sc.activated.connect(open_current_document_find)
-            _epub_shortcuts.append(sc)
-        _epub_shortcuts_registered = True
 
     _epub_dock = dock
     apply_epub_button_hints()
@@ -5862,44 +5869,23 @@ def _trigger_epub_extract_shortcut(idx: int) -> None:
         pass
 
 
-class _EpubShortcutFilter(QObject):
-    def eventFilter(self, watched, event):
-        try:
-            if event.type() not in (
-                QEvent.Type.ShortcutOverride,
-                QEvent.Type.KeyPress,
-            ):
-                return False
-            if _epub_dock is None or not _epub_reader_is_visible():
-                return False
-            mods = event.modifiers()
-            if not (
-                mods
-                & (
-                    Qt.KeyboardModifier.MetaModifier
-                    | Qt.KeyboardModifier.ControlModifier
-                )
-            ):
-                return False
-            key_to_idx = {
-                Qt.Key.Key_1: 0,
-                Qt.Key.Key_Exclam: 0,
-                Qt.Key.Key_2: 1,
-                Qt.Key.Key_At: 1,
-                Qt.Key.Key_3: 2,
-                Qt.Key.Key_NumberSign: 2,
-                Qt.Key.Key_4: 3,
-                Qt.Key.Key_Dollar: 3,
-            }
-            idx = key_to_idx.get(event.key())
-            if idx is None:
-                return False
-            event.accept()
-            if event.type() == QEvent.Type.KeyPress:
-                _trigger_epub_extract_shortcut(idx)
-            return True
-        except Exception:
-            return False
+def bind_epub_view_shortcuts(view, page, find, zoom) -> None:
+    try:
+        from .scoped_shortcuts import bind_reader_extraction, bind_scoped_shortcut, use_native_reader_shortcuts
+    except ImportError:
+        from scoped_shortcuts import bind_reader_extraction, bind_scoped_shortcut, use_native_reader_shortcuts
+
+    use_native_reader_shortcuts(page)
+
+    def js(script):
+        _run_epub_javascript(page, script)
+
+    bind_reader_extraction(view, lambda idx: js(f"window.incrementoFillEpubField?.({idx});"))
+    bind_scoped_shortcut(view, "reader_highlight_selection", lambda: js("window.incrementoAddEpubHighlight?.();"))
+    bind_scoped_shortcut(view, "epub_snapshot_selection", lambda: js("window.incrementoSnapshotEpubSelection?.();"))
+    bind_scoped_shortcut(view, "epub_text_smaller", lambda: zoom(-0.1))
+    bind_scoped_shortcut(view, "epub_text_larger", lambda: zoom(0.1))
+    bind_scoped_shortcut(view, "search_current_document", find)
 
 
 try:

@@ -28,6 +28,19 @@ class AnkiCompatibilityError(RuntimeError):
     pass
 
 
+def session_webviews_ready(main_window) -> bool:
+    """Recognize when Anki's previous screen has finished redrawing."""
+    try:
+        # The operation hooks can queue an asynchronous deck-browser redraw.
+        # A new reviewer load during that redraw may run its JS on the old page.
+        return main_window._background_op_count == 0 and all(
+            view._domDone is True and not view.page().isLoading()
+            for view in (main_window.web, main_window.bottomWeb)
+        )
+    except (AttributeError, RuntimeError):
+        return False
+
+
 def start_native_sync(main_window) -> None:
     """Invoke Anki's native sync action across supported naming generations."""
     for method_name in ("on_sync_button_clicked", "onSync"):

@@ -23,10 +23,9 @@ def test_tab_restore_setting_and_navigation_shortcuts_share_normal_settings_vali
     assert dialog.workspace_restore_last_session is False
     restored = IncrementoSettingsDialog({}, current_workspace_restore_last_session=False)
     assert restored.workspace_restore_last_session is False
-    from frontend.shortcut_conflicts import find_shortcut_conflicts
     defaults = default_shortcuts()
     assert len([key for key in defaults if key.startswith('workspace_')]) == 14
-    assert not find_shortcut_conflicts(defaults)
+    assert not dialog._shortcut_conflicts()
 
 
 def test_mcp_settings_default_off_and_restore_both_permissions():
@@ -563,6 +562,7 @@ def test_settings_cutoff_changes_only_on_ok_and_preserves_presets(accepted, save
         "bookshelf_caption_fields": ['tags'],
         "bookshelf_reading_queue_by_profile": {'A': [1, 2]},
         "bookshelf_list_order_by_profile": {'A': [5, 6], 'B': [3, 1]},
+        "bookshelf_selected_list_by_profile": {'A': 5, 'B': 3},
         "reader_default_highlight_color_by_profile": {'A': 'yellow', 'B': 'purple'},
     })
     original = copy.deepcopy(saved)
@@ -582,6 +582,7 @@ def test_settings_cutoff_changes_only_on_ok_and_preserves_presets(accepted, save
         saved['bookshelf_sort_by_profile'] = {'A': {'mode': 'priority', 'reverse': True, 'random_seed': 0}}
         saved['bookshelf_reading_queue_by_profile'] = {'A': [2, 1]}
         saved['bookshelf_list_order_by_profile']['A'] = [6, 5]
+        saved['bookshelf_selected_list_by_profile']['A'] = 6
         saved['reader_default_highlight_color_by_profile']['A'] = '#abcdef'
         saved['pdf_link_preview_size_by_profile'] = {'A': {'width': 760, 'height': 500}}
         saved['study_layout_by_profile'] = {'A': {'book': {'focus': True, 'horizontal': .65}}}
@@ -641,6 +642,7 @@ def test_settings_cutoff_changes_only_on_ok_and_preserves_presets(accepted, save
                      'bookshelf_sort_by_profile': {'A': {'mode': 'priority', 'reverse': True, 'random_seed': 0}},
                      'bookshelf_reading_queue_by_profile': {'A': [2, 1]},
                      'bookshelf_list_order_by_profile': {'A': [6, 5], 'B': [3, 1]},
+                     'bookshelf_selected_list_by_profile': {'A': 6, 'B': 3},
                      'pdf_link_preview_size_by_profile': {'A': {'width': 760, 'height': 500}},
                      'reader_default_highlight_color_by_profile': {'A': '#abcdef', 'B': 'purple'},
                      'epub_controls_collapsed_by_profile': {'A': {'main': False}},
@@ -664,6 +666,7 @@ def test_settings_cutoff_changes_only_on_ok_and_preserves_presets(accepted, save
         assert stored['bookshelf_sort_by_profile'] == saved['bookshelf_sort_by_profile']
         assert stored['bookshelf_reading_queue_by_profile'] == {'A': [2, 1]}
         assert stored['bookshelf_list_order_by_profile'] == {'A': [6, 5], 'B': [3, 1]}
+        assert stored['bookshelf_selected_list_by_profile'] == {'A': 6, 'B': 3}
         assert stored['study_workspace_enabled'] is True
         namespace['_study_workspace_mod'].apply_settings.assert_called_once_with(stored)
         assert stored['reader_default_highlight_color_by_profile'] == {
@@ -1406,6 +1409,37 @@ class TestIncrementoSettingsDialogTopicsDeckCreation:
 
 
 class TestIncrementoSettingsDialogShortcuts:
+    @pytest.mark.parametrize(('action_id', 'default'), [
+        ('browser_quick_tags', 'Ctrl+T'),
+        ('reader_extract_field_1', 'Ctrl+1'),
+        ('reader_extract_field_4', 'Ctrl+4'),
+        ('reader_highlight_selection', 'Alt+H'),
+        ('epub_snapshot_selection', 'Alt+S'),
+        ('epub_text_larger', 'Ctrl+='),
+        ('writing_insert_link', 'Ctrl+K'),
+        ('highlight_note_math', 'Ctrl+M, M'),
+        ('quick_open_first', 'Ctrl+F'),
+        ('add_audio', ''),
+    ])
+    def test_missing_action_accepts_a_new_key_clear_and_restore(self, action_id, default):
+        dialog = IncrementoSettingsDialog({action_id: 'Shift+F8'})
+        assert dialog.shortcuts_map[action_id] == 'Shift+F8'
+        dialog._editors[action_id].clear()
+        assert dialog.shortcuts_map[action_id] == ''
+        dialog._restore_defaults()
+        assert dialog.shortcuts_map[action_id] == default
+
+    @pytest.mark.parametrize("key", ["Ctrl+1", "Meta+1", "Ctrl+F"])
+    def test_rejects_rebinding_two_actions_in_the_same_reader_to_one_key(self, key):
+        dialog = IncrementoSettingsDialog({'epub_snapshot_selection': key})
+        assert dialog._accept_if_shortcuts_valid() is False
+        assert key.lower() in dialog._shortcut_conflict_label.text.lower()
+
+    def test_rejects_a_sequence_that_starts_with_an_existing_single_key_shortcut(self):
+        dialog = IncrementoSettingsDialog({'writing_insert_link': 'Ctrl+K, I'})
+        assert dialog._accept_if_shortcuts_valid() is False
+        assert 'ctrl+k' in dialog._shortcut_conflict_label.text.lower()
+
     def test_document_contents_has_a_configurable_default_shortcut(self):
         assert default_shortcuts()["document_contents"] == "Ctrl+Alt+T"
         assert resolved_runtime_shortcuts({"document_contents": "Alt+C"})["document_contents"] == "Alt+C"

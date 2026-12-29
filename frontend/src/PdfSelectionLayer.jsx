@@ -1,9 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { highlightSolidColor } from './highlightColors.mjs';
 import { createReaderLanguage } from './i18n.mjs';
 import {
   installPrecisePdfSelectionDrag,
+  createPdfSelectionRows,
   movePdfSelectionEndpoint,
+  observePdfHandleRawMoves,
   observePdfTextSelection,
   pdfSelectionMarkPosition,
 } from './pdfSelection.mjs';
@@ -25,26 +28,53 @@ export default function PdfSelectionLayer({
   const [selectionHandlesVisible, setSelectionHandlesVisible] = useState(false);
   const [markPosition, setMarkPosition] = useState(null);
   const resizeRef = useRef(null);
+  const clickRef = useRef(onTextClick);
+  const geometryRef = useRef(null);
+  const repaintRef = useRef(null);
+  const paintGestureRef = useRef(null);
+  const retireResize = useCallback(() => {
+    resizeRef.current?.rawMoves?.dispose();
+    resizeRef.current = null;
+  }, []);
+  useEffect(() => { clickRef.current = onTextClick; }, [onTextClick]);
   useEffect(() => {
     const textLayer = textLayerRef.current;
     if (!textLayer) return;
-    const stopObserving = observePdfTextSelection(textLayer, (boxes, bounds) => {
-      setRects(boxes);
-      if (!boxes.length) return;
-      setMarkPosition(pdfSelectionMarkPosition(boxes, bounds, window.innerWidth,
-        controlsRef?.current?.getBoundingClientRect().top ?? window.innerHeight));
+    const geometry = createPdfSelectionRows(textLayer);
+    geometryRef.current = geometry;
+    let showingSelection = false;
+    const {schedule, paint, dispose} = observePdfTextSelection(textLayer, (boxes, bounds) => {
+      if (!boxes.length && !showingSelection) return;
+      showingSelection = boxes.length > 0;
+      if (!showingSelection) retireResize();
+      const position = boxes.length ? pdfSelectionMarkPosition(boxes, bounds, window.innerWidth,
+        controlsRef?.current?.getBoundingClientRect().top ?? window.innerHeight) : null;
+      // Commit the overlay before the browser paints the measured range.
+      flushSync(() => {
+        setRects(previous => boxes.length || previous.length ? boxes : previous);
+        setMarkPosition(position);
+      });
     });
+    repaintRef.current = schedule;
+    paintGestureRef.current = paint;
     const stopPreciseDrag = installPrecisePdfSelectionDrag(textLayer, {
+      geometry,
       onSelectionHandlesChange: setSelectionHandlesVisible,
-      onCollapsedClick: onTextClick,
+      onSelectionChange: paint,
+      onCollapsedClick: point => clickRef.current(point),
     });
     return () => {
       stopPreciseDrag();
-      stopObserving();
+      dispose();
+      geometry.dispose();
+      geometryRef.current = repaintRef.current = paintGestureRef.current = null;
+      retireResize();
     };
-  }, [textLayerRef, renderInfo, onTextClick, controlsRef]);
+  }, [textLayerRef, controlsRef, retireResize]);
+  useEffect(() => { repaintRef.current?.(); }, [renderInfo]);
 
   const beginResize = (endpoint, event) => {
+    if (event.button !== 0 || event.isPrimary === false || resizeRef.current) return;
     const textLayer = textLayerRef.current;
     const selection = window.getSelection();
     if (!textLayer || !selection || selection.isCollapsed || !selection.rangeCount) return;
@@ -52,13 +82,16 @@ export default function PdfSelectionLayer({
     if (!textLayer.contains(range.commonAncestorContainer)) return;
     event.preventDefault();
     event.stopPropagation();
-    event.currentTarget?.setPointerCapture?.(event.pointerId);
+    try { event.currentTarget?.setPointerCapture?.(event.pointerId); } catch (_) {
+      // Older hosts can still deliver ordinary moves over the handle.
+    }
     resizeRef.current = {
       endpoint,
       range: range.cloneRange(),
       original: range.cloneRange(),
       pointerId: Number.isFinite(Number(event.pointerId)) ? Number(event.pointerId) : null,
       dragState: {},
+      rawMoves: observePdfHandleRawMoves(event.currentTarget, event.pointerId, moveResize),
     };
   };
 
@@ -73,28 +106,41 @@ export default function PdfSelectionLayer({
       session.endpoint,
       Number(event.clientX),
       Number(event.clientY),
-      { dragState: session.dragState },
+      { dragState: session.dragState, geometry: geometryRef.current,
+        onSelectionChange: () => paintGestureRef.current?.({resize: true}) },
     );
     if (next) session.range = next;
   };
 
-  const endResize = (event) => {
-    if (!resizeRef.current) return;
+  const moveResizeWithFallback = event => {
+    const raw = resizeRef.current?.rawMoves;
+    if (resizeRef.current?.pointerId === event.pointerId && raw && !raw.acceptPointerMove(event.nativeEvent)) return;
     moveResize(event);
-    event.currentTarget?.releasePointerCapture?.(event.pointerId);
-    resizeRef.current = null;
+  };
+
+  const activeResizeFor = event => {
+    const session = resizeRef.current;
+    return session && (session.pointerId === null || session.pointerId === event.pointerId) ? session : null;
+  };
+
+  const endResize = (event) => {
+    if (!activeResizeFor(event)) return;
+    moveResize(event);
+    retireResize();
+    if (event.currentTarget?.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
   };
 
   const cancelResize = (event) => {
-    const session = resizeRef.current;
+    const session = activeResizeFor(event);
     if (!session) return;
+    retireResize();
     const selection = window.getSelection();
     if (selection) {
       selection.removeAllRanges();
       selection.addRange(session.original);
+      repaintRef.current?.();
     }
-    event.currentTarget?.releasePointerCapture?.(event.pointerId);
-    resizeRef.current = null;
+    if (event.currentTarget?.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
   };
 
   // Hide native fragmented paint only while we have a replacement to draw.
@@ -115,7 +161,7 @@ export default function PdfSelectionLayer({
         // Local rectangle coordinates are already zoomed; only offset the layer
         // to match the centered PDF. Let mouse events pass through to the text.
         style={{ position: 'absolute', left: renderInfo.tlLeft, top: 0,
-                 pointerEvents: 'none', userSelect: 'none', zIndex: 3 }}
+                 pointerEvents: 'none', userSelect: 'none', zIndex: handles.length ? 12 : 3 }}
       >
         {rects.map((rect, index) => (
           <div
@@ -154,9 +200,10 @@ export default function PdfSelectionLayer({
               handle.endpoint === 'start' ? 'reader_resize_highlight_start' : 'reader_resize_highlight_end',
             )}
             onPointerDown={(event) => beginResize(handle.endpoint, event)}
-            onPointerMove={moveResize}
+            onPointerMove={moveResizeWithFallback}
             onPointerUp={endResize}
             onPointerCancel={cancelResize}
+            onLostPointerCapture={event => { if (activeResizeFor(event)) retireResize(); }}
             style={{
               position: 'absolute',
               left: handle.left,

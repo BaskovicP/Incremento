@@ -958,6 +958,17 @@ def _migration_27_content_card_index(conn: sqlite3.Connection) -> None:
         conn.execute("ANALYZE idx_content_items_card")
 
 
+def _migration_28_pdf_side_progress(conn: sqlite3.Connection) -> None:
+    _begin_migration_script(conn, """
+        CREATE TABLE pdf_side_progress (
+            card_id INTEGER PRIMARY KEY CHECK(card_id > 0),
+            filename TEXT NOT NULL,
+            page INTEGER NOT NULL CHECK(page BETWEEN 1 AND 1000000),
+            scroll_ratio REAL NOT NULL CHECK(scroll_ratio BETWEEN 0.0 AND 1.0)
+        );
+    """)
+
+
 _SCHEMA_MIGRATIONS = (
     (2, "operation_lifecycle", _migration_2_operation_lifecycle),
     (3, "search_fts", _migration_3_search_fts),
@@ -985,6 +996,7 @@ _SCHEMA_MIGRATIONS = (
     (25, "writing_links", _migration_25_writing_links),
     (26, "passages_and_coverage", _migration_26_passages_and_coverage),
     (27, "content_card_index", _migration_27_content_card_index),
+    (28, "pdf_side_progress", _migration_28_pdf_side_progress),
 )
 
 
@@ -2485,28 +2497,24 @@ def touch_recent_reviewer_tags(
         int(time.time()) if used_at is None else used_at
     )
     conn = get_connection(addon_dir, profile)
-    for offset, tag in enumerate(cleaned):
-        conn.execute(
+    # Keep successive batches ordered even when they share the same wall-clock second.
+    with conn:
+        conn.executemany(
             "INSERT INTO reviewer_recent_tags (normalized_tag, display_tag, used_at) "
-            "VALUES (?, ?, ?) "
+            "VALUES (?, ?, MAX(?, COALESCE((SELECT MAX(used_at) + 1 FROM reviewer_recent_tags), 1))) "
             "ON CONFLICT(normalized_tag) DO UPDATE SET "
             "display_tag = excluded.display_tag, "
             "used_at = excluded.used_at",
-            (
-                _normalize_reviewer_recent_tag_key(tag),
-                tag,
-                max(1, base_ts + offset),
-            ),
+            [(_normalize_reviewer_recent_tag_key(tag), tag, base_ts) for tag in cleaned[-max_rows:]],
         )
-    conn.execute(
-        "DELETE FROM reviewer_recent_tags "
-        "WHERE normalized_tag NOT IN ("
-        "  SELECT normalized_tag FROM reviewer_recent_tags "
-        "  ORDER BY used_at DESC, normalized_tag ASC LIMIT ?"
-        ")",
-        (max_rows,),
-    )
-    conn.commit()
+        conn.execute(
+            "DELETE FROM reviewer_recent_tags "
+            "WHERE normalized_tag NOT IN ("
+            "  SELECT normalized_tag FROM reviewer_recent_tags "
+            "  ORDER BY used_at DESC, normalized_tag ASC LIMIT ?"
+            ")",
+            (max_rows,),
+        )
 
 
 def _normalize_browser_recent_tag_group(tags) -> list[str]:
@@ -3662,24 +3670,32 @@ def _fts_table_available(conn: sqlite3.Connection, table_name: str) -> bool:
 
 
 def _find_consecutive_prefix_match(
-    query_terms: list[str], text_terms: list[str]
+    query_terms: tuple[str, ...], text_terms: list[str], *, start_at: int = 0
 ) -> tuple[int, int] | None:
     if not query_terms or len(query_terms) > len(text_terms):
         return None
     window = len(query_terms)
-    for start in range(len(text_terms) - window + 1):
-        if all(text_terms[start + idx].startswith(tok) for idx, tok in enumerate(query_terms)):
+    first = query_terms[0]
+    for start in range(start_at, len(text_terms) - window + 1):
+        if not text_terms[start].startswith(first):
+            continue
+        for idx in range(1, window):
+            if not text_terms[start + idx].startswith(query_terms[idx]):
+                break
+        else:
             return (start, start + window - 1)
     return None
 
 
 def _find_ordered_prefix_match(
-    query_terms: list[str], text_terms: list[str]
+    query_terms: tuple[str, ...], text_terms: list[str]
 ) -> list[int] | None:
     positions: list[int] = []
     start = 0
-    for tok in query_terms:
-        for idx in range(start, len(text_terms)):
+    for offset, tok in enumerate(query_terms):
+        # Leave one distinct word for each remaining prefix.
+        stop = len(text_terms) - len(query_terms) + offset + 1
+        for idx in range(start, stop):
             if text_terms[idx].startswith(tok):
                 positions.append(idx)
                 start = idx + 1
@@ -3754,18 +3770,25 @@ class CompiledSearch(str):
         # The word regex already separates whitespace. Avoid a second
         # page-sized split/join and the redundant minimum-length filter.
         text_terms = _SEARCH_WORD_RE.findall(_fold_search_text(text))
-        if not text_terms:
+        if len(text_terms) < len(self.terms):
             return None
-
-        consecutive = _find_consecutive_prefix_match(self.terms, text_terms)
-        if consecutive is not None:
-            start, end = consecutive
-            return (0, end - start, start, len(text_terms))
 
         ordered = _find_ordered_prefix_match(self.terms, text_terms)
         if ordered is not None:
+            # Greedy matching gives the earliest possible end of any phrase.
+            # Only windows ending there or later can beat a separated match.
+            span = len(self.terms) - 1
+            if ordered[-1] - ordered[0] == span:
+                return (0, span, ordered[0], len(text_terms))
+            consecutive = _find_consecutive_prefix_match(
+                self.terms, text_terms, start_at=ordered[-1] - span,
+            )
+            if consecutive is not None:
+                return (0, span, consecutive[0], len(text_terms))
             return (1, ordered[-1] - ordered[0], ordered[0], len(text_terms))
 
+        if len(self.terms) == 1:
+            return None
         unordered = _find_unordered_prefix_match(self.unordered_terms, text_terms)
         if unordered is not None:
             return (2, unordered[-1] - unordered[0], unordered[0], len(text_terms))
@@ -4109,12 +4132,18 @@ def search_pdf_text_index_for_card(
         (int(card_id), int(max_page)),
     )
     matches = []
+    single_word = " " not in needle
     for page, text in _bounded_search_rows(rows, query):
-        plain = " ".join(normalize("NFKC", text).split())
-        if needle in plain.lower():
-            matches.append((int(page), plain))
-            if len(matches) >= limit:
-                break
+        normalized = normalize("NFKC", text)
+        # A single word cannot gain or lose a match by collapsing whitespace.
+        if single_word and needle not in normalized.lower():
+            continue
+        plain = " ".join(normalized.split())
+        if not single_word and needle not in plain.lower():
+            continue
+        matches.append((int(page), plain))
+        if len(matches) >= limit:
+            break
     return matches
 
 

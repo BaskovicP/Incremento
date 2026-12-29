@@ -22,10 +22,10 @@ from aqt.qt import (
 
 try:
     from ..backend.reviewer_tags import filter_tags, normalize_tag_list
-    from ..backend.i18n import t as _t
+    from ..backend.i18n import t as _t, tn as _tn
 except ImportError:
     from backend.reviewer_tags import filter_tags, normalize_tag_list
-    from backend.i18n import t as _t
+    from backend.i18n import t as _t, tn as _tn
 
 
 def _tags_summary(tags: list[str], *, empty_text: str) -> str:
@@ -43,6 +43,7 @@ class ReviewerTagDialog(QDialog):
         recent_tags,
         all_tags,
         parent=None,
+        book_count: int | None = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle(_t("imports_reviewer_tags_title"))
@@ -62,16 +63,17 @@ class ReviewerTagDialog(QDialog):
         root.setSpacing(10)
 
         intro = QLabel(
-            _t("imports_reviewer_tags_intro")
+            _t("imports_reviewer_tags_intro") if book_count is None else
+            _tn("reader_library_selected_books", book_count)
         )
         intro.setWordWrap(True)
         root.addWidget(intro)
 
-        current_wrap = self._build_info_card(
-            _t("imports_reviewer_current_tags"),
-            _tags_summary(self._current_tags, empty_text=_t("imports_reviewer_no_tags")),
-        )
-        root.addWidget(current_wrap)
+        if book_count is None:
+            root.addWidget(self._build_info_card(
+                _t("imports_reviewer_current_tags"),
+                _tags_summary(self._current_tags, empty_text=_t("imports_reviewer_no_tags")),
+            ))
 
         recent_card = QFrame(self)
         recent_card.setFrameShape(QFrame.Shape.StyledPanel)
@@ -89,11 +91,12 @@ class ReviewerTagDialog(QDialog):
         recent_layout.addWidget(self._recent_host)
         if self._recent_tags:
             self._populate_recent_buttons()
-        else:
+        elif book_count is None:
             recent_empty = QLabel(_t("imports_reviewer_no_recent"))
             recent_empty.setStyleSheet("color: palette(mid);")
             recent_layout.addWidget(recent_empty)
         root.addWidget(recent_card)
+        recent_card.setVisible(bool(self._recent_tags) or book_count is None)
 
         search_row = QHBoxLayout()
         search_label = QLabel(_t("imports_reviewer_search"))

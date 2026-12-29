@@ -24,6 +24,7 @@ def test_epub_compact_drawers_and_saved_choice_survive_reopening(tmp_path, scale
         class Page(QObject):
             def __init__(self, profile, dock, interceptor): super().__init__(dock)
             def settings(self): return types.SimpleNamespace(setAttribute=lambda *args: None)
+            def scripts(self): return types.SimpleNamespace(insert=lambda script: None)
         class View(QWidget):
             loadFinished = pyqtSignal(bool)
             urlChanged = pyqtSignal(QUrl)

@@ -49,7 +49,7 @@ def _plain_tooltip(text: str) -> str:
     return f"<span>{escaped}</span>" if escaped != plain else plain
 
 
-def _action_help(action) -> tuple[str, str]:
+def _action_help(action, shortcuts) -> tuple[str, str]:
     tooltip = action.toolTip()
     label = _plain_label(action.text())
     if not tooltip or _plain_label(tooltip) == label:
@@ -57,7 +57,9 @@ def _action_help(action) -> tuple[str, str]:
         tooltip = _plain_tooltip(t(key) if key else action.statusTip() or label)
     keys = [key.toString(QKeySequence.SequenceFormat.NativeText) for key in action.shortcuts()]
     if not keys:
-        assigned = native_shortcut_text(action.property("incrementoHoverShortcut"))
+        shortcut_id = action.property("incrementoHoverActionId")
+        assigned = native_shortcut_text(shortcuts.get(shortcut_id) if shortcut_id
+                                        else action.property("incrementoHoverShortcut"))
         if assigned:
             keys.append(assigned)
     return tooltip, " / ".join(key for key in keys if key)
@@ -78,7 +80,7 @@ class ButtonHoverHelp(QObject):
                 return False
             if not (_belongs_to_incremento(widget) or _marked(action)):
                 return False
-            description, shortcut = _action_help(action)
+            description, shortcut = _action_help(action, self.shortcuts)
         elif isinstance(widget, QTabBar) and _belongs_to_incremento(widget):
             index = widget.tabAt(event.pos())
             if index < 0:
@@ -87,7 +89,7 @@ class ButtonHoverHelp(QObject):
             shortcut = ""
         elif isinstance(widget, QAbstractButton) and _belongs_to_incremento(widget):
             action = widget.defaultAction() if isinstance(widget, QToolButton) else None
-            action_description, action_shortcut = _action_help(action) if action else ("", "")
+            action_description, action_shortcut = _action_help(action, self.shortcuts) if action else ("", "")
             description = action_description or widget.toolTip() or _plain_tooltip(
                 widget.accessibleDescription() or widget.accessibleName() or _plain_label(widget.text())
             )

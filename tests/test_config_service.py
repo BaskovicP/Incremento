@@ -35,6 +35,38 @@ def test_bookshelf_reading_queues_keep_valid_card_ids_in_profile_order():
     assert config_service.normalize_config(normalized) == normalized
 
 
+def test_reading_plan_keeps_only_ordered_cards_and_scopes_completion_by_profile():
+    plans = {
+        'A': {'order': [9, True, 6, 9, -1, 2**63, 2], 'completed': [2, 99, 9, False]},
+        'B': {'order': [9], 'completed': 'malformed'},
+        '': {'order': [1]},
+    }
+
+    normalized = config_service.normalize_config({'bookshelf_reading_plan_by_profile': plans})
+
+    assert normalized['bookshelf_reading_plan_by_profile'] == {
+        'A': {'order': [9, 6, 2], 'completed': [9, 2]},
+        'B': {'order': [9], 'completed': []},
+    }
+    assert config_service.normalize_config({})['bookshelf_reading_plan_by_profile'] == {}
+    assert plans['A']['completed'] == [2, 99, 9, False]
+    assert config_service.normalize_config(normalized) == normalized
+
+
+@pytest.mark.parametrize('value,expected', [
+    (None, {}), ([], {}),
+    ({'A': 42, 'B': 'all', 'C': 'unlisted', 'D': 'no_reason', 'E': 2**63 - 1},
+     {'A': 42, 'B': 'all', 'C': 'unlisted', 'D': 'no_reason', 'E': 2**63 - 1}),
+    ({'A': True, 'B': 0, 'C': -1, 'D': 2**63, 'E': '42', 'F': [], 'G': {},
+      'H': 1.0, 'I': 'unknown', '': 3, 'x' * 256: 4}, {}),
+])
+def test_bookshelf_selected_list_normalizes_profile_scoped_ids_and_builtin_filters(value, expected):
+    raw = {'bookshelf_selected_list_by_profile': value}
+    normalized = config_service.normalize_config(raw)
+    assert normalized['bookshelf_selected_list_by_profile'] == expected
+    assert config_service.normalize_config(normalized) == normalized
+
+
 def test_bookshelf_list_order_defaults_to_alphabetical_for_legacy_config():
     assert config_service.normalize_config({})['bookshelf_list_order_by_profile'] == {}
 

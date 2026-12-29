@@ -8,6 +8,177 @@ import sys
 from textwrap import dedent
 
 
+def test_reading_plan_gates_document_cards_and_refreshes_cached_refill(tmp_path):
+    script = dedent("""
+        import random
+        import sys
+        from anki.collection import Collection
+        from backend import session
+        from backend.reading_plan import ReadingPlan
+        from backend.scheduler_config import SchedulerConfig
+        from backend.session_selection import SessionPicker
+
+        root = sys.argv[1]
+        random.seed(17)
+        col = Collection(root + "/reading.anki2")
+        try:
+            basic = col.models.by_name("Basic")
+            pdf = col.models.copy(basic)
+            pdf["name"] = "Incremento PDF"
+            col.models.update_dict(pdf)
+            epub = col.models.copy(basic)
+            epub["name"] = "Incremento EPUB"
+            col.models.update_dict(epub)
+
+            def add(model, title):
+                note = col.new_note(model)
+                note["Front"] = title
+                if model is not basic:
+                    note.tags = ["topic"]
+                col.add_note(note, 1)
+                return note.cards()[0].id
+
+            first = add(pdf, "First book")
+            second = add(epub, "Second book")
+            extract = add(basic, "Extracted from Second book")
+            plan = ReadingPlan((first, second))
+            cfg = SchedulerConfig(session_card_count=3, topics_rate=0.65, pdf_rate=1,
+                                  random_rate=1, use_tags=False, items_filter="deck:Default")
+            picker = SessionPicker(cfg, root, col=col, profile="Fixture", reading_plan=plan,
+                                   session_deck_name="Reading")
+            assert set(picker.pick_until(3)) == {first, extract}, picker.selected_ids
+            assert picker.reading_plan_pending == (first, second)
+            initial = picker.selected_ids[:]
+            deck = session._prepare_filtered_review_deck(initial, deck_name="Reading",
+                                                         preserve_order=True, col=col, return_result=True)
+            assert set(col.find_cards(f"did:{deck.deck_id}")) == {first, extract}
+            state = session._ActiveIncrementoSessionState(
+                cfg, picker.stats, picker, "Reading", 3, True, dict(picker.picked_meta),
+                initial, auto_refill_enabled=True,
+            )
+
+            finished = ReadingPlan(plan.order, frozenset({first}))
+            refill = session._maybe_auto_refill_active_session(state, col=col, return_result=True,
+                                                               reading_plan=finished)
+            assert refill.new_ids == [second]
+            assert set(col.find_cards(f"did:{deck.deck_id}")) == {second, extract}
+
+            # A saved preview can contain a book that was eligible before reordering.
+            col.sched.empty_filtered_deck(deck.deck_id)
+            reopened = SessionPicker(cfg, root, col=col, profile="Fixture",
+                                     reading_plan=plan, snapshot=picker.snapshot())
+            assert reopened.selected_ids == [extract]
+            assert reopened.pick_until(3) == [first]
+        finally:
+            col.close()
+    """)
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path)],
+        cwd=os.path.dirname(os.path.dirname(__file__)),
+        capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_tag_heavy_selection_reuses_compatible_searches_with_identical_picks(tmp_path):
+    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+    script = dedent(r"""
+        import random
+        import sys
+        from unittest.mock import patch
+        from anki.collection import Collection
+        from backend import cards
+        from backend.scheduler_config import SchedulerConfig
+        from backend.session_selection import SessionPicker
+        from backend.topic_scheduler import resolve_topic_card_classifier
+
+        root = sys.argv[1]
+        col = Collection(root + "/tags.anki2")
+        try:
+            model = col.models.by_name("Basic")
+            home = col.decks.id("Home")
+            other = col.decks.id("Other")
+            tags = [f"tag{i}" for i in range(16)] + ["skill", "read::later", "re::leaf", "nc::leaf"]
+            for i in range(240):
+                note = col.new_note(model)
+                note["Front"] = f"synthetic-{i}"
+                primary = tags[i % 20].upper() + "::child"
+                if i % 20 == 16:
+                    primary = "ſKill::child"
+                note.tags = [primary, tags[(i + 1) % 20], "prefix::leaf", "čitanje"]
+                if i % 4 == 0:
+                    note.tags.append("topic")
+                if i % 12 == 0:
+                    note.tags.append("item")
+                col.add_note(note, home if i % 7 else other)
+            # Interleaved repeated due values expose changes in tie order.
+            col.db.execute("UPDATE cards SET due = nid % 11")
+            col.db.execute("UPDATE cards SET queue = -1 WHERE nid % 19 = 0")
+            col.db.execute("ANALYZE")
+            cfg = SchedulerConfig(
+                session_card_count=60, topics_rate=0.4,
+                use_tags=True, tag_weights=dict.fromkeys(tags, 1 / len(tags)),
+                items_filter='deck:Home OR tag:missing', include_rest=False,
+            )
+            classifier = resolve_topic_card_classifier({})
+            search = col.find_cards
+
+            def choose(seed, rate, refill=False, remove=None):
+                cfg.random_rate = rate
+                queries = []
+                def find(query, *args, **kwargs):
+                    queries.append(query)
+                    return search(query, *args, **kwargs)
+                random.seed(seed)
+                with patch.object(col, "find_cards", side_effect=find):
+                    picker = SessionPicker(cfg, root, col=col, profile="Fixture",
+                        topic_classifier=classifier, session_deck_name="Incremento Session")
+                    picker.pick_until(cfg.session_card_count)
+                    initial_queries = queries[:]
+                    next_cards = []
+                    if refill:
+                        if remove is not None:
+                            col.db.execute("UPDATE cards SET queue = -1 WHERE id = ?", remove)
+                        try:
+                            next_cards = picker.pick_for_refill(68, deck_id=999, col=col)
+                        finally:
+                            if remove is not None:
+                                col.db.execute("UPDATE cards SET queue = 0 WHERE id = ?", remove)
+                return picker.snapshot(), random.getstate(), initial_queries, next_cards
+
+            for seed, rate in ((13, 1), (2, 0), (7, 0.5)):
+                # Disable the shared path while retaining real Anki, caches,
+                # classification, and all normal scheduler choices.
+                with patch.object(cards, "_SESSION_TAG_BATCH_THRESHOLD", 100000):
+                    expected, rng, original, _ = choose(seed, rate)
+                actual, new_rng, batched, _ = choose(seed, rate)
+                assert len(actual.selected_ids) == cfg.session_card_count
+                assert actual == expected
+                assert new_rng == rng
+                assert any("tag:re::leaf " in query for query in batched)
+                assert any("tag:nc::leaf " in query for query in batched)
+                assert len(batched) < len(original) * 0.6, (len(batched), len(original))
+
+            with patch.object(cards, "_SESSION_TAG_BATCH_THRESHOLD", 100000):
+                _, _, _, refill = choose(13, 1, refill=True)
+                assert refill
+                removed = refill[0]
+                expected, rng, _, replacement = choose(13, 1, refill=True, remove=removed)
+            actual, new_rng, _, next_cards = choose(13, 1, refill=True, remove=removed)
+            assert next_cards and removed not in next_cards
+            assert next_cards == replacement
+            assert actual == expected
+            assert new_rng == rng
+        finally:
+            col.close()
+    """)
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path)],
+        cwd=repo_root, capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_document_topic_hierarchy_respects_classification_endpoints_strict_quotas_and_refill():
     repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
     script = dedent(

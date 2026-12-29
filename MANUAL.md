@@ -401,6 +401,8 @@ With **Website appearance**, enable **Preview and remove elements before saving*
 
 Without dynamic content, Incremento fetches the public HTTP(S) page together with its styles, fonts, and images in the background, verifies HTTPS certificates and redirects, and prints a guarded offline snapshot with scripts and embedded frames disabled. Both capture modes limit concurrent image downloads and retry temporary connection failures within the capture deadline. An unavailable optional image or font does not discard the article. If a link uses an image as its only label and that image is unavailable, the offline snapshot shows a clickable text label from the page or the link destination.
 
+For Medium and other sites that provide multiple versions of an image, Incremento can try another version when the first is unavailable. Re-import the page to regenerate a PDF saved with missing images.
+
 For Wayback Machine pages, relative image and stylesheet URLs resolve within the archived site at the requested capture date. Re-import the archived page to regenerate a PDF that was saved with missing images.
 
 For streamed React pages such as LessWrong, completed server-rendered article and comment fragments are placed into their document positions before sanitizing. This prevents the hidden streaming containers from producing a blank PDF without executing the site's scripts. Choose **Website appearance** to retain comments supplied in the page response.
@@ -647,6 +649,14 @@ Click **PDF focus** in the PDF's bottom toolbar to hide the left Anki pane—inc
 Press `Option+Shift+P` on macOS (`Alt+Shift+P` on Windows/Linux), or choose **Incremento → Document Bookshelf**, to open a searchable visual shelf of imported PDFs and EPUBs. Use **Show** inside the dialog to switch between **All documents**, **PDFs**, and **EPUBs**. **Possible duplicates only** compares document titles and reconstructed original filenames within the same document type, plus the standard embedded `Title` metadata between PDFs. Opening the shelf loads document entries without library-wide duplicate matching or attachment counts; chosen caption statistics load for visible books in the background. Expand **More filters** to start the background duplicate and PDF metadata checks; select a PDF and open **Details** after the check to see its discovered metadata title. Generic metadata such as `Untitled` is ignored. The matcher combines case-insensitive word matching, lower weight for words that occur in many shelf entries, and three-character groups (trigrams) that tolerate punctuation, word-form, and small spelling differences. Numeric parts such as years or volume numbers must match. Treat the results as candidates rather than guaranteed byte-for-byte copies. While **Possible duplicates only** is selected, Incremento checks candidate documents for live attached Topic or Item cards in a background collection query. A green check appears over the top-right of a cover when attachments exist; hover it to see the distinct card count. This marker can help identify a copy on which you have already worked, but it does not change the duplicate score or choose which copy to retain. Right-click any tile and choose **Show in Finder** on macOS or **Show in File Explorer** on Windows to select its stored PDF or EPUB file; Linux opens the containing folder. This action is disabled when the stored file is unavailable. The same menu lets you delete that document or, when it belongs to a duplicate group, delete its directly matching candidates while keeping the selected one. The deletion review window checks the same direct, provenance, legacy-source, and knowledge-tree relationships used by Review All. It lists live attachments under each document and counts shared cards once. Attached cards remain in Anki, and links back to deleted documents may stop working. If that check fails or the active profile changes, nothing is deleted. Confirmed deletion removes the corresponding Anki notes/cards through Anki's undoable collection operation. Managed source files remain so Undo can restore the documents safely.
 
 Open **Reading queue** to keep a short rotation of PDFs and EPUBs. Select covers and click **Add selected books** to see their covers with titles underneath in the queue. Drag the tiles or use the arrow buttons to change their order. **Read next** opens the top book at its saved reading position and moves it to the bottom. Double-click any queued book to read it out of order. The main PDF and EPUB toolbars also show **Read next** when the current book is queued and there is another book in the queue. Click it to resume the next available book directly from the reader. The queue is saved locally for each Anki profile. Opening from it goes straight to the reader without starting a review or changing the document card's schedule.
+
+Open **Reading plan** to study PDFs and EPUBs in a fixed order. Select books in the shelf and click **Add selected books**, then drag the rows or use the arrow buttons to reorder them. **Open next book** resumes the first unfinished book. When you are ready to move on, select its row and click **Mark complete**. Choose **Mark unfinished** to reopen a step or **Remove** to take it out of the plan. Progress and order are saved for the current Anki profile. You can still open any book directly from the shelf.
+
+Hover over either button or open its panel to see an example. With Biology 101 followed by Chemistry 101, **Read next** opens Biology 101 and puts Chemistry 101 first in the queue. In the plan, Chemistry 101 becomes eligible for Incremento study sessions only after you mark Biology 101 complete.
+
+The first unfinished book in the plan is eligible for Incremento's session preview, session creation, and auto-refill under the usual scheduler rules. Waiting and completed books are skipped by the session picker. If the next book cannot be selected, Incremento can fill the session with other eligible material. The plan applies to the books' document cards. Extracted cards and normal Anki deck review keep their regular schedules.
+
+For a book in the plan, use **Mark complete** in the main PDF or EPUB reader toolbar. It advances the plan from where you are reading. The same control becomes **Mark unfinished** so you can reopen the step. These actions change plan completion independently of reading position, marked pages, and Anki scheduling. The reviewer's **Done** action also completes a book in the plan when you finish its Topic review.
 
 **PDFs with missing files only** checks the actual PDF files in the current profile in the background and shows documents whose source file is missing or unavailable, including empty or unsafe file references. A saved cover does not count as an available PDF. Title, tag, format, and duplicate filters still apply. Results are cached while the shelf is open; use **Check files again** after restoring or moving files, or reopen the shelf to start a fresh check.
 
@@ -1179,7 +1189,7 @@ Use **Incremento → Workspace** to organize the open Incremento panes:
 - **Side by side**, **Stack vertically**, and **Grid** dock the open panes inside Anki. Grid uses two columns. Drag the dividers to adjust their proportions.
 - **Position window → [pane title]** floats that pane into a left/right/top/bottom half, a corner quarter, or the available screen area. It uses the pane's current screen (Anki's screen when docked) and leaves room for system bars. Positions too small for the pane's controls are rejected.
 - **Restore previous layout** reverses the last layout or positioning action, including reader focus mode. Closed panes stay closed. The layout history lasts only for the current profile session.
-- **Save workspace…** saves the current arrangement under a name. **Open saved workspace → [name]** reopens its documents and writing cards, restores zoom, reader controls and focus mode, and puts the panes back in their docked or floating positions and sizes. PDF and EPUB readers resume the document’s latest saved reading position. Readers that are already open keep their current page and scroll position. This also applies to workspaces saved before this behavior was added; reading further never requires saving the layout again. Additional readers keep their independent positions while open; after closing, they resume the document’s latest saved position. Writing keeps its existing content and restores its preview, wrapping and text scale. Saved workspaces survive restarting Anki and belong to the current Anki profile. Up to 20 named workspaces can be saved; saving an existing name asks before replacing it. **Delete saved workspace → [name]** removes only that saved arrangement.
+- **Save workspace…** saves the current arrangement under a name. **Open saved workspace → [name]** reopens its documents and writing cards, restores zoom, reader controls and focus mode, and puts the panes back in their docked or floating positions and sizes. PDFs resume reading progress even in workspaces saved with older versions. A PDF pane that is already open keeps its current page and scroll position. A closed side PDF pane resumes the last position reached while reading in the workspace, or the document’s saved main-reader position on first use. Page turns in a workspace side pane save its reading position automatically. EPUB workspaces reopen at the document’s latest saved section. Writing keeps its existing content and restores its preview, wrapping and text scale. Saved workspaces survive restarting Anki and belong to the current Anki profile. Up to 20 named workspaces can be saved. Saving an existing name asks before replacing it. **Delete saved workspace → [name]** removes only that saved arrangement.
 
 Workspace snapshots reference existing cards and files; they do not make a second copy of document or writing content. Missing or deleted documents are skipped with a notice. Existing extra panes remain open, including unsaved Add Card content. Loading a workspace does not start a review session or change card schedules. If a saved floating window belonged to a disconnected screen, it is brought back onto an available screen.
 
@@ -1499,6 +1509,9 @@ Undo/Redo remains authoritative.
 
 Below the overview, **Topics by tag** and **Items by tag** pie charts show each
 chart's total reviewed-card count below the title.
+On **Today**, the tag charts and learning results load together in the
+background. The charts can show saved counts until Anki returns its current
+review history. Use **Refresh** to update both after an edit or Undo.
 Percentages appear inside the slices, rounded to one decimal place when needed;
 slice size and each legend entry use the reviewed-card count.
 The charts use the shared **Day ends at** cutoff in **Settings → Review → Statistics** (default `04:00`, local time), and include reviews outside Incremento sessions. Anki's native **Studied … today** summary uses Anki's own day boundary.
@@ -1515,10 +1528,9 @@ pages visited during the current logical day.
 The **Reading & video** panel appears in Today, 7 Days, 30 Days, Year, and All
 Time. It shows total pages read, separate PDF and EPUB page counts, distinct
 videos played in Incremento, and video watch time. The page totals count each
-document page once per logical day. Video watch time starts with this update:
-it counts observed playback, excluding pauses and seeks. It cannot be
-reconstructed from old resume positions, and playback in an external browser
-is not included.
+document page once per logical day. Video watch time counts observed playback
+while an Anki window has focus, excluding pauses and seeks. Old resume positions
+and playback in an external browser are outside this measurement.
 
 **Statistics → Today** shows **Today’s learning results**: total answer attempts,
 **Again / Fail**, **Recalled**, and the recall
@@ -1557,8 +1569,10 @@ Scopes:
 - **All Time**
 
 Free study in Anki is included: Incremento measures from question display to
-answer display and records the answer separately. It does not use the time Anki
-has merely been left open on the deck browser.
+answer display and records the answer separately. Study time and page activity
+are counted while an Anki window has focus. Switching to another app or
+minimizing Anki pauses the measurement. Returning to Anki resumes it
+automatically, including during an Incremento session or in a PDF or EPUB reader.
 
 Current statistics include both count-based and time-based views:
 
@@ -1819,6 +1833,8 @@ Topic review also has a secondary **✓ Done** button, available on both the que
 
 Anki tags belong to notes, so the Done tag is visible on every card generated from that note. Only the selected card is suspended; sibling cards, extracted cards, and child topics retain their schedules. The original content, source links, and knowledge-tree position remain intact, and no answer grade is recorded. The non-modal **Topic marked as done** notification offers **Undo**, and Anki's **Edit → Undo** also works: one undo restores the suspension and previous tags together, and Redo reapplies both. A tag that was already present before Done survives Undo. Later, the Browser's **Toggle Suspend** reactivates the card and keeps its tags; remove the Done tag separately if desired.
 
+When the Topic is a PDF or EPUB in your reading plan, **Done** also completes that step and makes the next unfinished book eligible when Incremento builds or refills a session. The same Anki Undo and Redo step reverses or reapplies the plan completion along with the suspension and tag. An explicit **Mark unfinished** in the reader or Bookshelf reopens that step independently.
+
 Reviewer controls share consistent height, rounded corners, typography, and flat styling in light and dark themes. **Postpone / Skip** retain a muted red accent, and a short divider separates **Done** from the preceding review control.
 
 While reviewing, open **More → Review buttons** to show or hide **Done**, **Postpone**, **Skip**, and **Extract** independently, or use **Show review button group** to collapse or restore the group. The bar updates immediately without resetting the current card, and the choices persist across sessions. You can assign a shortcut to the unbound **Toggle Reviewer Buttons** action in **Incremento → Settings → Shortcuts**. The group toggle preserves each individual choice. Restore the group before changing those choices in More. The same visibility options are under **Incremento → Settings → Review → Reviewer Controls**. Done is shown by default on topic cards, and Extract is shown by default on both sides of any card. **Mark Topic as Done** is also available in More.
@@ -1923,19 +1939,21 @@ This is a maintenance action, not a normal daily workflow step.
 
 ## 14. Keyboard Shortcuts
 
-Incremento's configurable shortcuts can be changed in **Incremento → Settings → Shortcuts**. Leave a shortcut field empty if you want to disable that action entirely. The Browser quick-tag shortcut is fixed to `Cmd+T` / `Ctrl+T`.
+Change or clear keys in **Incremento → Settings → Shortcuts**. Clearing a field disables its keyboard binding. The tab includes reader extraction, highlighting, EPUB snapshots and text size, writing and highlight-note editing, Browser quick tags, and the Quick Open Content dialog. Companion shortcuts are managed in your browser's extension shortcut settings.
 
 ### Default shortcuts
 
 | Shortcut | Action |
 |---|---|
-| `Cmd+1..4` / `Ctrl+1..4` | PDF extraction into Add Card fields 1-4 |
-| `Option+H` / `Alt+H` | Highlight selected PDF text |
+| `Cmd+1..4` / `Ctrl+1..4` | Extract from the focused PDF, EPUB, or Web reader into Add Card fields 1–4 |
+| `Option+H` / `Alt+H` | Highlight selected PDF or EPUB text |
+| `Option+S` / `Alt+S` | Capture the selected EPUB passage as an image |
+| `Cmd+-` and `Cmd+=` / `Ctrl+-` and `Ctrl+=` | Decrease or increase EPUB text size |
 | `Alt+P` | Set priority for current card |
 | `Alt+X` | Open Extract Card dialog |
 | `Cmd+T` / `Ctrl+T` | In the Browser, open nine quick tag sets for the selected notes |
 | `Ctrl+K` | Open the Incremento Command Palette |
-| `Cmd+F` / `Ctrl+F` | Open current-document search results for the active PDF or EPUB |
+| `Cmd+F` / `Ctrl+F` | Open Find in the active PDF or EPUB |
 | `Ctrl+Alt+S` | Open Search ALL |
 | `Ctrl+Alt+P` | Quick Open Content |
 | `Option+Shift+P` / `Alt+Shift+P` | Open the visual Document Bookshelf for PDFs and EPUBs |
@@ -1949,7 +1967,7 @@ Many menu actions have no default shortcut but can still be assigned here, inclu
 
 **Toggle Reviewer Buttons** also has no default key. Assign one here to collapse or restore Done, Postpone, and Extract together while reviewing; the saved individual choices return when the group is shown again.
 
-The shortcut editor rejects duplicate non-empty Incremento shortcuts and identifies both conflicting actions. **Activity Center** has no default shortcut but can be assigned here.
+The shortcut editor flags conflicting assignments. A few defaults are shared across contexts. For example, `Cmd+K` / `Ctrl+K` inserts a link in the writing pane and opens the Command Palette from the main window. **Activity Center**, **Add Audio**, **Add Webpage as Document**, **Pin Reference**, and the backup tools can also be assigned a key.
 
 Hover over Incremento buttons, tabs, and menu commands for help. Reader controls such as **Read to here**, reviewer choices such as **More / Same / Less**, and editor tools such as **T / I / P** describe what they do. When a control has a shortcut, the hint shows its current key binding. To turn these hints off, clear **Show button descriptions and shortcuts on hover** under **Incremento → Settings → Review**. The hints follow the add-on’s language choice.
 
@@ -1959,13 +1977,13 @@ Press `Ctrl+K` or choose **Incremento → Command Palette…**, type part of an 
 
 ### Browser quick tags
 
-Select one or more rows in the Browser and press `Cmd+T` on macOS or `Ctrl+T` on Windows/Linux. The picker shows up to nine distinct tag sets in a standard 3×3 block (`1/2/3` top, `4/5/6` middle, `7/8/9` bottom), so one choice can apply combinations such as `spiritual + topic`. Every slot accepts either its number or matching letter (`1/A`, `2/B`, through `9/I`), or you can click it, to apply every tag in the set immediately to every selected note. Existing sets keep their number when reused; the order changes only when the newest tagged note introduces a tag not represented in the current list. Every tag receives a persistent color chip unique within the profile, `topic` is green by default, and the same tag keeps its color across tag sets and future sessions. Use the dialog's **Settings…** button to choose a custom color for any visible tag or restore its automatic color; duplicate effective colors are rejected. If multiple selected cards belong to the same note, that note is updated only once.
+Select one or more rows in the Browser and press `Cmd+T` on macOS or `Ctrl+T` on Windows/Linux. Change this binding under **Shortcuts → Browser: Quick Tags**. The picker shows up to nine distinct tag sets in a standard 3×3 block (`1/2/3` top, `4/5/6` middle, `7/8/9` bottom), so one choice can apply combinations such as `spiritual + topic`. Every slot accepts either its number or matching letter (`1/A`, `2/B`, through `9/I`), or you can click it, to apply every tag in the set immediately to every selected note. Existing sets keep their number when reused; the order changes only when the newest tagged note introduces a tag not represented in the current list. Every tag receives a persistent color chip unique within the profile, `topic` is green by default, and the same tag keeps its color across tag sets and future sessions. Use the dialog's **Settings…** button to choose a custom color for any visible tag or restore its automatic color; duplicate effective colors are rejected. If multiple selected cards belong to the same note, that note is updated only once.
 
 In **Settings…**, enable **Use my fixed tag sets instead of recent tag sets** to define the numbered slots yourself. Each slot may contain one or several tags separated by spaces, commas, or semicolons. Fill slots consecutively from 1; fixed mode replaces automatic recent-tag discovery and never reorders the slots. Tags introduced in fixed slots are added to the same color editor, so their colors can be chosen before using the picker.
 
 ### Quick Open Content dialog shortcuts
 
-Inside the quick-open dialog:
+Inside the quick-open dialog, use the buttons or their configured shortcuts. The defaults are listed below.
 
 | Shortcut | Action |
 |---|---|
@@ -1975,6 +1993,8 @@ Inside the quick-open dialog:
 
 ### Document Bookshelf
 
+Select one or more books and click **Quick Add Tags…** above the covers. Use **Cmd-click** on macOS (**Ctrl-click** on Windows/Linux) to select individual books, or **Shift-click** for a range. Pick tags from **Latest Used** at the top or search all Anki tags. To create a tag, type it and click **Add Typed**. **Apply** adds your choices to every selected PDF or EPUB and keeps each book's existing tags. The latest tags move to the front for your next use, and one Anki Undo reverses the batch.
+
 To refresh document covers from Anki’s Browser, select the cards, right-click, and choose **Incremento → Regenerate PDF Covers** or **Regenerate EPUB Covers**. The command uses the rows selected when you opened the menu and regenerates each matching document’s cover once, even if you selected several cards for the same note.
 
 The bookshelf remembers **Sort by** and **Reverse order** separately for each Anki profile, including after restarting Anki. Your choice stays active until you change it. Random sorting also keeps its shuffled order across reopenings; use **Shuffle again** to choose a new order.
@@ -1983,7 +2003,7 @@ Right-click a book and choose **Set Priority…** to edit its Incremento priorit
 
 The bookshelf shows your lists on the left and books in the middle. By default, each cover shows **Read to page X**, **X cards created**, and **Contains X pages**. Use **Display…** beside **Details** to choose any combination of reading progress, cards created, page count, lists, saved reason, source, tags, priority, and document format. Choose **Save** to apply the selection immediately and remember it for future openings; **Cancel** keeps the existing display. **Restore Defaults** selects the three original stats again. Turning everything off leaves the title, plus the active sort value when sorting by a metric. The same choices are available under **Settings → Review → Information beneath books**. Reading progress uses the reader's saved **Mark read to here** position; the card count includes distinct live direct and nested linked cards, excluding the document card itself. EPUB page numbers are estimates based on the same stable reference pages used in Statistics. Book information loads in background batches for visible books; unavailable values are labelled rather than shown as zero. Select a book and click **Details** to open its right-side pane for lists, saved reason, source, tags, priority, and PDF metadata title when available. Click **Details** again to hide it; hiding the pane keeps unsaved edits. The pane starts hidden whenever you open the bookshelf. Drag the divider to the right of **Lists** to widen the list pane for longer names. Use **+** to create lists such as Maths, Physics, or Psychology. Choose **Edit lists** in a book's details to select any number of lists, then **Save changes**. A book can belong to several lists without duplicating its document. Right-click a list to rename or delete it; deleting a list keeps its books, saved reasons, and sources. **All books**, **Not in a list**, and **No saved reason** help you organise existing imports.
 
-Drag a custom list above or below another in the **Lists** sidebar to change its position. The bookshelf saves the order automatically for the current Anki profile. **All books**, **Not in a list**, and **No saved reason** stay at the top. Once you set a custom order, new lists appear below it.
+Drag a custom list above or below another in the **Lists** sidebar to change its position. The bookshelf saves the order automatically for the current Anki profile. **All books**, **Not in a list**, and **No saved reason** stay at the top. Once you set a custom order, new lists appear below it. The last selected list or built-in filter is also remembered per profile, including after restarting Anki. Renaming or reordering a list keeps it selected; if the saved list was deleted, the bookshelf opens with **All books**. Temporary document pickers start with all books and do not change this preference.
 
 To group several documents at once, **Cmd-click** on macOS (**Ctrl-click** on Windows/Linux) to select individual documents, **Shift-click** for a range, or **Cmd/Ctrl+A** to select all documents shown. Choose **Add selected to list…** above the books, or right-click the selection and choose the same action, then pick a list. Grouping runs in the background and keeps the documents' other lists, reasons, and sources. Your selection remains highlighted while the documents match the current filters. Unsaved notes remain drafts until you save them; select one document to edit its notes or open its reader. Bulk grouping works in both bookshelf views for PDFs, EPUBs, and webpages saved as PDFs.
 

@@ -84,9 +84,9 @@ except ImportError:
 
 
 try:
-    from .shortcut_conflicts import find_shortcut_conflicts
+    from .shortcut_conflicts import find_shortcut_conflicts, normalize_shortcut_identity, shortcut_default_aliases
 except ImportError:
-    from shortcut_conflicts import find_shortcut_conflicts  # type: ignore
+    from shortcut_conflicts import find_shortcut_conflicts, normalize_shortcut_identity, shortcut_default_aliases  # type: ignore
 
 
 SHORTCUT_ACTION_SPECS = [
@@ -275,12 +275,63 @@ SHORTCUT_ACTION_SPECS.extend([
 ] + [{'id': 'workspace_tab_' + str(i), 'label': 'Workspace Tab ' + str(i), 'default': '', 'group': 'Navigation'}
      for i in range(1, 10)])
 
+SHORTCUT_ACTION_SPECS.extend([
+    {"id": action_id, "label": label, "label_key": label_key, "default": ""}
+    for action_id, label, label_key in (
+        ("add_audio", "Add Audio", "root_menu_add_audio"),
+        ("add_webpage_document", "Add Webpage as Document", "imports_webpage_document"),
+        ("export_markdown_document", "Export Current Document", "imports_export_document"),
+        ("download_current_video", "Download Current Video", "root_menu_download_video"),
+        ("configure_current_video_captions", "Configure Video Captions", "root_menu_configure_captions"),
+        ("pin_reference", "Pin Reference", "reader_reference_pin"),
+        ("getting_started", "Getting Started", "root_menu_getting_started"),
+        ("mcp_connections", "MCP Connections", "mcp_connections_title"),
+        ("export_support_bundle", "Export Support Bundle", "root_menu_export_support_bundle"),
+        ("restore_full_backup", "Restore Full Backup", "root_menu_restore_full_backup"),
+        ("configure_auto_backups", "Configure Automatic Backups", "root_menu_configure_auto_backups"),
+    )
+])
+
+SHORTCUT_ACTION_SPECS.extend([
+    {"id": action_id, "label": label, "default": default, "scope": scope}
+    for action_id, label, default, scope in (
+        *((f"reader_extract_field_{i}", f"Reader: Extract to Field {i}", f"Ctrl+{i}", "reader")
+          for i in range(1, 5)),
+        ("reader_highlight_selection", "PDF and EPUB: Highlight Selection", "Alt+H", "reader"),
+        ("epub_snapshot_selection", "EPUB: Snapshot Selection", "Alt+S", "reader"),
+        ("epub_text_smaller", "EPUB: Decrease Text Size", "Ctrl+-", "reader"),
+        ("epub_text_larger", "EPUB: Increase Text Size", "Ctrl+=", "reader"),
+        ("browser_quick_tags", "Browser: Quick Tags", "Ctrl+T", "browser"),
+        ("quick_open_first", "Quick Open: Open First", "Ctrl+F", "quick_open"),
+        ("quick_open_random", "Quick Open: Open Random", "Ctrl+R", "quick_open"),
+        ("quick_open_last", "Quick Open: Open Last", "Ctrl+L", "quick_open"),
+        ("writing_heading_one", "Writing: Heading 1", "Alt+1", "writing"),
+        ("writing_bold", "Writing: Bold", "Ctrl+B", "writing"),
+        ("writing_italic", "Writing: Italic", "Ctrl+I", "writing"),
+        ("writing_wrap", "Writing: Toggle Line Wrap", "Alt+L", "writing"),
+        ("writing_set_marker", "Writing: Set Marker", "Alt+M", "writing"),
+        ("writing_jump", "Writing: Jump to Marker", "Alt+J", "writing"),
+        ("writing_clear", "Writing: Clear Marker", "Alt+Shift+M", "writing"),
+        ("writing_insert_link", "Writing: Insert Link", "Ctrl+K", "writing"),
+        ("writing_smaller_text", "Writing: Decrease Text Size", "Ctrl+-", "writing"),
+        ("writing_larger_text", "Writing: Increase Text Size", "Ctrl+=", "writing"),
+        ("writing_preview_excerpt", "Writing: Preview Excerpt at Cursor", "Ctrl+J", "writing"),
+        ("highlight_note_bold", "Highlight Note: Bold", "Ctrl+B", "highlight_note"),
+        ("highlight_note_italic", "Highlight Note: Italic", "Ctrl+I", "highlight_note"),
+        ("highlight_note_underline", "Highlight Note: Underline", "Ctrl+U", "highlight_note"),
+        ("highlight_note_math", "Highlight Note: Insert Math", "Ctrl+M, M", "highlight_note"),
+        ("highlight_note_link", "Highlight Note: Edit Link", "Ctrl+K", "highlight_note"),
+        ("google_search_address", "Google Search: Focus Address Bar", "Ctrl+L", "google_search"),
+    )
+])
+
+
 def localized_shortcut_action_specs() -> list[dict]:
     """Translate labels at display time while retaining English search aliases."""
     return [
         {
             **spec,
-            "label": t("shortcut_" + spec["id"]),
+            "label": t(spec.get("label_key", "shortcut_" + spec["id"])),
             "group": t("shortcut_group_" + spec["group"].lower()) if spec.get("group") else "",
             "keywords": (*spec.get("keywords", ()), spec["label"]),
         }
@@ -2166,7 +2217,17 @@ class IncrementoSettingsDialog(QDialog):
         self._refresh_shortcut_conflicts()
 
     def _shortcut_conflicts(self):
-        return find_shortcut_conflicts(self.shortcuts_map)
+        shortcuts = self.shortcuts_map
+        scopes = {spec["id"]: spec.get("scope", "") for spec in SHORTCUT_ACTION_SPECS}
+        aliases = {action_id: shortcut_default_aliases(action_id, key, self._defaults[action_id])
+                   for action_id, key in shortcuts.items()}
+        conflicts = find_shortcut_conflicts(shortcuts, aliases=aliases, include_prefixes=True)
+        # Existing defaults such as Ctrl+K continue to work in their own contexts.
+        return [conflict for conflict in conflicts if
+                len({scopes[action_id] for action_id in conflict.action_ids}) != len(conflict.action_ids)
+                or any(normalize_shortcut_identity(shortcuts[action_id])
+                       != normalize_shortcut_identity(self._defaults[action_id])
+                       for action_id in conflict.action_ids)]
 
     def _refresh_shortcut_conflicts(self, *_args) -> bool:
         conflicts = self._shortcut_conflicts()

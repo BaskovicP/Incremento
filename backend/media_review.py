@@ -363,6 +363,45 @@ def _metadata_child_note_ids(col, source_card_id: int, *, strict: bool = False) 
     return matching
 
 
+def batch_metadata_children(col, source_card_ids, *, check_cancelled):
+    """Project just the parent field once per library query, in note-ID order.
+
+    None requests the original Anki search path for single documents, wrappers
+    and versions without Anki's field_at_index SQL function.
+    """
+    if not supports_projection(col):
+        return None
+    children = {str(cid): [] for cid in source_card_ids}
+    if len(children) < 2:
+        return None
+    try:
+        fields = col.db.all(
+            "SELECT ntid, ord FROM fields WHERE name = ? COLLATE BINARY",
+            INCREMENTO_PARENT_CARD_ID_FIELD,
+        )
+        for mid, ordinal in fields:
+            last_id = 0
+            while True:
+                check_cancelled()
+                rows = col.db.all(
+                    "SELECT id, field_at_index(flds, ?) FROM notes "
+                    "WHERE mid = ? AND id > ? ORDER BY id LIMIT 500",
+                    ordinal, mid, last_id,
+                )
+                for nid, parent in rows:
+                    # Preserve Anki's exact field search, including whitespace.
+                    if parent in children:
+                        children[parent].append(nid)
+                if len(rows) < 500:
+                    break
+                last_id = rows[-1][0]
+    except CancelledError:
+        raise
+    except Exception:
+        return None
+    return {int(cid): ids for cid, ids in children.items()}
+
+
 @dataclass(frozen=True)
 class MediaReviewTreeSnapshot:
     """An operation-local adjacency map; never cache across collection reads."""
@@ -597,6 +636,7 @@ def linked_media_attachment_card_ids(
     linked_card_ids: Iterable[int] | None = None,
     include_tree_descendants: bool = True,
     tree_snapshot: MediaReviewTreeSnapshot | None = None,
+    metadata_note_ids: Iterable[int] | None = None,
 ) -> tuple[int, ...]:
     """Return distinct live cards attached to one media card.
 
@@ -627,7 +667,7 @@ def linked_media_attachment_card_ids(
         if isinstance(row, dict)
     ]
     note_ids.extend(linked_note_ids or [])
-    note_ids.extend(_metadata_child_note_ids(col, source_card_id))
+    note_ids.extend(_metadata_child_note_ids(col, source_card_id) if metadata_note_ids is None else metadata_note_ids)
 
     direct_card_ids = _positive_unique(
         [*_card_ids_for_note_ids(col, _positive_unique(note_ids)), *(linked_card_ids or [])]
@@ -649,8 +689,18 @@ def linked_media_attachment_card_ids(
         )
 
     if supports_projection(col):
-        col = ReadCollection(col)
-        col.load(_positive_unique(candidate_card_ids))
+        # This path only checks existence. Fetching fields and constructing
+        # full card/note objects for every attachment is unnecessary.
+        ids = _positive_unique(candidate_card_ids)
+        live = []
+        for start in range(0, len(ids), 500):
+            chunk = ids[start:start + 500]
+            marks = ",".join("?" for _ in chunk)
+            live.extend(cid for cid, in col.db.all(
+                f"SELECT c.id FROM cards c JOIN notes n ON n.id=c.nid WHERE c.id IN ({marks})",
+                *chunk,
+            ) if cid != source_card_id)
+        return tuple(sorted(live))
     live_card_ids: list[int] = []
     for card_id in _positive_unique(candidate_card_ids):
         if card_id == source_card_id:

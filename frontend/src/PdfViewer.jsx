@@ -619,21 +619,34 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
   const [coverage, setCoverage] = useState(null);
   const [passageUnavailable, setPassageUnavailable] = useState(false);
   useEffect(() => {
-    window.incrementoReceiveCoverage = value => setCoverage(value);
-    return () => {delete window.incrementoReceiveCoverage;};
-  }, []);
-  useEffect(() => {
-    const report = () => {
+    // Coverage is page-based. Ignore same-page scroll events after the first
+    // visible report, but allow retries if the bridge wasn't ready or failed.
+    let retryAfter = 0;
+    window.incrementoReceiveCoverage = value => {
+      if (value?.error) retryAfter = 0;
+      else if (retryAfter) retryAfter = Infinity;
+      setCoverage(previous => previous && value && previous.error === value.error &&
+        previous.viewed_percent === value.viewed_percent && previous.marked_percent === value.marked_percent
+        ? previous : value);
+    };
+    const report = event => {
+      if (event?.type === 'visibilitychange') retryAfter = 0;
+      if (Date.now() < retryAfter || !window.pycmd) return;
       const bounds = containerRef.current?.getBoundingClientRect();
       if (document.hidden || !bounds || bounds.bottom <= 0 || bounds.top >= window.innerHeight
           || renderInfo.page !== page || renderInfo.cardId !== cardIdRef.current || !totalPages) return;
-      window.pycmd?.('incremento_reader_coverage:' + JSON.stringify({cardId: cardIdRef.current,
+      retryAfter = Date.now() + 1000;
+      window.pycmd('incremento_reader_coverage:' + JSON.stringify({cardId: cardIdRef.current,
         position: 0, start: page - 1, end: page, totalPages}));
     };
     report();
     document.addEventListener('visibilitychange', report);
     window.addEventListener('scroll', report, {passive: true});
-    return () => {document.removeEventListener('visibilitychange', report); window.removeEventListener('scroll', report);};
+    return () => {
+      delete window.incrementoReceiveCoverage;
+      document.removeEventListener('visibilitychange', report);
+      window.removeEventListener('scroll', report);
+    };
   }, [page, totalPages, renderInfo, cardIdRef, containerRef]);
   useEffect(() => {
     window.incrementoSetDocumentBackAvailable = value => setDocumentBackAvailable(value === true);
@@ -1133,7 +1146,7 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
   useEffect(() => {
     const onKeyDown = (event) => {
       if (event.target?.closest?.('dialog')) return;
-      if ((event.metaKey || event.ctrlKey) && String(event.key || '').toLowerCase() === 'f') {
+      if (!window._incrementoNativeReaderShortcuts && (event.metaKey || event.ctrlKey) && String(event.key || '').toLowerCase() === 'f') {
         event.preventDefault();
         event.stopPropagation();
         openFind();
@@ -2279,17 +2292,12 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
     };
 
     const handler = (e) => {
-      if (e.target?.closest?.('dialog')) return;
+      if (window._incrementoNativeReaderShortcuts || e.target?.closest?.('dialog')) return;
       // Ctrl/Cmd+H or Option/Alt+H — highlight current selection
       if (!e.shiftKey && (e.altKey || e.ctrlKey || e.metaKey) && e.code === 'KeyH') {
-        const sel = window.getSelection();
-        if (!sel || sel.isCollapsed || !sel.rangeCount) return;
-        const tl = textLayerRef.current;
-        if (!tl || !tl.contains(sel.getRangeAt(0).commonAncestorContainer)) return;
+        if (!highlightSelectedText()) return;
         e.preventDefault();
         e.stopPropagation();
-        makeHighlight(sel);
-        sel.removeAllRanges();
         return;
       }
       // Cmd/Ctrl+1–4 — fill Add Card field (+ auto-highlight if enabled)
@@ -2304,7 +2312,18 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
       performExtraction(idx);
     };
 
+    const highlightSelectedText = () => {
+      const sel = window.getSelection();
+      const tl = textLayerRef.current;
+      if (window.document?.activeElement?.closest?.('dialog') || !sel || sel.isCollapsed || !sel.rangeCount
+          || !tl?.contains(sel.getRangeAt(0).commonAncestorContainer)) return false;
+      makeHighlight(sel);
+      sel.removeAllRanges();
+      return true;
+    };
+
     const performExtraction = (idx) => {
+      if (window.document?.activeElement?.closest?.('dialog')) return false;
       const selObj  = window.getSelection();
       const tl = textLayerRef.current;
       if (!tl || !selObj || !selObj.rangeCount || !isSelectionInside(selObj, tl)) return false;
@@ -2320,11 +2339,13 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
       if (!Number.isInteger(n) || n < 0 || n > 3) return false;
       return performExtraction(n);
     };
+    window.incrementoHighlightPdfSelection = highlightSelectedText;
 
     window.addEventListener('keydown', handler, true);
     return () => {
       window.removeEventListener('keydown', handler, true);
       delete window.incrementoHandleExtractShortcut;
+      delete window.incrementoHighlightPdfSelection;
     };
   }, [textLayerRef, makeHighlight]);
 
@@ -2354,6 +2375,8 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
       {!controlsCollapsed && '📑 '}{tr('reader_highlights_count', {count: highlights.length})}
     </button>
   );
+  const bookActions = !readingOnly && queueNext?.cardId === pageLinksDocument.cardId ? queueNext : null;
+  const planAction = bookActions?.plan;
   const toolbarTools = {
     contents: (<>
       <button type="button" disabled={!contentsReady} onClick={openContents}
@@ -2782,7 +2805,7 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
         &#43; {tr('reader_add_card')}
       </button>
     </>),
-    finished_reading: (<>
+    finished_reading: !planAction && (<>
       <button
         title={tr("reader_finished_tooltip")}
         style={{
@@ -2945,11 +2968,20 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
           }))}
           {passageUnavailable && ` · ${tr('reader_passage_unavailable')}`}
         </div>}
-        {!readingOnly && queueNext && queueNext.cardId === pageLinksDocument.cardId && queueNext.label && (
+        {(bookActions?.label || planAction) && (
           <div className="reader-control-row">
-            <button type="button" onClick={() => window.pycmd?.(`incremento_pdf_read_next:${queueNext.cardId}`)}>
-              {queueNext.label}
-            </button>
+            {bookActions.label && (
+              <button type="button" onClick={() => window.pycmd?.(`incremento_pdf_read_next:${bookActions.cardId}`)}>
+                {bookActions.label}
+              </button>
+            )}
+            {planAction && (
+              <button type="button" onClick={() => window.pycmd?.(
+                `incremento_pdf_plan_completion:${bookActions.cardId}:${planAction.complete ? 1 : 0}`
+              )}>
+                {planAction.label}
+              </button>
+            )}
           </div>
         )}
         {controlsCollapsed && (
@@ -3345,11 +3377,13 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
                     {toolbarTools.add_card}
                   </span>
                 </div>
-                <span style={TOOLBAR_SEPARATOR_STYLE} />
-                <div style={TOOLBAR_STACK_STYLE}>
-                  <span style={TOOLBAR_LABEL_STYLE}>{tr('reader_status')}</span>
-                  {toolbarTools.finished_reading}
-                </div>
+                {!planAction && (<>
+                  <span style={TOOLBAR_SEPARATOR_STYLE} />
+                  <div style={TOOLBAR_STACK_STYLE}>
+                    <span style={TOOLBAR_LABEL_STYLE}>{tr('reader_status')}</span>
+                    {toolbarTools.finished_reading}
+                  </div>
+                </>)}
               </>
             )}
             {!hasPdfCard && (

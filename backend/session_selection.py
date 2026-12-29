@@ -13,12 +13,14 @@ try:
     from .statistics import StatsManager
     from .scheduler_preview import apportion_counts, compute_content_counts
     from .paths import get_active_profile as _active_profile
+    from .reading_plan import ReadingPlan
 except ImportError:
     import cards as card_utils  # type: ignore
     from scheduler import DOCUMENT_FILTER, NO_TAGS_KEY, exclude_tags_from_filter, get_card_from_scheduler  # type: ignore
     from statistics import StatsManager  # type: ignore
     from scheduler_preview import apportion_counts, compute_content_counts  # type: ignore
     from paths import get_active_profile as _active_profile  # type: ignore
+    from reading_plan import ReadingPlan  # type: ignore
 
 
 _YOUTUBE_FILTER = 'note:"Incremento Video"'
@@ -47,6 +49,7 @@ class SessionSelectionResult(NamedTuple):
     picked_meta: dict[int, dict]
     stats: StatsManager
     picker_snapshot: SessionPickerSnapshot
+    reading_plan_pending: tuple[int, ...] = ()
 
 
 def _attempt_pick_loop(
@@ -326,6 +329,14 @@ def _cid_clause(card_ids: list[int]) -> str:
     return "cid:" + ",".join(str(card_id) for card_id in card_ids)
 
 
+def reading_plan_admission(plan: ReadingPlan, *, col) -> tuple[tuple[int, ...], frozenset[int]]:
+    if not plan.order:
+        return (), frozenset()
+    live_ids = set(col.find_cards(f"{_cid_clause(list(plan.order))} {DOCUMENT_FILTER}"))
+    pending = plan.pending(live_ids, col=col)
+    return pending, frozenset(live_ids.difference(pending[:1]))
+
+
 def _admission_filter(target_deck_id: int | None) -> str:
     decks = f"(-deck:filtered OR did:{target_deck_id})" if target_deck_id else "-deck:filtered"
     return f"{decks} -is:buried -is:suspended"
@@ -372,6 +383,7 @@ class SessionPicker:
         topic_classifier=None,
         profile: str | None = None,
         session_deck_name: str | None = None,
+        reading_plan: ReadingPlan = ReadingPlan(),
     ) -> None:
         card_utils.clear_topic_item_cache()
         self.cfg = cfg
@@ -396,6 +408,9 @@ class SessionPicker:
         self._unavailable_ids: set[int] = set()
         self._document_item_counts: dict[str, int] = {}
         self._scheduler_pool_cache: dict = {}
+        self.reading_plan_pending: tuple[int, ...] = ()
+        self.reading_plan_excluded: frozenset[int] = frozenset()
+        self._session_tag_pools: card_utils.SessionTagPools | None = None
         self._refill_pools: dict[int, card_utils.CandidatePool] | None = None
         priority_order_entries = _normalized_priority_order_entries(cfg)
         self._priority_tiers = _ordered_priority_tiers(priority_order_entries)
@@ -415,6 +430,9 @@ class SessionPicker:
         self.pdf_filter = _compose_filter(DOCUMENT_FILTER, branch_clause)
         self.youtube_filter = _compose_filter(_YOUTUBE_FILTER, branch_clause)
         self.webpage_filter = _compose_filter(_WEBPAGE_FILTER, branch_clause)
+        # A caller's ungrouped OR query may match cards outside the tag. A
+        # branch/admission clause groups both user filters before adding tags.
+        self._can_share_tag_pools = bool(branch_clause) or not (cfg.topics_filter or cfg.items_filter)
 
         active_tags = {
             str(tag): weight for tag, weight in (cfg.tag_weights or {}).items()
@@ -439,8 +457,21 @@ class SessionPicker:
         self.remaining_youtube_filter = _compose_filter(self.youtube_filter, remaining_tag_exclusion)
         self.remaining_webpage_filter = _compose_filter(self.webpage_filter, remaining_tag_exclusion)
 
+        self.refresh_reading_plan(reading_plan, col=col)
         if snapshot is not None:
             self._restore_snapshot(snapshot)
+            self.discard_unavailable(self.reading_plan_excluded.intersection(self.selected_ids), temporary=True)
+
+    def refresh_reading_plan(self, plan: ReadingPlan, *, col) -> None:
+        self.reading_plan_pending, excluded = reading_plan_admission(plan, col=col)
+        if excluded != self.reading_plan_excluded:
+            self.reading_plan_excluded = excluded
+            self._refresh_picked_ids()
+            # A previously blocked card can be earlier in an existing pool.
+            self._rewind_pool_cursors()
+
+    def _refresh_picked_ids(self) -> None:
+        self.picked_ids = set(self.selected_ids) | self._unavailable_ids | self.reading_plan_excluded
 
     def pick_until(self, total_target_count: int) -> list[int]:
         if self._branch_scope_empty:
@@ -450,13 +481,20 @@ class SessionPicker:
         if target_count <= start_len:
             return []
 
-        self._pick_ordered_priority_until(target_count)
-        can_fill = bool(self.remaining_tag_weights) or not self.fill_tag_weights or self.cfg.allow_content_tag_fallback
-        if len(self.selected_ids) < target_count and can_fill:
-            if self.cfg.enforce_priority:
-                self._pick_strict_until(target_count)
-            else:
-                self._pick_soft_until(target_count)
+        if self.col is not None and self._can_share_tag_pools and self.cfg.use_tags:
+            self._session_tag_pools = card_utils.SessionTagPools(
+                tag for tag, weight in (self.cfg.tag_weights or {}).items() if weight > 0
+            )
+        try:
+            self._pick_ordered_priority_until(target_count)
+            can_fill = bool(self.remaining_tag_weights) or not self.fill_tag_weights or self.cfg.allow_content_tag_fallback
+            if len(self.selected_ids) < target_count and can_fill:
+                if self.cfg.enforce_priority:
+                    self._pick_strict_until(target_count)
+                else:
+                    self._pick_soft_until(target_count)
+        finally:
+            self._session_tag_pools = None
 
         return list(self.selected_ids[start_len:])
 
@@ -495,13 +533,15 @@ class SessionPicker:
         # surviving picks. No per-deleted-card retry loop is needed.
         return [cid for cid in proposed if cid in valid] + self.pick_until(target)
 
-    def discard_unavailable(self, card_ids) -> None:
+    def discard_unavailable(self, card_ids, *, temporary: bool = False) -> None:
         """Release quotas for cards Anki declined; cached pools must skip them."""
         removed = set(card_ids)
         if not removed:
             return
-        self._unavailable_ids.update(removed)
+        if not temporary:
+            self._unavailable_ids.update(removed)
         self.selected_ids = [cid for cid in self.selected_ids if cid not in removed]
+        self._refresh_picked_ids()
         for cid in removed:
             meta = self.picked_meta.pop(cid, None)
             if not meta:
@@ -537,6 +577,7 @@ class SessionPicker:
             picked_meta=copy.deepcopy(self.picked_meta),
             stats=self.stats,
             picker_snapshot=self.snapshot(),
+            reading_plan_pending=self.reading_plan_pending,
         )
 
     def _restore_snapshot(self, snapshot: SessionPickerSnapshot | dict) -> None:
@@ -570,7 +611,7 @@ class SessionPicker:
         self.session_counts = session_counts or {"type": {}, "tags": {}, "mode": {}}
         self.stats.session = self.session_counts
         self.selected_ids = selected_ids
-        self.picked_ids = picked_ids | self._unavailable_ids
+        self._refresh_picked_ids()
         self.picked_meta = picked_meta
         self._document_item_counts = {}
         for meta in picked_meta.values():
@@ -584,6 +625,9 @@ class SessionPicker:
         # A failed filtered-deck rebuild may roll selected_ids back while the
         # cached priority cursor has already advanced.  Rewind only cursors;
         # the immutable sorted order remains valid and avoids another DB sort.
+        self._rewind_pool_cursors()
+
+    def _rewind_pool_cursors(self) -> None:
         for key in list(self._scheduler_pool_cache):
             if (
                 isinstance(key, tuple)
@@ -636,6 +680,7 @@ class SessionPicker:
             col=self.col,
             topic_classifier=self.topic_classifier,
             profile=self.profile,
+            session_tag_pools=self._session_tag_pools,
         )
         if result.card is None:
             return False
@@ -953,6 +998,7 @@ def select_session_cards(
     topic_classifier=None,
     profile: str | None = None,
     session_deck_name: str | None = None,
+    reading_plan: ReadingPlan = ReadingPlan(),
 ) -> SessionSelectionResult:
     """Run the scheduler pick loop and return selected card IDs + pick metadata."""
     picker = SessionPicker(
@@ -963,6 +1009,7 @@ def select_session_cards(
         topic_classifier=topic_classifier,
         profile=profile,
         session_deck_name=session_deck_name,
+        reading_plan=reading_plan,
     )
     picker.pick_until(cfg.session_card_count)
     return picker.result()

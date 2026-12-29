@@ -69,14 +69,23 @@ def _word_token_entries(words: list[tuple]) -> list[tuple[str, int]]:
 
 def _matched_word_indexes(words: list[tuple], excerpt: object) -> list[int]:
     target = _excerpt_tokens(excerpt)
+    if not target:
+        return []
     entries = _word_token_entries(words)
-    if not target or not entries:
+    if not entries:
         return []
     source = [token for token, _word_index in entries]
     count = len(target)
-    for start in range(max(0, len(source) - count + 1)):
+    stop = len(source) - count + 1
+    start = 0
+    while start < stop:
+        try:
+            start = source.index(target[0], start, stop)
+        except ValueError:
+            break
         if source[start : start + count] == target:
             return list(dict.fromkeys(index for _token_value, index in entries[start : start + count]))
+        start += 1
 
     if count < 6:
         return []
@@ -89,11 +98,13 @@ def _matched_word_indexes(words: list[tuple], excerpt: object) -> list[int]:
     length_slack = min(12, max(3, count // 8))
     best: tuple[float, int, int] | None = None
     for start in range(max(0, estimated_start - radius), min(len(source), estimated_start + radius + 1)):
-        for length in range(max(1, count - length_slack), count + length_slack + 1):
-            end = min(len(source), start + length)
-            if end <= start:
+        first_end = min(len(source), start + max(1, count - length_slack))
+        last_end = min(len(source), start + count + length_slack)
+        for end in range(first_end, last_end + 1):
+            matcher.set_seq2(source[start:end])
+            if matcher.quick_ratio() < (best[0] if best is not None else 0.72):
                 continue
-            score = SequenceMatcher(None, target, source[start:end], autojunk=False).ratio()
+            score = matcher.ratio()
             candidate = (score, start, end)
             if best is None or candidate > best:
                 best = candidate

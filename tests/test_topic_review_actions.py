@@ -9,6 +9,78 @@ from textwrap import dedent
 import pytest
 
 
+@pytest.mark.parametrize("kind", ["PDF", "EPUB"])
+def test_done_unlocks_the_next_book_and_native_undo_reverses_completion(tmp_path, kind):
+    script = dedent(r'''
+        import json
+        import sys
+        from copy import deepcopy
+        from types import SimpleNamespace
+        from anki.collection import Collection
+        from backend.config_service import set_reading_plan_book_complete
+        from backend.reading_plan import READING_PLANS_KEY, ReadingPlan, reading_plan_from_config
+        from backend.session_selection import reading_plan_admission
+        from backend.topic_review_actions import complete_topic, undo_topic_action
+
+        col = Collection(sys.argv[1] + '/plan.anki2')
+        try:
+            model = col.models.copy(col.models.by_name("Basic"))
+            model["name"] = "Incremento " + sys.argv[2]
+            col.models.update_dict(model)
+
+            def add_book(title):
+                note = col.new_note(model)
+                note["Front"] = title
+                note.tags = ["topic"]
+                col.add_note(note, 1)
+                return note.card_ids()[0]
+
+            first, second = add_book("First"), add_book("Second")
+            card = col.get_card(first)
+            card.custom_data = '{"incrv":14}'
+            col.update_card(card)
+            plan = ReadingPlan((first, second))
+            before_undo = col.undo_status().undo
+            assert reading_plan_admission(plan, col=col) == ((first, second), {second})
+
+            result = complete_topic(col, first, done_tag="reading::done", reading_plan=plan)
+            assert col.get_card(first).queue == -1
+            assert col.get_card(first).note().has_tag("reading::done")
+            assert json.loads(col.get_card(first).custom_data)["incrv"] == 14
+            assert reading_plan_admission(plan, col=col) == ((second,), {first})
+            assert col.db.scalar("select count(*) from revlog") == 0
+            readded = plan.with_order((second,)).with_order((first, second))
+            assert reading_plan_admission(readded, col=col) == ((first, second), {second})
+
+            saved = {READING_PLANS_KEY: {"Fixture": plan.record()}}
+            manager = SimpleNamespace(getConfig=lambda *_: deepcopy(saved),
+                                      writeConfig=lambda _, values: saved.update(values))
+            assert set_reading_plan_book_complete(manager, "incremento", "Fixture", first,
+                                                  complete=False, col=col)
+            reopened = reading_plan_from_config(saved, "Fixture")
+            assert reading_plan_admission(reopened, col=col) == ((first, second), {second})
+
+            undo_topic_action(col, result.undo_step)
+            assert col.get_card(first).queue == 0
+            assert col.get_card(first).note().tags == ["topic"]
+            assert col.get_card(first).custom_data == '{"incrv":14}'
+            assert reading_plan_admission(plan, col=col) == ((first, second), {second})
+            assert col.undo_status().undo == before_undo
+            col.redo()
+            assert col.get_card(first).queue == -1
+            assert col.get_card(first).note().has_tag("reading::done")
+            assert reading_plan_admission(plan, col=col) == ((second,), {first})
+            assert reading_plan_admission(reopened, col=col) == ((first, second), {second})
+        finally:
+            col.close()
+    ''')
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path), kind],
+        cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 @pytest.mark.parametrize("done_tag", ["", "reading::finished", "TOPIC"], ids=["default", "custom", "existing"])
 def test_real_anki_done_and_revisit_preserve_content_and_related_cards(done_tag):
     script = dedent(r'''
@@ -115,7 +187,7 @@ def test_done_rejects_invalid_tag_before_suspending(invalid_tag):
     col.tags.bulk_add.assert_not_called()
 
 
-@pytest.mark.parametrize("failing_stage", ["suspend", "tags", "merge"])
+@pytest.mark.parametrize("failing_stage", ["suspend", "tags", "merge", "plan_write", "plan_merge"])
 def test_real_anki_done_failure_rolls_back_suspension_and_tag(failing_stage):
     script = dedent(r'''
         import sys
@@ -123,11 +195,17 @@ def test_real_anki_done_failure_rolls_back_suspension_and_tag(failing_stage):
         from pathlib import Path
         from anki.collection import Collection
         from backend import topic_review_actions as actions
+        from backend.reading_plan import ReadingPlan
 
         with tempfile.TemporaryDirectory() as root:
             col = Collection(str(Path(root) / "synthetic.anki2"))
             try:
-                note = col.new_note(col.models.by_name("Basic"))
+                model = col.models.by_name("Basic")
+                if sys.argv[1].startswith("plan_"):
+                    model = col.models.copy(model)
+                    model["name"] = "Incremento PDF"
+                    col.models.update_dict(model)
+                note = col.new_note(model)
                 note["Front"] = "Synthetic topic"
                 note.tags = ["topic", "manual"]
                 col.add_note(note, 1)
@@ -139,20 +217,23 @@ def test_real_anki_done_failure_rolls_back_suspension_and_tag(failing_stage):
                     "suspend": (col.sched, "suspend_cards"),
                     "tags": (col.tags, "bulk_add"),
                     "merge": (col, "merge_undo_entries"),
+                    "plan_write": (col, "update_card"),
+                    "plan_merge": (col, "merge_undo_entries"),
                 }[sys.argv[1]]
                 original = getattr(owner, method)
                 def fail(*args, **kwargs):
                     raise RuntimeError("Synthetic failure")
                 setattr(owner, method, fail)
                 try:
-                    actions.complete_topic(col, cid, done_tag="reading::finished")
+                    plan = ReadingPlan((cid,)) if sys.argv[1].startswith("plan_") else None
+                    actions.complete_topic(col, cid, done_tag="reading::finished", reading_plan=plan)
                     raise AssertionError("failure was hidden")
                 except RuntimeError:
                     pass
                 finally:
                     setattr(owner, method, original)
                 after = col.get_card(cid)
-                for field in ("queue", "type", "due", "ivl", "reps", "lapses"):
+                for field in ("queue", "type", "due", "ivl", "reps", "lapses", "custom_data"):
                     assert getattr(after, field) == getattr(before, field), field
                 assert col.get_note(note.id).tags == before_tags
                 assert col.undo_status().undo == before_undo

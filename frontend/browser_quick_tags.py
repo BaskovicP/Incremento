@@ -789,7 +789,11 @@ def install_browser_quick_tag_action(browser, addon_dir: str) -> None:
     action = QAction(_t("imports_quick_tags_action"), browser)
     action.setObjectName("incremento_quick_tags")
     action.setToolTip(_t("hover_quick_tags"))
-    action.setShortcut(QKeySequence("Ctrl+T"))
+    try:
+        from .scoped_shortcuts import bind_scoped_action
+    except ImportError:
+        from scoped_shortcuts import bind_scoped_action
+    bind_scoped_action(browser, "browser_quick_tags", action)
     action.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
     qconnect(
         action.triggered,

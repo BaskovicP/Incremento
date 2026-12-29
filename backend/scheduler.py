@@ -97,6 +97,7 @@ def get_card_from_scheduler(
         col=None,
         topic_classifier=None,
         profile: str | None = None,
+        session_tag_pools=None,
 ):
     if counts is None:
         counts = {"type": {}, "tags": {}, "mode": {}}
@@ -355,6 +356,8 @@ def get_card_from_scheduler(
             kwargs["col"] = col
         if topic_classifier is not None:
             kwargs["topic_classifier"] = topic_classifier
+        if session_tag_pools is not None:
+            kwargs["session_tag_pools"] = session_tag_pools
         return cached_pool(
             card_utils.CandidatePool("topics", effective_topics_filter, tag, ready_filter),
             lambda: card_utils.get_topic_cards_by_tag(tag, **kwargs),
@@ -369,6 +372,8 @@ def get_card_from_scheduler(
             kwargs["col"] = col
         if topic_classifier is not None:
             kwargs["topic_classifier"] = topic_classifier
+        if session_tag_pools is not None:
+            kwargs["session_tag_pools"] = session_tag_pools
         return cached_pool(
             card_utils.CandidatePool("items", effective_items_filter, tag, ready_filter),
             lambda: card_utils.get_item_cards_by_tag(tag, **kwargs),

@@ -37,8 +37,6 @@ from aqt.qt import (
     QWidget,
     QVBoxLayout,
     QHBoxLayout,
-    QShortcut,
-    QKeySequence,
     QTimer,
     Qt,
     QDialog,
@@ -51,6 +49,11 @@ from aqt.qt import (
     qconnect,
 )
 from aqt.utils import showInfo, tooltip
+
+try:
+    from .reading_plan_actions import apply_reading_plan_action, reading_plan_action
+except ImportError:
+    from reading_plan_actions import apply_reading_plan_action, reading_plan_action
 from PyQt6.QtWebEngineWidgets import QWebEngineView
 from PyQt6.QtWebEngineCore import (
     QWebEnginePage,
@@ -58,7 +61,7 @@ from PyQt6.QtWebEngineCore import (
     QWebEngineSettings,
     QWebEngineUrlRequestInterceptor,
 )
-from PyQt6.QtCore import QEvent, QObject, QUrl
+from PyQt6.QtCore import QUrl
 
 try:
     from ..backend.i18n import get_custom_reader_payload, get_locale, t, tn
@@ -308,7 +311,6 @@ _WORKER_URL = bytes(
 
 _pdf_dock = None
 _pdf_showing_missing_screen = False
-_shortcuts_registered = False
 _current_pdf_card_id = None
 _current_pdf_filename = None
 _current_pdf_page_labels: tuple[str, ...] = ()
@@ -324,7 +326,16 @@ _PDF_REF_EXCERPT_MAX_CHARS = 320
 _MAX_PDF_BRIDGE_MESSAGE_CHARS = 12_000_000
 _MAX_PDF_SNAPSHOT_BYTES = 8 * 1024 * 1024
 _pdf_annotation_generation = 0
-_annotation_queue = PdfAnnotationSyncQueue(lambda work, done: mw.taskman.run_in_background(work, done),
+
+
+def _submit_pdf_file_work(work, done):
+    # Range reads and annotation sync use captured paths and supplemental
+    # storage. They must never hold Anki's serialized collection executor.
+    return mw.taskman.run_in_background(work, done, uses_collection=False)
+
+
+_annotation_queue = PdfAnnotationSyncQueue(
+    _submit_pdf_file_work,
     defer=defer_annotation_sync, cancel_deferred=cancel_deferred_annotation_sync)
 
 
@@ -507,7 +518,11 @@ def _schedule_pdf_annotation_sync(*, source_path=None, callback=None, refresh=Fa
             tooltip(sync_error_text(error))
         else:
             try:
-                if refresh or result.get('reader_changed') or result.get('appearance_changed'):
+                bridge = getattr(dock._view.page(), '_range_bridge', None)
+                live_source = getattr(bridge, 'source', None)
+                managed_replaced = (result.get('changed') and result.get('reader_path') and live_source
+                    and str(live_source.path) != result['reader_path'])
+                if refresh or managed_replaced or result.get('reader_changed') or result.get('appearance_changed'):
                     _reload_current_pdf_annotations(result)
                     if not result.get('reader_changed'):
                         _refresh_reference_pdf_state(cid, 'highlights')
@@ -858,8 +873,6 @@ def _present_pdf_reader(card_id: int, note, filename: str) -> None:
     focus_mode.present(eligible=True, title=title)
 
 
-_pdf_shortcuts = []
-_pdf_key_filter = None
 
 
 def _suppress_next_due_review_prompt_for_pdf_add(card_id: int) -> None:
@@ -1464,8 +1477,13 @@ def register_reading_queue_next_callback(open_fn) -> None:
 
 
 def _pdf_reading_queue_js(card_id: int) -> str:
-    candidates = reading_queue_candidates(_config(), _active_profile(), card_id)
-    state = {"cardId": card_id, "label": t("reader_bookshelf_queue_next") if candidates else ""}
+    config, profile = _config(), _active_profile()
+    candidates = reading_queue_candidates(config, profile, card_id)
+    state = {
+        "cardId": card_id,
+        "label": t("reader_bookshelf_queue_next") if candidates else "",
+        "plan": reading_plan_action(config, profile, card_id, col=getattr(mw, "col", None)),
+    }
     return (f"window._incPdfReadingQueueNext = {json.dumps(state)};"
             "window.incrementoSetPdfReadingQueueNext?.(window._incPdfReadingQueueNext);")
 
@@ -2049,6 +2067,7 @@ _MSG_OPEN_ADD_CARD = "incremento_open_add_card"
 _MSG_FILL_FIELD = "incremento_fill_field:"
 _MSG_SNAPSHOT = "incremento_pdf_snapshot:"
 _MSG_FINISHED = "incremento_pdf_finished:"
+_MSG_PLAN_COMPLETION = "incremento_pdf_plan_completion:"
 _MSG_OPEN_CARD = "incremento_open_card:"
 _MSG_OPEN_ALL_CARDS = "incremento_open_all_pdf_cards:"
 _MSG_OPEN_PAGE_CARDS = "incremento_open_page_cards:"
@@ -3630,7 +3649,12 @@ def _handle_pdf_js_message(msg: str) -> None:
     elif msg.startswith(_MSG_FINISHED):
         try:
             card_id = int(msg[len(_MSG_FINISHED) :])
-            if card_id > 0:
+            if card_id > 0 and card_id == current_pdf_card_id():
+                profile = _active_profile()
+                if reading_plan_action(_config(), profile, card_id, col=mw.col) is not None:
+                    apply_reading_plan_action(mw.addonManager, _ADDON_PKG, profile, card_id, complete=True, col=mw.col)
+                    refresh_pdf_reading_queue()
+                    return
                 mw.col.sched.suspend_cards([card_id])
                 mw.col.reset()
                 tooltip(t("reader_pdf_card_suspended"))
@@ -3741,7 +3765,7 @@ def _dispatch_pdf_bridge_message(page, message: str) -> None:
     ):
         return
     command = message[len(expected_prefix):]
-    if command.startswith(_MSG_READ_NEXT):
+    if command.startswith((_MSG_READ_NEXT, _MSG_PLAN_COMPLETION, _MSG_FINISHED)):
         dock = _pdf_dock
 
         def current():
@@ -3749,8 +3773,21 @@ def _dispatch_pdf_bridge_message(page, message: str) -> None:
                     and _pdf_reader_is_visible() and dock._view.page() is page
                     and page._bridge_nonce and expected_prefix == f"{_PYCMD_BRIDGE}{page._bridge_nonce}:")
 
-        if active_card_id > 0 and command == f"{_MSG_READ_NEXT}{active_card_id}" and _cb_reading_queue_next and current():
+        if active_card_id <= 0 or not current():
+            return
+        if command == f"{_MSG_READ_NEXT}{active_card_id}" and _cb_reading_queue_next:
             _cb_reading_queue_next(active_card_id, is_current=current)
+        if command.startswith((_MSG_PLAN_COMPLETION, _MSG_FINISHED)):
+            profile = _active_profile()
+            if profile != getattr(page, "_bridge_profile", None):
+                return
+            prefix = f"{_MSG_PLAN_COMPLETION}{active_card_id}:"
+            if command in (prefix + "0", prefix + "1"):
+                apply_reading_plan_action(mw.addonManager, _ADDON_PKG, profile, active_card_id,
+                                          complete=command.endswith("1"), col=mw.col)
+                refresh_pdf_reading_queue()
+            elif command == f"{_MSG_FINISHED}{active_card_id}":
+                _handle_pdf_js_message(command)
         return
     ranges = getattr(page, '_range_bridge', None)
     if ranges is not None and ranges.handle(command):
@@ -3795,6 +3832,7 @@ class _PdfDockPage(QWebEnginePage):
     def prepare_document_load(self, pdf_path: str | Path | None, card_id: int) -> None:
         self._interceptor.set_pdf_path(pdf_path)
         self._bridge_nonce = secrets.token_urlsafe(24)
+        self._bridge_profile = _active_profile()
         try:
             self._bridge_card_id = max(0, int(card_id))
         except (TypeError, ValueError):
@@ -3805,7 +3843,7 @@ class _PdfDockPage(QWebEnginePage):
             except ImportError:
                 from pdf_range_bridge import PdfRangeBridge
             self._range_bridge = PdfRangeBridge(
-                lambda work, done: mw.taskman.run_in_background(work, done),
+                _submit_pdf_file_work,
                 lambda value: self.runJavaScript('window.incrementoReceivePdfRange?.(' + json.dumps(value) + ');'),
                 lambda profile, cid: _active_profile() == profile
                     and current_pdf_card_id() == cid == self._bridge_card_id)
@@ -3843,71 +3881,17 @@ def _focused_pdf_extraction_view():
     return view if focus is view or view.isAncestorOf(focus) else None
 
 
-class _PdfShortcutFilter(QObject):
-    """Capture Cmd/Ctrl+1..4 before WebEngine or menu handling consumes them."""
+def bind_pdf_view_shortcuts(view, page) -> None:
+    try:
+        from .scoped_shortcuts import bind_reader_extraction, bind_scoped_shortcut, use_native_reader_shortcuts
+    except ImportError:
+        from scoped_shortcuts import bind_reader_extraction, bind_scoped_shortcut, use_native_reader_shortcuts
 
-    def eventFilter(self, watched, event):
-        try:
-            if event.type() not in (
-                QEvent.Type.ShortcutOverride,
-                QEvent.Type.KeyPress,
-            ):
-                return False
-
-            mods = event.modifiers()
-            if not (
-                mods
-                & (
-                    Qt.KeyboardModifier.MetaModifier
-                    | Qt.KeyboardModifier.ControlModifier
-                )
-            ):
-                return False
-
-            key_to_idx = {
-                Qt.Key.Key_1: 0,
-                Qt.Key.Key_Exclam: 0,
-                Qt.Key.Key_2: 1,
-                Qt.Key.Key_At: 1,
-                Qt.Key.Key_3: 2,
-                Qt.Key.Key_NumberSign: 2,
-                Qt.Key.Key_4: 3,
-                Qt.Key.Key_Dollar: 3,
-            }
-            idx = key_to_idx.get(event.key())
-            if idx is None:
-                text_to_idx = {
-                    "1": 0,
-                    "!": 0,
-                    "2": 1,
-                    "@": 1,
-                    "3": 2,
-                    "#": 2,
-                    "4": 3,
-                    "$": 3,
-                }
-                idx = text_to_idx.get((event.text() or "")[:1])
-            if idx is None:
-                return False
-
-            view = _focused_pdf_extraction_view()
-            if view is None:
-                return False
-
-            event.accept()
-
-            if event.type() == QEvent.Type.ShortcutOverride:
-                return True
-
-            try:
-                view.page().runJavaScript(
-                    f"window.incrementoHandleExtractShortcut && window.incrementoHandleExtractShortcut({idx});"
-                )
-            except Exception:
-                pass
-            return True
-        except Exception:
-            return False
+    use_native_reader_shortcuts(page)
+    js = page.runJavaScript
+    bind_reader_extraction(view, lambda idx: js(f"window.incrementoHandleExtractShortcut?.({idx});"))
+    bind_scoped_shortcut(view, "reader_highlight_selection", lambda: js("window.incrementoHighlightPdfSelection?.();"))
+    bind_scoped_shortcut(view, "search_current_document", lambda: js("window.incrementoPdfOpenFind?.();"))
 
 
 # ── Snapshot handler ──────────────────────────────────────────────────────────
@@ -4073,7 +4057,7 @@ def _handle_pdf_snapshot(msg: str, *, citation_html=None, source_card_id=None, i
 
 
 def _build_pdf_dock():
-    global _pdf_dock, _shortcuts_registered, _pdf_key_filter
+    global _pdf_dock
 
     dock = QDockWidget(t("reader_pdf_viewer_title"), mw)
     dock.setObjectName("incremento_pdf_dock")
@@ -4135,15 +4119,7 @@ def _build_pdf_dock():
     dock._view = view
     dock._capture_pdf_scroll = capture_current_pdf_scroll
 
-    if _pdf_key_filter is None:
-        _pdf_key_filter = _PdfShortcutFilter(mw)
-
-    app = QApplication.instance()
-    if app is not None:
-        app.installEventFilter(_pdf_key_filter)
-    mw.installEventFilter(_pdf_key_filter)
-    view.installEventFilter(_pdf_key_filter)
-    page.installEventFilter(_pdf_key_filter)
+    bind_pdf_view_shortcuts(view, page)
 
     mw.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
     dock.visibilityChanged.connect(_on_visibility_changed)
@@ -4160,7 +4136,7 @@ def _build_pdf_dock():
                     from backend.webpage_math import annotation_math_script
                 view.page().runJavaScript(annotation_math_script())
             view.page().runJavaScript(
-                # Cache selection on change so the keydown handler can read it.
+                # Cache the most recent text selection for the extract dialog.
                 "document.addEventListener('selectionchange', function() {"
                 "  var s = window.getSelection();"
                 "  var text = s ? s.toString().trim() : '';"
@@ -4169,41 +4145,9 @@ def _build_pdf_dock():
                 "    window.pycmd('incremento_selection_state:' + JSON.stringify({source: 'pdf', hasText: true}));"
                 "  }"
                 "});"
-                # Cmd/Ctrl+1 inside the webview.
-                "document.addEventListener('keydown', function(e) {"
-                "  var digit1 = (e.code === 'Digit1' || e.key === '1');"
-                "  if ((e.metaKey || e.ctrlKey) && digit1) {"
-                "    e.preventDefault();"
-                "    e.stopPropagation();"
-                "    var sel = window._lastPdfSelection || '';"
-                "    if (sel) { window.pycmd('incremento_pdf_cmd1:' + sel); }"
-                "  }"
-                "}, true);"
             )
 
     view.loadFinished.connect(_on_load_finished)
-
-    # Fallback app-level shortcuts in case WebEngine consumes the key event.
-    if not _shortcuts_registered:
-
-        def _act_extract_field1():
-            view = _focused_pdf_extraction_view()
-            if view is None:
-                return
-            try:
-                view.page().runJavaScript(
-                    "window.incrementoHandleExtractShortcut && window.incrementoHandleExtractShortcut(0);",
-                )
-            except Exception:
-                pass
-
-        for seq in ("Ctrl+1", "Meta+1"):
-            sc = QShortcut(QKeySequence(seq), mw)
-            sc.setContext(Qt.ShortcutContext.ApplicationShortcut)
-            sc.activated.connect(_act_extract_field1)
-            _pdf_shortcuts.append(sc)
-
-        globals()["_shortcuts_registered"] = True
 
     _pdf_dock = dock
     return dock
@@ -4411,6 +4355,10 @@ def show_pdf_in_dock(
                 return
             if error:
                 tooltip(sync_error_text(error))
+                return
+            if initial_result.get('native_highlights_visible') and result.get('reader_matches_managed'):
+                # The new copy looks identical. Keep the existing byte source,
+                # decoded pages and selection until the managed PDF changes.
                 return
             if (result.get('reader_path') != initial_result.get('reader_path')
                     or result.get('reader_changed') or result.get('appearance_changed')

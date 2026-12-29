@@ -923,3 +923,90 @@ msgstr "Search your cards and indexed documents"
 
 msgid "hover_settings"
 msgstr "Change Incremento preferences and keyboard shortcuts"
+
+msgid "shortcut_reader_extract_field_1"
+msgstr "Reader: Extract to Field 1"
+
+msgid "shortcut_reader_extract_field_2"
+msgstr "Reader: Extract to Field 2"
+
+msgid "shortcut_reader_extract_field_3"
+msgstr "Reader: Extract to Field 3"
+
+msgid "shortcut_reader_extract_field_4"
+msgstr "Reader: Extract to Field 4"
+
+msgid "shortcut_reader_highlight_selection"
+msgstr "PDF and EPUB: Highlight Selection"
+
+msgid "shortcut_epub_snapshot_selection"
+msgstr "EPUB: Snapshot Selection"
+
+msgid "shortcut_epub_text_smaller"
+msgstr "EPUB: Decrease Text Size"
+
+msgid "shortcut_epub_text_larger"
+msgstr "EPUB: Increase Text Size"
+
+msgid "shortcut_browser_quick_tags"
+msgstr "Browser: Quick Tags"
+
+msgid "shortcut_quick_open_first"
+msgstr "Quick Open: Open First"
+
+msgid "shortcut_quick_open_random"
+msgstr "Quick Open: Open Random"
+
+msgid "shortcut_quick_open_last"
+msgstr "Quick Open: Open Last"
+
+msgid "shortcut_writing_heading_one"
+msgstr "Writing: Heading 1"
+
+msgid "shortcut_writing_bold"
+msgstr "Writing: Bold"
+
+msgid "shortcut_writing_italic"
+msgstr "Writing: Italic"
+
+msgid "shortcut_writing_wrap"
+msgstr "Writing: Toggle Line Wrap"
+
+msgid "shortcut_writing_set_marker"
+msgstr "Writing: Set Marker"
+
+msgid "shortcut_writing_jump"
+msgstr "Writing: Jump to Marker"
+
+msgid "shortcut_writing_clear"
+msgstr "Writing: Clear Marker"
+
+msgid "shortcut_writing_insert_link"
+msgstr "Writing: Insert Link"
+
+msgid "shortcut_writing_smaller_text"
+msgstr "Writing: Decrease Text Size"
+
+msgid "shortcut_writing_larger_text"
+msgstr "Writing: Increase Text Size"
+
+msgid "shortcut_writing_preview_excerpt"
+msgstr "Writing: Preview Excerpt at Cursor"
+
+msgid "shortcut_highlight_note_bold"
+msgstr "Highlight Note: Bold"
+
+msgid "shortcut_highlight_note_italic"
+msgstr "Highlight Note: Italic"
+
+msgid "shortcut_highlight_note_underline"
+msgstr "Highlight Note: Underline"
+
+msgid "shortcut_highlight_note_math"
+msgstr "Highlight Note: Insert Math"
+
+msgid "shortcut_highlight_note_link"
+msgstr "Highlight Note: Edit Link"
+
+msgid "shortcut_google_search_address"
+msgstr "Google Search: Focus Address Bar"

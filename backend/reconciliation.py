@@ -154,6 +154,7 @@ def _find_pending_content_match(
 
 _CARD_TABLES = (
     ("pdf_progress", "card_id"),
+    ("pdf_side_progress", "card_id"),
     ("pdf_daily_limits", "card_id"),
     ("pdf_due_review_prompts", "card_id"),
     ("pdf_daily_limit_usage", "card_id"),

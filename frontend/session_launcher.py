@@ -63,4 +63,5 @@ def learnFunction(*, branch_scope: dict | None = None) -> None:
         branch_scope=branch_scope,
         dialog_factory=SchedulerConfigDialog,
         dispose_dialog=mw.deferred_delete_and_garbage_collect,
+        dialog_saves_on_accept=True,
     )

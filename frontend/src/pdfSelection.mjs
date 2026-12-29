@@ -38,8 +38,12 @@ function preciseRangeFromAnchor(document, anchor, caret) {
 function replaceSelection(window, range) {
   const selection = window?.getSelection?.();
   if (!selection || !range) return false;
-  selection.removeAllRanges();
-  selection.addRange(range);
+  if (typeof selection.setBaseAndExtent === 'function') {
+    selection.setBaseAndExtent(range.startContainer, range.startOffset, range.endContainer, range.endOffset);
+  } else {
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
   return true;
 }
 
@@ -77,8 +81,11 @@ function caretVisualPoint(document, caret) {
 
 function mergedTextRows(rects) {
   const rows = [];
+  let candidates = [];
   for (const rect of rects.sort((a, b) => a.top - b.top || a.left - b.left)) {
-    const row = rows.find(candidate => {
+    // Once a row ends above this rectangle it cannot overlap any later one.
+    candidates = candidates.filter(row => row.bottom > rect.top);
+    const row = candidates.find(candidate => {
       const overlap = Math.min(candidate.bottom, rect.bottom) - Math.max(candidate.top, rect.top);
       const minHeight = Math.min(candidate.height, rect.height);
       const horizontalGap = Math.max(0, rect.left - candidate.right, candidate.left - rect.right);
@@ -86,7 +93,8 @@ function mergedTextRows(rects) {
         && horizontalGap <= Math.max(candidate.height, rect.height) * 4;
     });
     if (!row) {
-      rows.push({ ...rect });
+      rows.push(rect);
+      candidates.push(rect);
       continue;
     }
     row.top = Math.min(row.top, rect.top);
@@ -98,24 +106,24 @@ function mergedTextRows(rects) {
   return rows;
 }
 
-function collectTextRowRects(document, root) {
+function collectTextRowRects(document, root, left = 0, top = 0) {
   if (!document || !root || typeof document.createTreeWalker !== 'function') return [];
   const rows = [];
   try {
     const showText = document.defaultView?.NodeFilter?.SHOW_TEXT ?? 4;
     const walker = document.createTreeWalker(root, showText);
+    const range = document.createRange();
     while (walker.nextNode() && rows.length < 4000) {
       const node = walker.currentNode;
       if (!node?.nodeValue?.length) continue;
-      const range = document.createRange();
       range.selectNodeContents(node);
-      for (const rect of Array.from(range.getClientRects?.() || [])) {
+      for (const rect of range.getClientRects?.() || []) {
         if (!rect || !(Number(rect.height) > 0) || !(Number(rect.width) >= 0)) continue;
         rows.push({
-          top: Number(rect.top),
-          bottom: Number(rect.bottom),
-          left: Number(rect.left),
-          right: Number(rect.right),
+          top: Number(rect.top) - top,
+          bottom: Number(rect.bottom) - top,
+          left: Number(rect.left) - left,
+          right: Number(rect.right) - left,
           height: Number(rect.height),
         });
       }
@@ -124,6 +132,30 @@ function collectTextRowRects(document, root) {
     return [];
   }
   return mergedTextRows(rows);
+}
+
+export function createPdfSelectionRows(textLayer, {document = globalThis.document, window = globalThis.window} = {}) {
+  let rows = null, width, height;
+  const invalidate = () => { rows = null; };
+  const observer = typeof window.MutationObserver === 'function'
+    ? new window.MutationObserver(invalidate) : null;
+  observer?.observe(textLayer, {childList: true, subtree: true, characterData: true});
+  return {
+    read() {
+      if (observer?.takeRecords().length) invalidate();
+      const {left = 0, top = 0, width: nextWidth, height: nextHeight} = textLayer.getBoundingClientRect?.() || {};
+      if (!rows || width !== nextWidth || height !== nextHeight) {
+        rows = collectTextRowRects(document, textLayer, left, top);
+        width = nextWidth;
+        height = nextHeight;
+      }
+      return {rows, left, top};
+    },
+    dispose() {
+      observer?.disconnect();
+      invalidate();
+    },
+  };
 }
 
 function nearestTextRow(rows, x, y) {
@@ -185,29 +217,34 @@ function magneticWordCaret(document, caret, clientX) {
   return candidates[0]?.range || caret;
 }
 
-function caretAtStablePoint(document, root, session, clientX, clientY) {
+function caretAtStablePoint(document, root, session, clientX, clientY, layout) {
   const x = Number(clientX);
   const y = Number(clientY);
   const nativeCaret = caretRangeAtPoint(document, x, y);
-  const nativePoint = caretVisualPoint(document, nativeCaret);
-  const nativeIsNearby = nativePoint
-    && Math.abs(nativePoint.y - y) <= Math.max(6, nativePoint.height * 1.5);
-  if (!session.textRows.length) return nativeCaret;
-
-  const nearest = nearestTextRow(session.textRows, x, y);
+  const {rows, left, top} = layout;
+  if (session.textRows !== rows) {
+    session.textRows = rows;
+    session.activeRow = null;
+  }
+  if (!rows.length) return nativeCaret;
+  const localX = x - left, localY = y - top;
+  const nearest = nearestTextRow(rows, localX, localY);
   if (!nearest) return nativeCaret;
-  const targetRow = stickyTextRow(session, nearest, y);
-  const pointerInsideTarget = x >= targetRow.left && x <= targetRow.right
-    && y >= targetRow.top && y <= targetRow.bottom;
-  if (nativeIsNearby && pointerInsideTarget && targetRow === nearest) {
-    return magneticWordCaret(document, nativeCaret, x);
+  const targetRow = stickyTextRow(session, nearest, localY);
+  const pointerInsideTarget = localX >= targetRow.left && localX <= targetRow.right
+    && localY >= targetRow.top && localY <= targetRow.bottom;
+  if (pointerInsideTarget && targetRow === nearest) {
+    const nativePoint = caretVisualPoint(document, nativeCaret);
+    if (nativePoint && Math.abs(nativePoint.y - y) <= Math.max(6, nativePoint.height * 1.5)) {
+      return magneticWordCaret(document, nativeCaret, x);
+    }
   }
   const inset = Math.min(1, Math.max(0, targetRow.height / 4));
-  const probeX = Math.max(targetRow.left + inset, Math.min(x, targetRow.right - inset));
-  const probeY = Math.max(targetRow.top + inset, Math.min(y, targetRow.bottom - inset));
+  const probeX = left + Math.max(targetRow.left + inset, Math.min(localX, targetRow.right - inset));
+  const probeY = top + Math.max(targetRow.top + inset, Math.min(localY, targetRow.bottom - inset));
   const snapped = caretRangeAtPoint(document, probeX, probeY);
   const resolved = snapped?.startContainer && root.contains(snapped.startContainer) ? snapped : nativeCaret;
-  if (x < targetRow.left || x > targetRow.right) return resolved;
+  if (localX < targetRow.left || localX > targetRow.right) return resolved;
   return magneticWordCaret(document, resolved, probeX);
 }
 
@@ -244,25 +281,12 @@ export function installPrecisePdfSelectionDrag(textLayer, {
   window = globalThis.window,
   onSelectionHandlesChange = () => {},
   onCollapsedClick = () => {},
+  onSelectionChange = () => {},
+  geometry = null,
 } = {}) {
   if (!textLayer || !document || !window) return () => {};
   let session = null;
-  let cachedRows = null;
-  let cachedGeometry = '';
-  const invalidateRows = () => { cachedRows = null; };
-  const observer = typeof window.MutationObserver === 'function'
-    ? new window.MutationObserver(invalidateRows) : null;
-  observer?.observe(textLayer, { childList: true, subtree: true, characterData: true });
-  const textRowsForClick = () => {
-    if (observer?.takeRecords().length) invalidateRows();
-    const rect = textLayer.getBoundingClientRect?.();
-    const geometry = rect ? [rect.left, rect.top, rect.width, rect.height].join(':') : '';
-    if (!cachedRows || geometry !== cachedGeometry) {
-      cachedRows = collectTextRowRects(document, textLayer);
-      cachedGeometry = geometry;
-    }
-    return cachedRows;
-  };
+  const rows = geometry || createPdfSelectionRows(textLayer, {document, window});
   const usePointerEvents = typeof window.PointerEvent === 'function';
   const startEvent = usePointerEvents ? 'pointerdown' : 'mousedown';
   const moveEvent = usePointerEvents ? 'pointermove' : 'mousemove';
@@ -292,15 +316,21 @@ export function installPrecisePdfSelectionDrag(textLayer, {
   const update = (event) => {
     if (!session) return false;
     event.preventDefault?.();
-    const caret = caretAtStablePoint(document, textLayer, session, event.clientX, event.clientY);
+    const caret = caretAtStablePoint(document, textLayer, session, event.clientX, event.clientY, rows.read());
     if (!caret?.startContainer || !textLayer.contains(caret.startContainer)) return false;
     if (!caretMovementMatchesPointer(document, session, caret, event.clientY)) return false;
+    if (session.caretNode === caret.startContainer && session.caretOffset === caret.startOffset) return true;
     const next = preciseRangeFromAnchor(document, session.anchor, caret);
     if (!next || !textLayer.contains(next.commonAncestorContainer)) return false;
     const replaced = replaceSelection(window, next);
-    if (replaced && !next.collapsed) {
-      session.moved = true;
-      onSelectionHandlesChange(true);
+    if (replaced) {
+      session.caretNode = caret.startContainer;
+      session.caretOffset = caret.startOffset;
+      if (!session.moved && !next.collapsed) {
+        session.moved = true;
+        onSelectionHandlesChange(true);
+      }
+      onSelectionChange();
     }
     return replaced;
   };
@@ -328,14 +358,14 @@ export function installPrecisePdfSelectionDrag(textLayer, {
     if (event.button !== 0 || Number(event.detail || 1) > 1
         || (usePointerEvents && event.isPrimary === false)
         || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
-    const textRows = textRowsForClick();
-    const initialSession = { textRows };
+    const initialSession = {};
     const caret = caretAtStablePoint(
       document,
       textLayer,
       initialSession,
       event.clientX,
       event.clientY,
+      rows.read(),
     );
     if (!caret?.startContainer || !textLayer.contains(caret.startContainer)) return;
     event.preventDefault?.();
@@ -348,11 +378,14 @@ export function installPrecisePdfSelectionDrag(textLayer, {
       pointerId,
       lastPointerY: Number(event.clientY),
       lastCaretPoint: caretVisualPoint(document, caret),
-      textRows,
+      textRows: initialSession.textRows,
       activeRow: initialSession.activeRow,
+      caretNode: caret.startContainer,
+      caretOffset: caret.startOffset,
       moved: false,
     };
     onSelectionHandlesChange(false);
+    onSelectionChange();
     if (pointerId !== null && typeof textLayer.setPointerCapture === 'function') {
       try {
         textLayer.setPointerCapture(pointerId);
@@ -371,8 +404,7 @@ export function installPrecisePdfSelectionDrag(textLayer, {
   document.addEventListener('selectstart', blockNativeSelection, true);
   document.addEventListener('dragstart', blockNativeSelection, true);
   return () => {
-    observer?.disconnect();
-    cachedRows = null;
+    if (!geometry) rows.dispose();
     releasePointer();
     session = null;
     onSelectionHandlesChange(false);
@@ -391,13 +423,18 @@ export function installPrecisePdfSelectionDrag(textLayer, {
 export function stablePdfEndpointCaret(textLayer, currentRange, endpoint, clientX, clientY, {
   document = globalThis.document,
   dragState = {},
+  geometry = null,
 } = {}) {
   if (!textLayer || !currentRange || !['start', 'end'].includes(endpoint)) return null;
   if (dragState && typeof dragState === 'object') {
-    if (!Array.isArray(dragState.textRows)) {
-      dragState.textRows = collectTextRowRects(document, textLayer);
+    const layout = geometry?.read() || {
+      rows: dragState.textRows || collectTextRowRects(document, textLayer), left: 0, top: 0,
+    };
+    if (dragState.textRows !== layout.rows) {
+      dragState.textRows = layout.rows;
+      dragState.activeRow = null;
     }
-    if (!dragState.activeRow && dragState.textRows.length) {
+    if (!dragState.activeRow && layout.rows.length) {
       try {
         const boundary = document.createRange();
         const container = endpoint === 'start' ? currentRange.startContainer : currentRange.endContainer;
@@ -405,14 +442,45 @@ export function stablePdfEndpointCaret(textLayer, currentRange, endpoint, client
         boundary.setStart(container, offset);
         boundary.collapse(true);
         const point = caretVisualPoint(document, boundary);
-        if (point) dragState.activeRow = nearestTextRow(dragState.textRows, point.x, point.y);
+        if (point) dragState.activeRow = nearestTextRow(layout.rows, point.x - layout.left, point.y - layout.top);
       } catch (_error) {
         // Fall through to pointer-based row resolution below.
       }
     }
-    return caretAtStablePoint(document, textLayer, dragState, Number(clientX), Number(clientY));
+    return caretAtStablePoint(document, textLayer, dragState, clientX, clientY, layout);
   }
   return caretRangeAtPoint(document, Number(clientX), Number(clientY));
+}
+
+/** Listen for earlier samples only while the live handle owns pointer capture. */
+export function observePdfHandleRawMoves(handle, pointerId, move, {
+  document = globalThis.document,
+  window = globalThis.window,
+} = {}) {
+  if (!Number.isFinite(pointerId) || !('onpointerrawupdate' in window) || !handle?.hasPointerCapture) return null;
+  let latestSample = -Infinity;
+  let latestRawSample = -Infinity;
+  const rawMove = event => {
+    if (event.pointerId !== pointerId || !(event.buttons & 1)
+        || !handle.hasPointerCapture(pointerId) || event.timeStamp < latestSample) return;
+    latestSample = latestRawSample = event.timeStamp;
+    move(event);
+  };
+  const options = {capture: true};
+  document.addEventListener('pointerrawupdate', rawMove, options);
+  return {
+    acceptPointerMove(event) {
+      // The dispatched pointermove timestamp can be frame-aligned. Compare
+      // its newest original sample so an older position cannot undo a raw move.
+      const stamp = event.getCoalescedEvents?.().at(-1)?.timeStamp ?? event.timeStamp;
+      if (stamp <= latestRawSample || stamp < latestSample) return false;
+      latestSample = stamp;
+      return true;
+    },
+    dispose() {
+      document.removeEventListener('pointerrawupdate', rawMove, options);
+    },
+  };
 }
 
 /** Move one endpoint of the real browser selection and retain the other. */
@@ -420,6 +488,8 @@ export function movePdfSelectionEndpoint(textLayer, currentRange, endpoint, clie
   document = globalThis.document,
   window = globalThis.window,
   dragState = null,
+  geometry = null,
+  onSelectionChange = () => {},
 } = {}) {
   if (!textLayer || !currentRange || !['start', 'end'].includes(endpoint)) return null;
   const caret = stablePdfEndpointCaret(
@@ -428,9 +498,15 @@ export function movePdfSelectionEndpoint(textLayer, currentRange, endpoint, clie
     endpoint,
     clientX,
     clientY,
-    { document, dragState },
+    { document, dragState, geometry },
   );
   if (!caret?.startContainer || !textLayer.contains(caret.startContainer)) return null;
+  const atStart = endpoint === 'start';
+  if (caret.startContainer === (atStart ? currentRange.startContainer : currentRange.endContainer)
+      && caret.startOffset === (atStart ? currentRange.startOffset : currentRange.endOffset)) {
+    return !currentRange.collapsed && textLayer.contains(currentRange.commonAncestorContainer)
+      ? currentRange : null;
+  }
   try {
     const next = document.createRange();
     if (endpoint === 'start') {
@@ -441,10 +517,8 @@ export function movePdfSelectionEndpoint(textLayer, currentRange, endpoint, clie
       next.setEnd(caret.startContainer, caret.startOffset);
     }
     if (next.collapsed || !textLayer.contains(next.commonAncestorContainer)) return null;
-    const selection = window.getSelection();
-    if (!selection) return null;
-    selection.removeAllRanges();
-    selection.addRange(next);
+    if (!replaceSelection(window, next)) return null;
+    onSelectionChange();
     return next;
   } catch (_error) {
     return null;
@@ -458,22 +532,45 @@ export function movePdfSelectionEndpoint(textLayer, currentRange, endpoint, clie
  * The browser's Range stays intact so copying, extraction, and highlight creation
  * continue to receive the original selected text and exact selection endpoints.
  */
+// A resize crossing a word or line boundary should still paint in the same
+// input turn. Keep long passages on the frame-coalesced path.
+function isShortResizeRange(document, range) {
+  const walker = document.createTreeWalker(range.commonAncestorContainer, 4); // SHOW_TEXT
+  walker.currentNode = range.startContainer;
+  for (let count = 1; count < 8; count++) {
+    const node = walker.nextNode();
+    if (!node) break;
+    if (node === range.endContainer) return true;
+  }
+  return false;
+}
+
 export function observePdfTextSelection(textLayer, onChange, {
   document = globalThis.document,
   window = globalThis.window,
 } = {}) {
   let frame = null;
-  const update = () => {
+  let geometryChanged = false;
+  let previous = null;
+  const update = (selection = window.getSelection()) => {
     frame = null;
-    const selection = window.getSelection();
+    const force = geometryChanged;
+    geometryChanged = false;
     if (!selection || selection.isCollapsed || !selection.rangeCount) {
-      onChange([]);
+      if (force || previous !== null) onChange([]);
+      previous = null;
       return;
     }
+    const singleRange = selection.rangeCount === 1 ? selection.getRangeAt(0) : null;
+    const endpoints = singleRange?.startContainer && [
+      singleRange.startContainer, singleRange.startOffset, singleRange.endContainer, singleRange.endOffset,
+    ];
+    if (!force && endpoints && previous && endpoints.every((value, index) => previous[index] === value)) return;
+    previous = endpoints || [];
     const rects = [];
     const layerRect = textLayer.getBoundingClientRect();
     for (let index = 0; index < selection.rangeCount; index += 1) {
-      const range = selection.getRangeAt(index);
+      const range = singleRange || selection.getRangeAt(index);
       // A selection in the toolbar or another document must clear this preview.
       if (!textLayer.contains(range.commonAncestorContainer)) {
         onChange([]);
@@ -490,25 +587,44 @@ export function observePdfTextSelection(textLayer, onChange, {
     }
     onChange(normalizePdfHighlightRects(rects), layerRect);
   };
-  const schedule = () => {
+  const selectionChanged = () => {
     // Dragging can emit many selection changes. Read layout once per frame and
     // use the latest Range rather than queueing an update for every mouse move.
-    if (frame === null) frame = window.requestAnimationFrame(update);
+    if (frame === null) frame = window.requestAnimationFrame(() => update());
+  };
+  const schedule = () => {
+    geometryChanged = true;
+    selectionChanged();
+  };
+  const paint = ({resize = false} = {}) => {
+    const selection = window.getSelection();
+    const range = selection?.rangeCount === 1 ? selection.getRangeAt(0) : null;
+    if (!range || range.startContainer?.nodeType !== 3 || range.endContainer?.nodeType !== 3
+        || (range.startContainer !== range.endContainer
+          && !(resize && textLayer.contains(range.commonAncestorContainer) && isShortResizeRange(document, range)))) {
+      selectionChanged();
+      return;
+    }
+    // These short ranges have bounded layout work. Keep the handle and overlay
+    // attached to the pointer without waiting for another refresh cycle.
+    if (frame !== null) window.cancelAnimationFrame(frame);
+    update(selection);
   };
   // PDF.js replaces spans on page/document changes. Re-read the Range then too,
   // so a preview cannot keep painting boxes from text that has been removed.
   const observer = new window.MutationObserver(schedule);
   observer.observe(textLayer, { childList: true, subtree: true, characterData: true });
-  document.addEventListener('selectionchange', schedule);
+  document.addEventListener('selectionchange', selectionChanged);
   schedule();
 
-  return () => {
+  const dispose = () => {
     // Closing the reader or restarting observation after a render change must
     // detach listeners and cancel pending work before it can update stale state.
-    document.removeEventListener('selectionchange', schedule);
+    document.removeEventListener('selectionchange', selectionChanged);
     observer.disconnect();
     if (frame !== null) window.cancelAnimationFrame(frame);
   };
+  return {schedule, paint, dispose};
 }
 
 // Coordinates are local to the zoomed text layer. Keep the 32px button

@@ -12827,6 +12827,149 @@
     },
     {
       "component": "addon",
+      "key": "reader_bookshelf_plan",
+      "form": "",
+      "source": "Reading plan",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_plan_changed",
+      "form": "",
+      "source": "The reading plan changed. Please try again.",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_plan_complete",
+      "form": "",
+      "source": "Complete",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_plan_description",
+      "form": "",
+      "source": "Study your planned books in order in Incremento sessions. For example, if Biology 101 is first and Chemistry 101 is second, the session can pick Biology 101 if it meets your session settings. Chemistry 101 becomes eligible only after you mark Biology 101 complete.",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_plan_empty",
+      "form": "",
+      "source": "Select books on the shelf to add them to the plan.",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_plan_finished",
+      "form": "",
+      "source": "Reading plan complete.",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_plan_limit",
+      "form": "",
+      "source": "A reading plan can hold up to {count} books.",
+      "tokens": [
+        "{count}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_plan_mark_complete",
+      "form": "",
+      "source": "Mark complete",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_plan_missing",
+      "form": "",
+      "source": "Missing book",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_plan_next",
+      "form": "",
+      "source": "Next in plan",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_plan_open_next",
+      "form": "",
+      "source": "Open next book",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_plan_progress",
+      "form": "",
+      "source": "{complete} of {total} books complete",
+      "tokens": [
+        "{complete}",
+        "{total}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_plan_remove",
+      "form": "",
+      "source": "Remove",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_plan_reopen",
+      "form": "",
+      "source": "Mark unfinished",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_plan_reorder_hint",
+      "form": "",
+      "source": "Drag rows or use the arrow buttons to reorder books.",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_plan_unavailable",
+      "form": "",
+      "source": "This book is unavailable.",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_bookshelf_plan_waiting",
+      "form": "",
+      "source": "Waiting for {title}",
+      "tokens": [
+        "{title}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
       "key": "reader_bookshelf_preserve_history",
       "form": "",
       "source": "Don't change cards attached to PDF reading history (PDFs only)",
@@ -12885,6 +13028,14 @@
     },
     {
       "component": "addon",
+      "key": "reader_bookshelf_queue_description",
+      "form": "",
+      "source": "Rotate through books. Read next opens the first book and moves it to the end of the queue. For example, with Biology 101 followed by Chemistry 101, Read next opens Biology 101 and puts Chemistry 101 first.",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
       "key": "reader_bookshelf_queue_down",
       "form": "",
       "source": "Move book down",
@@ -12903,7 +13054,7 @@
       "component": "addon",
       "key": "reader_bookshelf_queue_hint",
       "form": "",
-      "source": "Drag to reorder. Read next opens the first book and moves it to the end.",
+      "source": "Drag to reorder.",
       "tokens": [],
       "markup": []
     },
@@ -13912,7 +14063,7 @@
       "component": "addon",
       "key": "reader_default_annotation_color_help",
       "form": "",
-      "source": "Choose the saved color for new highlights (Ctrl/Cmd+H). Other color choices do not change this default.",
+      "source": "Choose the saved color for new highlights. Other color choices do not change this default.",
       "tokens": [],
       "markup": []
     },
@@ -14528,7 +14679,7 @@
       "component": "addon",
       "key": "reader_epub_highlight_tooltip",
       "form": "",
-      "source": "Highlight the current selection (Alt+H)",
+      "source": "Highlight the current selection",
       "tokens": [],
       "markup": []
     },
@@ -15263,7 +15414,7 @@
       "component": "addon",
       "key": "reader_epub_snapshot_tooltip",
       "form": "",
-      "source": "Capture the current selection as an image (Alt+S)",
+      "source": "Capture the current selection as an image",
       "tokens": [],
       "markup": []
     },
@@ -20297,6 +20448,22 @@
       "key": "reader_place_exact_marker",
       "form": "",
       "source": "Place the exact READ UP UNTIL HERE marker at the current text row",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_plan_complete_saved",
+      "form": "",
+      "source": "Book marked complete in your reading plan.",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_plan_unfinished_saved",
+      "form": "",
+      "source": "Book marked unfinished in your reading plan.",
       "tokens": [],
       "markup": []
     },
@@ -31118,6 +31285,17 @@
     },
     {
       "component": "addon",
+      "key": "session_preview_reading_plan_waiting",
+      "form": "",
+      "source": "{title} is waiting for {prerequisite} in the reading plan.",
+      "tokens": [
+        "{prerequisite}",
+        "{title}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
       "key": "session_preview_scheduled",
       "form": "",
       "source": "Scheduled {count} / {target} cards.",
@@ -33848,6 +34026,14 @@
     },
     {
       "component": "addon",
+      "key": "shortcut_browser_quick_tags",
+      "form": "",
+      "source": "Browser: Quick Tags",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
       "key": "shortcut_command_palette",
       "form": "",
       "source": "Command Palette",
@@ -33880,6 +34066,30 @@
     },
     {
       "component": "addon",
+      "key": "shortcut_epub_snapshot_selection",
+      "form": "",
+      "source": "EPUB: Snapshot Selection",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "shortcut_epub_text_larger",
+      "form": "",
+      "source": "EPUB: Increase Text Size",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "shortcut_epub_text_smaller",
+      "form": "",
+      "source": "EPUB: Decrease Text Size",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
       "key": "shortcut_export_user_data",
       "form": "",
       "source": "Export Full Backup",
@@ -33904,6 +34114,14 @@
     },
     {
       "component": "addon",
+      "key": "shortcut_google_search_address",
+      "form": "",
+      "source": "Google Search: Focus Address Bar",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
       "key": "shortcut_group_navigation",
       "form": "",
       "source": "Navigation",
@@ -33923,6 +34141,46 @@
       "key": "shortcut_group_study",
       "form": "",
       "source": "Study",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "shortcut_highlight_note_bold",
+      "form": "",
+      "source": "Highlight Note: Bold",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "shortcut_highlight_note_italic",
+      "form": "",
+      "source": "Highlight Note: Italic",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "shortcut_highlight_note_link",
+      "form": "",
+      "source": "Highlight Note: Edit Link",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "shortcut_highlight_note_math",
+      "form": "",
+      "source": "Highlight Note: Insert Math",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "shortcut_highlight_note_underline",
+      "form": "",
+      "source": "Highlight Note: Underline",
       "tokens": [],
       "markup": []
     },
@@ -33984,9 +34242,73 @@
     },
     {
       "component": "addon",
+      "key": "shortcut_quick_open_first",
+      "form": "",
+      "source": "Quick Open: Open First",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "shortcut_quick_open_last",
+      "form": "",
+      "source": "Quick Open: Open Last",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
       "key": "shortcut_quick_open_pdf",
       "form": "",
       "source": "Quick Open Content",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "shortcut_quick_open_random",
+      "form": "",
+      "source": "Quick Open: Open Random",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "shortcut_reader_extract_field_1",
+      "form": "",
+      "source": "Reader: Extract to Field 1",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "shortcut_reader_extract_field_2",
+      "form": "",
+      "source": "Reader: Extract to Field 2",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "shortcut_reader_extract_field_3",
+      "form": "",
+      "source": "Reader: Extract to Field 3",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "shortcut_reader_extract_field_4",
+      "form": "",
+      "source": "Reader: Extract to Field 4",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "shortcut_reader_highlight_selection",
+      "form": "",
+      "source": "PDF and EPUB: Highlight Selection",
       "tokens": [],
       "markup": []
     },
@@ -34171,6 +34493,94 @@
       "key": "shortcut_workspace_tab_9",
       "form": "",
       "source": "Workspace Tab 9",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "shortcut_writing_bold",
+      "form": "",
+      "source": "Writing: Bold",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "shortcut_writing_clear",
+      "form": "",
+      "source": "Writing: Clear Marker",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "shortcut_writing_heading_one",
+      "form": "",
+      "source": "Writing: Heading 1",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "shortcut_writing_insert_link",
+      "form": "",
+      "source": "Writing: Insert Link",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "shortcut_writing_italic",
+      "form": "",
+      "source": "Writing: Italic",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "shortcut_writing_jump",
+      "form": "",
+      "source": "Writing: Jump to Marker",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "shortcut_writing_larger_text",
+      "form": "",
+      "source": "Writing: Increase Text Size",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "shortcut_writing_preview_excerpt",
+      "form": "",
+      "source": "Writing: Preview Excerpt at Cursor",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "shortcut_writing_set_marker",
+      "form": "",
+      "source": "Writing: Set Marker",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "shortcut_writing_smaller_text",
+      "form": "",
+      "source": "Writing: Decrease Text Size",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "shortcut_writing_wrap",
+      "form": "",
+      "source": "Writing: Toggle Line Wrap",
       "tokens": [],
       "markup": []
     },
@@ -43304,7 +43714,7 @@
       "component": "reader",
       "key": "reader_default_annotation_color_help",
       "form": "",
-      "source": "Choose the saved color for new highlights (Ctrl/Cmd+H). Other color choices do not change this default.",
+      "source": "Choose the saved color for new highlights. Other color choices do not change this default.",
       "tokens": [],
       "markup": []
     },

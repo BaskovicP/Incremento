@@ -91,10 +91,11 @@ class _Request:
 
 
 class TopicReviewActions:
-    def __init__(self, is_topic_card, get_profile, get_done_tag=None):
+    def __init__(self, is_topic_card, get_profile, get_done_tag=None, get_reading_plan=None):
         self._is_topic = is_topic_card
         self._profile = get_profile
         self._done_tag = get_done_tag or (lambda: DEFAULT_TOPIC_DONE_TAG)
+        self._get_reading_plan = get_reading_plan
         self._request: _Request | None = None
         self._pending: _Request | None = None
         self._notice = None
@@ -146,6 +147,7 @@ class TopicReviewActions:
 
         completing = months is None and on_date is None
         done_tag = self._done_tag() if completing else None
+        reading_plan = self._get_reading_plan(request.profile) if completing and self._get_reading_plan else None
         if completing:
             gui_hooks.reviewer_will_suspend_card(request.card_id)
         self._pending = request
@@ -156,25 +158,24 @@ class TopicReviewActions:
             if not self._is_topic(col.get_card(request.card_id)):
                 raise StaleTopicAction(_t("imports_topic_no_longer"))
             if completing:
-                return complete_topic(col, request.card_id, done_tag=done_tag)
+                return complete_topic(col, request.card_id, done_tag=done_tag, reading_plan=reading_plan)
             return revisit_topic(col, request.card_id, months=months, on_date=on_date)
 
         def success(result):
             if self._pending is request:
                 self._pending = None
             if self._current(request):
+                if completing:
+                    notice = (_t("reader_plan_complete_saved") if result.reading_plan_completed
+                              else _t("imports_topic_done_notice"))
+                else:
+                    next_date = on_date or add_calendar_months(
+                        anki_logical_today(collection=request.collection), months
+                    )
+                    notice = _t("imports_topic_revisit_notice", date=next_date.isoformat())
                 self._show_notice(
                     request.reviewer.mw,
-                    (
-                        _t("imports_topic_done_notice")
-                        if completing
-                        else _t(
-                            "imports_topic_revisit_notice",
-                            date=(on_date or add_calendar_months(
-                                anki_logical_today(collection=request.collection), months
-                            )).isoformat(),
-                        )
-                    ),
+                    notice,
                     lambda: self._undo(request, result.undo_step),
                 )
             # CollectionOp's normal study-queue hook advances the reviewer once.

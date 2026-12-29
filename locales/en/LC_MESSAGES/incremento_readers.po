@@ -806,9 +806,9 @@ msgstr "Go to EPUB page · {location}"
 msgid "reader_epub_highlight_count_accessible"
 msgstr "EPUB reader highlight count"
 
-#. EPUB reader display: Highlight the current selection (Alt+H)
+#. EPUB reader display: Highlight the current selection
 msgid "reader_epub_highlight_tooltip"
-msgstr "Highlight the current selection (Alt+H)"
+msgstr "Highlight the current selection"
 
 #. EPUB reader display: Highlights {count}
 msgid "reader_epub_highlights_count"
@@ -946,9 +946,9 @@ msgstr "Search this EPUB"
 msgid "reader_epub_show_full_controls"
 msgstr "Show the full EPUB reader controls"
 
-#. EPUB reader display: Capture the current selection as an image (Alt+S)
+#. EPUB reader display: Capture the current selection as an image
 msgid "reader_epub_snapshot_tooltip"
-msgstr "Capture the current selection as an image (Alt+S)"
+msgstr "Capture the current selection as an image"
 
 #. EPUB reader display: You reached this EPUB's daily page limit. / Allowed today: up to page {allowed}. Target: page {target}.
 msgid "reader_epub_soft_limit_summary"
@@ -4375,7 +4375,7 @@ msgid "reader_default_annotation_color"
 msgstr "Default color"
 
 msgid "reader_default_annotation_color_help"
-msgstr "Choose the saved color for new highlights (Ctrl/Cmd+H). Other color choices do not change this default."
+msgstr "Choose the saved color for new highlights. Other color choices do not change this default."
 
 msgid "reader_bookshelf_sort_by"
 msgstr "Sort by:"
@@ -4876,8 +4876,14 @@ msgid "reader_bookshelf_queue_next"
 msgstr "Read next"
 
 #: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_queue_description"
+msgstr ""
+"Rotate through books. Read next opens the first book and moves it to the end of the queue. "
+"For example, with Biology 101 followed by Chemistry 101, Read next opens Biology 101 and puts Chemistry 101 first."
+
+#: frontend/pdf_bookshelf.py
 msgid "reader_bookshelf_queue_hint"
-msgstr "Drag to reorder. Read next opens the first book and moves it to the end."
+msgstr "Drag to reorder."
 
 #: frontend/pdf_bookshelf.py
 msgid "reader_bookshelf_queue_empty"
@@ -4894,6 +4900,85 @@ msgstr "Move book down"
 #: frontend/pdf_bookshelf.py
 msgid "reader_bookshelf_queue_unavailable"
 msgstr "This book's file is unavailable."
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan"
+msgstr "Reading plan"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan_description"
+msgstr ""
+"Study your planned books in order in Incremento sessions. "
+"For example, if Biology 101 is first and Chemistry 101 is second, the session can pick Biology 101 if it meets your session settings. "
+"Chemistry 101 becomes eligible only after you mark Biology 101 complete."
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan_open_next"
+msgstr "Open next book"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan_remove"
+msgstr "Remove"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan_missing"
+msgstr "Missing book"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan_unavailable"
+msgstr "This book is unavailable."
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan_complete"
+msgstr "Complete"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan_waiting"
+msgstr "Waiting for {title}"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan_next"
+msgstr "Next in plan"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan_progress"
+msgstr "{complete} of {total} books complete"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan_finished"
+msgstr "Reading plan complete."
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan_empty"
+msgstr "Select books on the shelf to add them to the plan."
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan_reopen"
+msgstr "Mark unfinished"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan_mark_complete"
+msgstr "Mark complete"
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan_changed"
+msgstr "The reading plan changed. Please try again."
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan_limit"
+msgstr "A reading plan can hold up to {count} books."
+
+#: frontend/pdf_bookshelf.py
+msgid "reader_bookshelf_plan_reorder_hint"
+msgstr "Drag rows or use the arrow buttons to reorder books."
+
+#: frontend/reading_plan_actions.py
+msgid "reader_plan_complete_saved"
+msgstr "Book marked complete in your reading plan."
+
+#: frontend/reading_plan_actions.py
+msgid "reader_plan_unfinished_saved"
+msgstr "Book marked unfinished in your reading plan."
 
 #: frontend/pdf_bookshelf.py
 msgid "reader_bookshelf_queue_changed"

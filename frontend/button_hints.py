@@ -31,12 +31,11 @@ def document_button_hints(config: dict, reader: str) -> dict[str, str]:
         from settings_dialog import resolved_runtime_shortcuts
 
     shortcuts = resolved_runtime_shortcuts(config.get("shortcuts") or {})
-    # Find also handles the reader's built-in shortcut inside the pane.
-    search_key = shortcuts["search_current_document"] or "Ctrl+F"
     specs = {
         "contents": ("reader_contents_hint", shortcuts["document_contents"]),
-        "search": ("reader_hover_find", search_key),
-        "extract": ("reader_epub_extract_tooltip", "Ctrl+1"),
+        "search": ("reader_hover_find", shortcuts["search_current_document"]),
+        "extract": ("reader_epub_extract_tooltip", shortcuts["reader_extract_field_1"]),
+        "highlight": ("reader_hover_mark_selection", shortcuts["reader_highlight_selection"]),
     }
     if reader == "pdf":
         specs.update({
@@ -47,19 +46,17 @@ def document_button_hints(config: dict, reader: str) -> dict[str, str]:
             "mark_read": ("reader_mark_read_to_here", shortcuts["pdf_mark_read"]),
             "bookmark": ("reader_bookmark_current", ""),
             "review_all": ("reader_review_all_tooltip", ""),
-            "highlight": ("reader_hover_mark_selection", "Alt+H"),
         })
     else:
         specs.update({
             "previous": ("reader_epub_previous_tooltip", ""),
             "next": ("reader_epub_next_tooltip", ""),
-            "zoom_out": ("reader_decrease_text_size", "Ctrl+-"),
-            "zoom_in": ("reader_increase_text_size", "Ctrl+="),
+            "zoom_out": ("reader_decrease_text_size", shortcuts["epub_text_smaller"]),
+            "zoom_in": ("reader_increase_text_size", shortcuts["epub_text_larger"]),
             "mark_read": ("reader_epub_read_to_here_tooltip", ""),
             "bookmark": ("reader_epub_bookmark_tooltip", ""),
             "review_all": ("reader_epub_review_all_tooltip", ""),
-            "highlight": ("reader_hover_mark_selection", "Alt+H"),
-            "snapshot": ("reader_hover_snapshot_selection", "Alt+S"),
+            "snapshot": ("reader_hover_snapshot_selection", shortcuts["epub_snapshot_selection"]),
         })
 
     hints = {}

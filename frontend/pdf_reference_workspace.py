@@ -75,7 +75,7 @@ def create_reference_view(parent, snapshot, state, handler, *, page_y=None, exce
     from .pdf_range_bridge import PdfRangeBridge
     nonce = state.nonce
     page._range_bridge = PdfRangeBridge(
-        lambda work, done: mw.taskman.run_in_background(work, done),
+        pdf_dock._submit_pdf_file_work,
         lambda value: page.runJavaScript('window.incrementoReceivePdfRange?.(' + json.dumps(value) + ');'),
         lambda profile, cid: state.is_current(get_active_profile(), nonce)
             and state.profile == profile and state.card_id == cid)
@@ -124,6 +124,8 @@ def create_reference_view(parent, snapshot, state, handler, *, page_y=None, exce
             'if(window.incrementoReferenceStart){window.incrementoReferenceStart(window._incReferencePending);'
             'window._incReferencePending=null;}')
     view.loadFinished.connect(loaded)
+    if full_reader:
+        pdf_dock.bind_pdf_view_shortcuts(view, page)
     url = QUrl(pdf_dock._DOCK_HTML)
     url.setQuery('reference=reader' if full_reader else 'reference=1')
     view.load(url)

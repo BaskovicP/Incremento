@@ -514,6 +514,14 @@ def test_bookshelf_order_diagnostics_redact_profile_names_and_ids(setting) -> No
     assert snapshot['settings'][setting] == {'redacted': True, 'kind': 'private_value', 'count': 2}
 
 
+def test_bookshelf_selected_list_diagnostics_redact_profile_names_and_ids() -> None:
+    setting = 'bookshelf_selected_list_by_profile'
+    snapshot = diagnostics.sanitize_config({setting: {
+        'Private Profile': 1771491223100, 'pdf_focus_mode': 'unlisted',
+    }}, {setting: {}})
+    assert snapshot['settings'][setting] == {'redacted': True, 'kind': 'private_value', 'count': 2}
+
+
 def test_search_provider_diagnostics_redact_private_values() -> None:
     for private in PRIVATE_VALUES:
         snapshot = diagnostics.sanitize_config({"web_search_engine": private})

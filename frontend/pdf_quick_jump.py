@@ -15,12 +15,10 @@ from aqt.qt import (
     QEvent,
     QHeaderView,
     QHBoxLayout,
-    QKeySequence,
     QLabel,
     QLineEdit,
     QPushButton,
     QRadioButton,
-    QShortcut,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -162,6 +160,10 @@ class _PdfQuickJumpDialog(QDialog):
         last_opened_writing_cid: int | None,
     ):
         super().__init__(parent)
+        try:
+            from .scoped_shortcuts import bind_scoped_shortcut
+        except ImportError:
+            from scoped_shortcuts import bind_scoped_shortcut
         self._addon_dir = addon_dir
         self._last_opened_pdf_cid = last_opened_pdf_cid
         self._last_opened_writing_cid = last_opened_writing_cid
@@ -220,14 +222,19 @@ class _PdfQuickJumpDialog(QDialog):
         layout.addWidget(self._table)
         layout.addSpacing(10)
 
-        for key, desc in [
-            ("Ctrl + F", t("reader_open_first_queue")),
-            ("Ctrl + R", t("reader_open_random_note")),
-            ("Ctrl + L", t("reader_open_last_note")),
-        ]:
-            lbl = QLabel(f"<b>{key}</b>: {desc}")
-            lbl.setStyleSheet("font-size: 13px; padding: 2px 0;")
-            layout.addWidget(lbl)
+        open_row = QHBoxLayout()
+        for action_id, label_key, callback in (
+            ("quick_open_first", "reader_open_first_queue", self._open_first),
+            ("quick_open_random", "reader_open_random_note", self._open_random),
+            ("quick_open_last", "reader_open_last_note", self._open_last),
+        ):
+            button = QPushButton(t(label_key))
+            button.setProperty("incrementoHoverActionId", action_id)
+            button.setAutoDefault(False)
+            qconnect(button.clicked, callback)
+            bind_scoped_shortcut(self, action_id, callback)
+            open_row.addWidget(button)
+        layout.addLayout(open_row)
         layout.addSpacing(6)
 
         self._preserve_history_cb = QCheckBox(
@@ -255,10 +262,6 @@ class _PdfQuickJumpDialog(QDialog):
         self._search.installEventFilter(self)
         qconnect(self._docs_radio.toggled, lambda checked: self._on_mode_toggled(checked))
         qconnect(self._writing_radio.toggled, lambda checked: self._on_mode_toggled(checked))
-
-        QShortcut(QKeySequence("Ctrl+F"), self).activated.connect(self._open_first)
-        QShortcut(QKeySequence("Ctrl+R"), self).activated.connect(self._open_random)
-        QShortcut(QKeySequence("Ctrl+L"), self).activated.connect(self._open_last)
 
         self._refresh("")
 

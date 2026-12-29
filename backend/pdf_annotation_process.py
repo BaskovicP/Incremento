@@ -55,6 +55,9 @@ def _decode_result(data, expected_reader):
         for key in ('changed', 'reader_changed', 'appearance_changed', 'retry_needed'):
             if type(result.get(key)) is not bool:
                 raise ValueError()
+        reader_matches_managed = result.get('reader_matches_managed', False)
+        if type(reader_matches_managed) is not bool:
+            raise ValueError()
         for key in ('conflicts', 'imported'):
             if type(result.get(key)) is not int or not 0 <= result[key] <= 10000:
                 raise ValueError()
@@ -63,6 +66,7 @@ def _decode_result(data, expected_reader):
         clean = {key: result[key] for key in ('reader_path', 'changed', 'reader_changed', 'appearance_changed',
             'retry_needed', 'conflicts', 'imported')}
         clean['source_path'] = result.get('source_path', '')
+        clean['reader_matches_managed'] = reader_matches_managed
         return clean, response.get('fingerprints', {})
     except (ValueError, KeyError, TypeError):
         raise PdfAnnotationSyncError('write_failed') from None

@@ -1848,6 +1848,10 @@ msgstr "本地文件"
 msgid "session_preview_scheduled"
 msgstr "已安排 {count} / {target} 张卡片。"
 
+#: frontend/learn_dialog.py
+msgid "session_preview_reading_plan_waiting"
+msgstr "在阅读计划中，《{title}》正在等待《{prerequisite}》完成。"
+
 msgid "session_preview_limited"
 msgstr "受当前可用卡片数量限制。"
 

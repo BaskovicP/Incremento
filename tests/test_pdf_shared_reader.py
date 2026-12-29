@@ -142,6 +142,26 @@ def test_side_navigation_keeps_independent_position_and_respects_the_limit(reade
     reader.bridge.handle('incremento_pdf_nav:8:2')
     assert (reader.state.page, reader.state.scroll_ratio) == (9, .6)
     assert reader.changed == []
+    from backend.pdf_manager import get_pdf_side_position
+    assert get_pdf_side_position(reader.service._ADDON_DIR, 'A', 7, 'book.pdf') is None
+
+
+def test_workspace_side_progress_rejects_stale_scroll_and_transient_find_jumps(reader):
+    from backend.pdf_manager import get_pdf_side_position
+
+    reader.bridge.owner.remember_reading_position = True
+    assert reader.bridge.handle('incremento_pdf_nav:7:9')
+    assert send(reader, 'incremento_pdf_scroll', {'cardId': 7, 'page': 9, 'scrollRatio': .6})
+    assert not send(reader, 'incremento_pdf_scroll', {'cardId': 7, 'page': 4, 'scrollRatio': .3})
+    assert reader.bridge.handle('incremento_pdf_nav:7:11:find')
+    assert send(reader, 'incremento_pdf_scroll', {'cardId': 7, 'page': 11, 'scrollRatio': .8})
+    reader.profile[0] = 'B'
+    assert not reader.bridge.handle('incremento_pdf_nav:7:12')
+
+    addon_dir = reader.service._ADDON_DIR
+    assert get_pdf_side_position(addon_dir, 'A', 7, 'book.pdf') == (9, .6)
+    assert get_pdf_side_position(addon_dir, 'B', 7, 'book.pdf') is None
+    assert get_pdf_side_position(addon_dir, 'A', 7, 'replacement.pdf') is None
 
 
 def test_side_bookmarks_are_shared_with_the_main_reader_and_other_profiles_are_untouched(reader):

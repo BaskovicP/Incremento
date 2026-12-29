@@ -11,6 +11,10 @@ from aqt.qt import (QAction, QBuffer, QButtonGroup, QColor, QColorDialog, QCombo
                     QToolBar, QToolButton, QVBoxLayout, QWidget, qconnect)
 from aqt.utils import showInfo
 try:
+    from .scoped_shortcuts import bind_scoped_action
+except ImportError:
+    from scoped_shortcuts import bind_scoped_action
+try:
     from ..backend.i18n import t
     from ..backend.annotation_notes import MAX_IMAGE_BYTES, MAX_IMAGE_EDGE, image_html, image_info, normalize_note, sanitize_note_html
     from ..backend.content_safety import normalize_external_http_url
@@ -577,27 +581,27 @@ class HighlightNoteDialog(QDialog):
         toolbar = QToolBar(self)
         toolbar.setAccessibleName(t('reader_note_formatting'))
         layout.addWidget(toolbar)
-        for name, symbol, shortcut, callback, checkable in (
-            ('bold', 'B', 'Ctrl+B', lambda checked: self._format('bold', checked), True),
-            ('italic', 'I', 'Ctrl+I', lambda checked: self._format('italic', checked), True),
-            ('underline', 'U', 'Ctrl+U', lambda checked: self._format('underline', checked), True),
-            ('strike', 'S', '', lambda checked: self._format('strike', checked), True),
-            ('color', 'A▾', '', self._choose_color, False),
-            ('math', '∑', 'Ctrl+M, M', self._insert_math, False),
-            ('link', '🔗', 'Ctrl+K', self._edit_link, False),
-            ('bullets', '•', '', lambda _checked: self._list(False), False),
-            ('numbers', '1.', '', lambda _checked: self._list(True), False),
-            ('clear', 'Tx', '', self._clear_formatting, False),
-            ('undo', '↶', '', self._editor.undo, False),
-            ('redo', '↷', '', self._editor.redo, False),
+        for name, symbol, configurable, callback, checkable in (
+            ('bold', 'B', True, lambda checked: self._format('bold', checked), True),
+            ('italic', 'I', True, lambda checked: self._format('italic', checked), True),
+            ('underline', 'U', True, lambda checked: self._format('underline', checked), True),
+            ('strike', 'S', False, lambda checked: self._format('strike', checked), True),
+            ('color', 'A▾', False, self._choose_color, False),
+            ('math', '∑', True, self._insert_math, False),
+            ('link', '🔗', True, self._edit_link, False),
+            ('bullets', '•', False, lambda _checked: self._list(False), False),
+            ('numbers', '1.', False, lambda _checked: self._list(True), False),
+            ('clear', 'Tx', False, self._clear_formatting, False),
+            ('undo', '↶', False, self._editor.undo, False),
+            ('redo', '↷', False, self._editor.redo, False),
         ):
             action = QAction(symbol, self)
             action.setObjectName('annotation-note-' + name)
             action.setCheckable(checkable)
             label = t('reader_note_' + name)
             action.setToolTip(label)
-            if shortcut:
-                action.setShortcut(QKeySequence(shortcut))
+            if configurable:
+                bind_scoped_action(self, "highlight_note_" + name, action)
                 action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
                 self.addAction(action)
             qconnect(action.triggered, callback)

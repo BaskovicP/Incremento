@@ -551,10 +551,12 @@ class McpWorkflows(McpOperations):
     def _preview_session(self, col, count=None, anki_query=""):
         try:
             from .scheduler_config import _config_from_dialog_dict, configured_day_end_time
+            from .reading_plan import reading_plan_from_config
             from .session_selection import select_session_cards
             from .topic_scheduler import resolve_topic_card_classifier
         except ImportError:
             from scheduler_config import _config_from_dialog_dict, configured_day_end_time
+            from reading_plan import reading_plan_from_config
             from session_selection import select_session_cards
             from topic_scheduler import resolve_topic_card_classifier
         cfg = _config_from_dialog_dict(self.config.get("dialog", {}))
@@ -567,7 +569,8 @@ class McpWorkflows(McpOperations):
             cfg.topics_filter = f"({cfg.topics_filter}) ({anki_query})" if cfg.topics_filter else anki_query
             cfg.items_filter = f"({cfg.items_filter}) ({anki_query})" if cfg.items_filter else anki_query
         result = select_session_cards(cfg, self.addon_dir, col=col, profile=self.profile,
-                                      topic_classifier=resolve_topic_card_classifier(self.config))
+                                      topic_classifier=resolve_topic_card_classifier(self.config),
+                                      reading_plan=reading_plan_from_config(self.config, self.profile))
         cards = [{"card_id": str(cid), "title": self._card(col, str(cid))["title"],
                   "selection": result.picked_meta.get(cid, {}), "reason": "Selected by the current Incremento scheduler and supplied search filter"}
                  for cid in result.selected_ids]

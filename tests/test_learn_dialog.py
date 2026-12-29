@@ -341,7 +341,8 @@ def test_500_card_target_shows_only_20_selected_cards_in_summary_and_heatmap(mon
 
     assert calls == [(500, {'col': collection, 'profile': 'PreviewProfile',
                             'branch_scope': {'root_card_id': 1, 'card_ids': [1, 2]},
-                            'topic_classifier': 'classifier', 'session_deck_name': 'Incremento Session'})]
+                            'topic_classifier': 'classifier', 'session_deck_name': 'Incremento Session',
+                            'reading_plan': _MOD.reading_plan_from_config({}, 'PreviewProfile')})]
     assert '20 / 500' in labels['_expected_counts_lbl']
     assert 'Limited by current availability' in labels['_expected_counts_lbl']
     assert [items[(0, col)] for col in range(1, 5)] == ['0', '7', '13', '20']
@@ -359,6 +360,34 @@ def test_available_mix_renders_empty_single_and_full_sessions(monkeypatch, selec
     assert f'{selected_count} / 500' in labels['_expected_counts_lbl']
     assert ('Limited by current availability' in labels['_expected_counts_lbl']) == (selected_count < 500)
     assert [items[(0, col)] for col in range(1, 5)] == ['0', '0', str(selected_count), str(selected_count)]
+
+
+def test_available_mix_explains_the_next_books_prerequisite(monkeypatch):
+    dialog, labels, _items, _rows, requests, _starts = _availability_preview_dialog(monkeypatch)
+    config = {'bookshelf_reading_plan_by_profile': {'PreviewProfile': {'order': [11, 12]}}}
+    monkeypatch.setattr(_MOD, 'load_addon_config', lambda *_args: config)
+    books = {11: {'Title': '<b>First book</b>'}, 12: {'Title': 'Second book'}}
+    collection = SimpleNamespace(get_card=lambda cid: SimpleNamespace(note=lambda: books[cid]))
+    monkeypatch.setattr(_MOD.mw, 'col', collection)
+
+    def select(_cfg, _addon_dir, **kwargs):
+        assert kwargs['reading_plan'].order == (11, 12)
+        return SimpleNamespace(
+            selected_ids=[11],
+            picked_meta={11: {'card_type': 'pdf'}},
+            stats=SimpleNamespace(session={}, session_time={}),
+            picker_snapshot=None,
+            reading_plan_pending=(11, 12),
+        )
+
+    monkeypatch.setattr(_MOD, 'select_session_cards', select)
+    dialog._refresh_available_mix()
+    request = requests[0]
+    request['success'](request['op'](collection))
+
+    assert labels['_expected_counts_lbl'].endswith(
+        'Second book is waiting for First book in the reading plan.'
+    )
 
 
 def test_available_heatmap_keeps_document_items_out_of_document_topic_column(monkeypatch):

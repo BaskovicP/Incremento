@@ -194,9 +194,18 @@ _PREPARE_PAGE = """async imageWaitMs => {
     if (scrollY + innerHeight >= document.documentElement.scrollHeight) break;
   }
   window.scrollTo(0, 0);
-  await Promise.race([Promise.all([document.fonts.ready,
-    ...Array.from(document.images, img => img.decode().catch(() => {}))]),
-    new Promise(resolve => setTimeout(resolve, Math.max(0, imageWaitMs - (performance.now() - start))))]);
+  const deadline = start + imageWaitMs;
+  const loadImage = img => img.decode().catch(() => {
+    const picture = img.parentElement?.localName === 'picture' ? img.parentElement : null;
+    if (performance.now() >= deadline || !img.complete || img.naturalWidth ||
+        !img.getAttribute('src') || img.currentSrc === img.src || (!picture && !img.srcset)) return;
+    // Chromium does not try the plain img URL when a selected source fails.
+    picture?.querySelectorAll(':scope > source[srcset]').forEach(source => source.removeAttribute('srcset'));
+    img.removeAttribute('srcset');
+    return img.decode().catch(() => {});
+  });
+  await Promise.race([Promise.all([document.fonts.ready, ...Array.from(document.images, loadImage)]),
+    new Promise(resolve => setTimeout(resolve, Math.max(0, deadline - performance.now())))]);
 }"""
 
 

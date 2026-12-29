@@ -29,7 +29,7 @@ def test_disabling_hover_help_removes_document_button_hints(reader):
     assert button_hints.document_button_hints({"button_hover_help": False}, reader) == {}
 
 
-def test_epub_hints_display_the_fixed_editor_transfer_key(monkeypatch):
+def test_epub_hints_display_the_default_editor_transfer_key(monkeypatch):
     monkeypatch.setattr(button_hints, "QKeySequence", QKeySequence)
     config = {"shortcuts": {"extract_card": "Alt+9", "pdf_next_page": "Alt+N"}}
 
@@ -38,6 +38,17 @@ def test_epub_hints_display_the_fixed_editor_transfer_key(monkeypatch):
     native_key = QKeySequence("Ctrl+1").toString(QKeySequence.SequenceFormat.NativeText)
     assert hints["extract"] == f"Extract the current selection into the first Add Card field ({native_key})"
     assert hints["next"] == "Next page or next section"
+
+
+def test_reader_hints_display_the_changed_transfer_key_and_omit_a_disabled_key(monkeypatch):
+    monkeypatch.setattr(button_hints, "QKeySequence", QKeySequence)
+    config = {"shortcuts": {"reader_extract_field_1": "Alt+9", "reader_highlight_selection": ""}}
+
+    hints = button_hints.document_button_hints(config, "epub")
+
+    native_key = QKeySequence("Alt+9").toString(QKeySequence.SequenceFormat.NativeText)
+    assert hints["extract"] == f"Extract the current selection into the first Add Card field ({native_key})"
+    assert hints["highlight"] == "Annotate selected text using the current style and color"
 
 
 def test_native_hover_help_uses_live_shortcuts_only_on_incremento_controls():

@@ -124,14 +124,37 @@ def test_visible_document_progress_does_not_open_or_query_other_books(library):
     assert profiles == []
 
 
+def test_refresh_reuses_metadata_and_reads_replaced_files(library):
+    collection, _, reads, root = library
+    addon_dir, profile = str(root), "Synthetic"
+
+    def totals():
+        rows = documents.document_progress_from_collection(collection, addon_dir, profile, card_ids=[1, 2])
+        return [row["total"] for row in rows]
+
+    assert totals() == totals() == [100, 4]
+    assert len(reads) == 1
+    pdf = paths.get_pdf_dir(addon_dir, profile) / "book.pdf"
+    replacement = pdf.with_suffix(".tmp")
+    replacement.write_bytes(pdf.read_bytes())
+    replacement.replace(pdf)
+    metadata = paths.get_epub_extract_root(addon_dir, profile) / "book.epub" / "metadata.json"
+    replacement = metadata.with_suffix(".tmp")
+    replacement.write_text(json.dumps({"sections": [{"text": "x" * 1500}] * 6}))
+    replacement.replace(metadata)
+
+    assert totals() == [100, 6]
+    assert len(reads) == 2
+
+
 def test_epub_metadata_budget_and_path_containment(tmp_path):
     root = paths.get_epub_extract_root(str(tmp_path), "Synthetic")
     folder = root / "book.epub"
     folder.mkdir(parents=True)
     (folder / "metadata.json").write_text('{"sections": []}')
-    assert documents._epub_metadata(str(tmp_path), "Synthetic", "../book.epub") is None
+    assert documents._epub_file_lengths(str(tmp_path), "Synthetic", "../book.epub") == ()
     (folder / "metadata.json").write_bytes(b" " * (documents.MAX_METADATA_BYTES + 1))
-    assert documents._epub_metadata(str(tmp_path), "Synthetic", "book.epub") is None
+    assert documents._epub_file_lengths(str(tmp_path), "Synthetic", "book.epub") == ()
 
 
 def test_one_malformed_document_does_not_hide_the_rest_of_the_library(library):

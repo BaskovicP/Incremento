@@ -225,7 +225,7 @@
   "study_resources": "Study resources",
   "study_link_recording": "Link recording…",
   "reader_default_annotation_color": "Default color",
-  "reader_default_annotation_color_help": "Choose the saved color for new highlights (Ctrl/Cmd+H). Other color choices do not change this default.",
+  "reader_default_annotation_color_help": "Choose the saved color for new highlights. Other color choices do not change this default.",
   "reader_annotation_style": "Style",
   "reader_annotation_appearance": "Annotation appearance",
   "reader_annotation_style_help": "Choose a style and color, then mark selected text.",

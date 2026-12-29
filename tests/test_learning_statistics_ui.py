@@ -160,3 +160,41 @@ def test_deck_browser_updates_once_then_reloads_on_the_next_external_render(monk
     cache.get(window, "Other", "04:00")
     assert not pending[1][1]()  # A profile change invalidates pending delivery.
     assert cache.loading
+
+
+def test_daily_tag_chart_is_read_in_background_and_delivered_only_to_current_dialog(monkeypatch):
+    pending, reads, delivered = [], [], []
+
+    class Query:
+        def __init__(self, **options):
+            pending.append(options)
+
+        def failure(self, _callback):
+            return self
+
+        def run_in_background(self):
+            pass
+
+    monkeypatch.setitem(sys.modules, "aqt.operations", SimpleNamespace(QueryOp=Query))
+    monkeypatch.setattr(learning_stats, "mw", SimpleNamespace(col=object()))
+    monkeypatch.setattr(learning_stats, "_active_profile", lambda: "Test")
+    monkeypatch.setattr(learning_stats, "resolve_topic_card_classifier", lambda: "classifier")
+    monkeypatch.setattr(learning_stats, "daily_learning_outcomes_from_collection", lambda *a, **k: {"cards": 1})
+
+    def tags(col, cutoff, *, classifier):
+        reads.append((col, cutoff, classifier))
+        return {"counts": {"topics": {"book": 2}}}
+
+    monkeypatch.setattr(learning_stats, "daily_tag_breakdown_from_collection", tags)
+    for valid in (False, True):
+        learning_stats.request_daily_learning_outcomes(
+            object(), "Test", "05:30", delivered.append,
+            is_current=lambda: valid, on_tags=delivered.append,
+        )
+        assert not delivered
+        request = pending.pop()
+        assert reads == []
+        result = request["op"]("operation collection")
+        assert reads.pop() == ("operation collection", "05:30", "classifier")
+        request["success"](result)
+    assert delivered == [{"counts": {"topics": {"book": 2}}}, {"cards": 1}]

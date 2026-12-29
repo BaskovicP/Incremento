@@ -35,6 +35,7 @@ from aqt.qt import (
     QKeySequence,
     QTextBrowser,
     QTimer,
+    QWindow,
     Qt,
     QVBoxLayout,
     qconnect,
@@ -92,6 +93,7 @@ from .backend.reading_queue import (
     reading_queue_candidates,
     rotate_reading_queue,
 )
+from .backend.reading_plan import reading_plan_from_config
 from .backend.local_file_manager import LOCAL_FILE_NOTE_TYPE, add_local_file_card
 from .backend.note_metadata import (
     INCREMENTO_HIDDEN_FIELDS,
@@ -221,6 +223,7 @@ from .frontend import browser_quick_tags as _browser_quick_tags_mod
 from .frontend.extract_batch_dialog import ExtractBatchDialog
 from .frontend import browser_priority_toolbar as _browser_priority_toolbar_mod
 from .backend import review_time_tracker as _review_time_mod
+from .backend.study_focus import study_clock as _study_clock
 from .backend.learning_leech import LearningLeechTracker
 from .backend import anki_compat as _anki_compat
 from .backend import reconciliation as _reconciliation_mod
@@ -274,9 +277,11 @@ from .backend.session import (
 from .frontend.session_launcher import learnFunction
 from .frontend.settings_dialog import (
     IncrementoSettingsDialog,
+    default_shortcuts,
     localized_shortcut_action_specs,
     resolved_runtime_shortcuts,
 )
+from .frontend.scoped_shortcuts import apply_scoped_shortcuts, dispatch_scoped_shortcut
 from .frontend.command_palette import (
     build_palette_commands,
     create_command_palette_dialog,
@@ -490,6 +495,7 @@ def _apply_shortcuts_from_config() -> None:
     user_shortcuts = cfg.get("shortcuts") or {}
     _runtime_shortcuts = resolved_runtime_shortcuts(user_shortcuts)
     configure_button_hover_help(cfg.get("button_hover_help", True), _runtime_shortcuts)
+    apply_scoped_shortcuts(_runtime_shortcuts, default_shortcuts())
 
     for action_id, action_targets in _shortcut_actions.items():
         shortcut_text = _runtime_shortcuts.get(action_id, "")
@@ -509,6 +515,11 @@ def _event_matches_shortcut_text(event, shortcut_text: str) -> bool:
     sequence = shortcut_text.strip()
     if not sequence:
         return False
+    qt_sequence = QKeySequence(sequence)
+    if qt_sequence.count() != 1:
+        return False
+    if QKeySequence(event.keyCombination()) == qt_sequence:
+        return True
     primary = sequence.split(",", 1)[0].strip()
     if not primary:
         return False
@@ -612,7 +623,8 @@ def _open_command_palette() -> None:
     cfg = _load_addon_config(mw.addonManager, __name__)
     runtime_shortcuts = resolved_runtime_shortcuts(cfg.get("shortcuts") or {})
     commands = build_palette_commands(
-        [spec for spec in localized_shortcut_action_specs() if spec.get("id") != "command_palette"],
+        [spec for spec in localized_shortcut_action_specs()
+         if spec["id"] != "command_palette" and not spec.get("scope")],
         _shortcut_actions,
         runtime_shortcuts,
         invoke=_invoke_shortcut_action,
@@ -679,6 +691,11 @@ class _ConfiguredShortcutFilter(QObject):
                 QEvent.Type.ShortcutOverride,
                 QEvent.Type.KeyPress,
             ):
+                return False
+
+            if dispatch_scoped_shortcut(event):
+                return True
+            if QApplication.activeModalWidget() is not None:
                 return False
 
             for action_id in tuple(_shortcut_actions.keys()):
@@ -764,6 +781,7 @@ _topic_review_actions = TopicReviewActions(
     _reviewer_topic_card,
     _paths.get_active_profile,
     lambda: _configured_topic_done_tag(_load_addon_config(mw.addonManager, __name__)),
+    get_reading_plan=lambda profile: reading_plan_from_config(_load_addon_config(mw.addonManager, __name__), profile),
 )
 
 
@@ -2774,6 +2792,50 @@ def _register_document_link_hooks():
 
 
 _register_document_link_hooks()
+
+
+def _register_study_focus() -> None:
+    app = QApplication.instance()
+    if app is None:
+        _study_clock.set_focused(False)
+        return
+
+    def update_focus(*_args) -> None:
+        window = app.focusWindow()
+        _study_clock.set_focused(
+            app.applicationState() == Qt.ApplicationState.ApplicationActive
+            and window is not None
+            and window.visibility() not in (QWindow.Visibility.Hidden, QWindow.Visibility.Minimized)
+        )
+
+    visibility_connection = None
+
+    def watch_window(window) -> None:
+        nonlocal visibility_connection
+        if visibility_connection is not None:
+            QObject.disconnect(visibility_connection)
+        # A window can hide or minimize before Qt changes the focus window.
+        visibility_connection = window.visibilityChanged.connect(update_focus) if window is not None else None
+        update_focus()
+
+    previous_disconnect = getattr(app, "_incremento_disconnect_study_focus", None)
+    if previous_disconnect is not None:
+        previous_disconnect()
+    connections = (
+        app.applicationStateChanged.connect(update_focus),
+        app.focusWindowChanged.connect(watch_window),
+    )
+
+    def disconnect() -> None:
+        for connection in (*connections, visibility_connection):
+            if connection is not None:
+                QObject.disconnect(connection)
+
+    app._incremento_disconnect_study_focus = disconnect
+    watch_window(app.focusWindow())
+
+
+_register_study_focus()
 
 gui_hooks.add_cards_did_add_note.append(_pdf_dock_mod.on_add_cards_did_add_note)
 gui_hooks.add_cards_did_add_note.append(_epub_dock_mod.on_add_cards_did_add_note)
@@ -7353,6 +7415,7 @@ def openSettingsFunction() -> None:
     latest_reader_config = _load_addon_config(mw.addonManager, __name__)
     for reader_preference in ('pdf_toolbar_by_profile', 'pdf_controls_collapsed_by_profile', 'epub_controls_collapsed_by_profile',
                               'bookshelf_sort_by_profile', 'bookshelf_list_order_by_profile',
+                              'bookshelf_selected_list_by_profile',
                               'bookshelf_reading_queue_by_profile',
                               'study_layout_by_profile', 'workspace_layouts', 'workspace_last_sessions',
                               'reader_default_highlight_color_by_profile', 'pdf_link_preview_size_by_profile'):
@@ -7718,6 +7781,7 @@ def _build_incremento_menu() -> None:
         lambda _checked=False: _show_incremento_onboarding(force=True),
     )
     _menu.addAction(_gettingStartedAction)
+    _register_shortcut_action("getting_started", _gettingStartedAction)
 
     _menu.addSeparator()
 
@@ -7753,11 +7817,13 @@ def _build_incremento_menu() -> None:
     _addWebpageDocumentAction.setProperty("incremento_translation_key", "imports_webpage_document")
     qconnect(_addWebpageDocumentAction.triggered, addWebpageDocumentFunction)
     _addContentMenu.addAction(_addWebpageDocumentAction)
+    _register_shortcut_action("add_webpage_document", _addWebpageDocumentAction)
 
     _exportMarkdownDocumentAction = QAction(_t("imports_export_document"), mw)
     _exportMarkdownDocumentAction.setProperty("incremento_translation_key", "imports_export_document")
     qconnect(_exportMarkdownDocumentAction.triggered, _epub_dock_mod.export_current_markdown_document)
     _menu.addAction(_exportMarkdownDocumentAction)
+    _register_shortcut_action("export_markdown_document", _exportMarkdownDocumentAction)
 
     _addWebpageAction = QAction(_t("root_menu_webpage_to_pdf"), mw)
     _addWebpageAction.setProperty("incremento_translation_key", "root_menu_webpage_to_pdf")
@@ -7769,6 +7835,7 @@ def _build_incremento_menu() -> None:
     _addAudioAction.setProperty("incremento_translation_key", "root_menu_add_audio")
     qconnect(_addAudioAction.triggered, addAudioFunction)
     _addContentMenu.addAction(_addAudioAction)
+    _register_shortcut_action("add_audio", _addAudioAction)
 
     _addVideoAction = QAction(_t("root_menu_add_video"), mw)
     _addVideoAction.setProperty("incremento_translation_key", "root_menu_add_video")
@@ -7801,6 +7868,7 @@ def _build_incremento_menu() -> None:
         lambda _checked=False: _download_current_reviewer_video_locally(),
     )
     _menu.addAction(_downloadCurrentVideoAction)
+    _register_shortcut_action("download_current_video", _downloadCurrentVideoAction)
 
     _configureCurrentVideoCaptionsAction = QAction(_t("root_menu_configure_captions"), mw)
     # Qt can merge “Configure…” into Anki’s Preferences on macOS.
@@ -7811,6 +7879,7 @@ def _build_incremento_menu() -> None:
         lambda _checked=False: _configure_current_reviewer_video_captions(),
     )
     _menu.addAction(_configureCurrentVideoCaptionsAction)
+    _register_shortcut_action("configure_current_video_captions", _configureCurrentVideoCaptionsAction)
 
     _knowledgeTreeAction = QAction(_t("root_menu_open_knowledge_tree"), mw)
     _knowledgeTreeAction.setProperty("incremento_translation_key", "root_menu_open_knowledge_tree")
@@ -7943,6 +8012,7 @@ def _build_incremento_menu() -> None:
     reference_action = QAction(_t("reader_reference_pin"), mw)
     qconnect(reference_action.triggered, lambda: _document_link_ui_mod.choose_reference(owner=_pdf_dock_mod._pdf_dock))
     _menu.addAction(reference_action)
+    _register_shortcut_action("pin_reference", reference_action)
 
     _searchCurrentAction = QAction(_t("root_menu_find_current_document"), mw)
     _searchCurrentAction.setProperty("incremento_translation_key", "root_menu_find_current_document")
@@ -7966,6 +8036,7 @@ def _build_incremento_menu() -> None:
     _mcpConnectionsAction.setProperty("incremento_translation_key", "mcp_connections_title")
     qconnect(_mcpConnectionsAction.triggered, _open_mcp_connections)
     _menu.addAction(_mcpConnectionsAction)
+    _register_shortcut_action("mcp_connections", _mcpConnectionsAction)
 
     _menu.addSeparator()
 
@@ -7973,6 +8044,7 @@ def _build_incremento_menu() -> None:
     _supportBundleAction.setProperty("incremento_translation_key", "root_menu_export_support_bundle")
     qconnect(_supportBundleAction.triggered, exportSupportBundleFunction)
     _menu.addAction(_supportBundleAction)
+    _register_shortcut_action("export_support_bundle", _supportBundleAction)
 
     _exportAction = QAction(_t("root_menu_export_full_backup"), mw)
     _exportAction.setProperty("incremento_translation_key", "root_menu_export_full_backup")
@@ -7984,6 +8056,7 @@ def _build_incremento_menu() -> None:
     _restoreAction.setProperty("incremento_translation_key", "root_menu_restore_full_backup")
     qconnect(_restoreAction.triggered, restoreFullBackupFunction)
     _menu.addAction(_restoreAction)
+    _register_shortcut_action("restore_full_backup", _restoreAction)
 
     _autoBackupAction = QAction(_t("root_menu_configure_auto_backups"), mw)
     # Qt can merge “Configure…” into Anki’s Preferences on macOS.
@@ -7991,6 +8064,7 @@ def _build_incremento_menu() -> None:
     _autoBackupAction.setProperty("incremento_translation_key", "root_menu_configure_auto_backups")
     qconnect(_autoBackupAction.triggered, configureAutomaticBackupsFunction)
     _menu.addAction(_autoBackupAction)
+    _register_shortcut_action("configure_auto_backups", _autoBackupAction)
 
     _apply_shortcuts_from_config()
     _ensure_settings_menu_action()

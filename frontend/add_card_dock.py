@@ -3106,8 +3106,13 @@ def _install_embedded_add_dialog_hooks(dlg) -> None:
                 dlg.addHistory(note)
                 tooltip(tr.importing_cards_added(count=changes.count), period=500)
                 av_player.stop_and_clear_queue()
-                dlg._load_new_note(sticky_fields_from=note)
-                gui_hooks.add_cards_did_add_note(note)
+                try:
+                    gui_hooks.add_cards_did_add_note(note)
+                finally:
+                    # Extraction may add provenance fields to the note type.
+                    # Initialize the next editor from the finalized schema.
+                    dlg._load_new_note(sticky_fields_from=note)
+                    _carry_auto_extract_tag_keys_after_add(note)
                 refresh_reviewer_extract_source(getattr(getattr(mw, "reviewer", None), "card", None))
 
             mark_reviewer_extract_note_added(pending_extract_options())

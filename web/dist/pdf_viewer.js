@@ -8640,15 +8640,21 @@
       }
       return memoryPressure;
     };
-    const pause = () => {
+    const pause = (requestedPage = null) => {
+      var _a;
       ++generation;
       active = false;
       if (timer !== null) cancel(timer);
       timer = null;
       pending = [];
-      try {
-        warming == null ? void 0 : warming.cancel();
-      } catch (_) {
+      if (warming) {
+        warming.requested = warming.number === requestedPage;
+        if (!warming.requested) {
+          try {
+            (_a = warming.task) == null ? void 0 : _a.cancel();
+          } catch (_) {
+          }
+        }
       }
     };
     const enqueue = () => {
@@ -8665,9 +8671,12 @@
         busy = true;
         let page, canvas;
         const preparation = {};
+        const job = { number, task: null, requested: false };
+        warming = job;
+        const stillUseful = () => !closed && (job.requested || token === generation && active);
         try {
           page = await doc.getPage(number);
-          if (token !== generation || !active || closed) return;
+          if (!stillUseful()) return;
           retainPdfPage(page, preparation);
           if (typeof page.render === "function") {
             const base = page.getViewport({ scale: 1 });
@@ -8675,10 +8684,10 @@
             canvas = createCanvas();
             canvas.width = Math.max(1, Math.ceil(viewport.width));
             canvas.height = Math.max(1, Math.ceil(viewport.height));
-            warming = page.render({ canvasContext: canvas.getContext("2d"), viewport });
-            await warming.promise;
+            job.task = page.render({ canvasContext: canvas.getContext("2d"), viewport });
+            await job.task.promise;
           } else await ((_a = page.getOperatorList) == null ? void 0 : _a.call(page));
-          if (token === generation && active && !closed) {
+          if (stillUseful()) {
             retainPdfPage(page, owner);
             held.set(number, page);
             if (trim()) pending = [];
@@ -8897,7 +8906,7 @@
       var _a, _b, _c, _d;
       const doc = pdfDocRef.current;
       if (!doc) return;
-      (_a = pageWindowRef.current) == null ? void 0 : _a.pause();
+      (_a = pageWindowRef.current) == null ? void 0 : _a.pause(num);
       const sequence = ++renderSequenceRef.current;
       (_b = snapshotTaskRef.current) == null ? void 0 : _b.cancel();
       pendingRenderRef.current = {
@@ -9102,7 +9111,7 @@
         }
         pdfDocRef.current = doc;
         pageWindowRef.current = createPdfPageWindow(doc, {
-          schedule: (callback) => setTimeout(callback, 150),
+          schedule: (callback) => setTimeout(callback, 45),
           cancel: clearTimeout
         });
         pageWindowRef.current.setVisible(!((_b2 = window.document) == null ? void 0 : _b2.hidden));
@@ -9509,7 +9518,7 @@
   const study_resources$2 = "Study resources";
   const study_link_recording$2 = "Link recording…";
   const reader_default_annotation_color$2 = "Default color";
-  const reader_default_annotation_color_help$2 = "Choose the saved color for new highlights (Ctrl/Cmd+H). Other color choices do not change this default.";
+  const reader_default_annotation_color_help$2 = "Choose the saved color for new highlights. Other color choices do not change this default.";
   const reader_annotation_style$2 = "Style";
   const reader_annotation_appearance$2 = "Annotation appearance";
   const reader_annotation_style_help$2 = "Choose a style and color, then mark selected text.";
@@ -10057,7 +10066,7 @@
   const study_resources$1 = "Materijali za učenje";
   const study_link_recording$1 = "Poveži snimku…";
   const reader_default_annotation_color$1 = "Zadana boja";
-  const reader_default_annotation_color_help$1 = "Odaberite spremljenu boju za nova označavanja (Ctrl/Cmd+H). Odabir drugih boja ne mijenja ovu zadanu boju.";
+  const reader_default_annotation_color_help$1 = "Odaberite spremljenu boju za nova označavanja. Odabir drugih boja ne mijenja ovu zadanu boju.";
   const reader_annotation_style$1 = "Stil";
   const reader_annotation_appearance$1 = "Izgled oznake";
   const reader_annotation_style_help$1 = "Odaberite stil i boju, zatim označite odabrani tekst.";
@@ -10603,7 +10612,7 @@
   const study_resources = "学习资源";
   const study_link_recording = "关联录音或视频…";
   const reader_default_annotation_color = "默认颜色";
-  const reader_default_annotation_color_help = "选择新高亮的默认颜色（Ctrl/Cmd+H）。选择其他颜色不会更改此默认值。";
+  const reader_default_annotation_color_help = "选择新高亮的默认颜色。选择其他颜色不会更改此默认值。";
   const reader_annotation_style = "样式";
   const reader_annotation_appearance = "标注外观";
   const reader_annotation_style_help = "选择样式和颜色，然后标记所选文字。";
@@ -11487,8 +11496,12 @@
     var _a;
     const selection = (_a = window2 == null ? void 0 : window2.getSelection) == null ? void 0 : _a.call(window2);
     if (!selection || !range) return false;
-    selection.removeAllRanges();
-    selection.addRange(range);
+    if (typeof selection.setBaseAndExtent === "function") {
+      selection.setBaseAndExtent(range.startContainer, range.startOffset, range.endContainer, range.endOffset);
+    } else {
+      selection.removeAllRanges();
+      selection.addRange(range);
+    }
     return true;
   }
   function caretVisualPoint(document2, caret) {
@@ -11525,15 +11538,18 @@
   }
   function mergedTextRows(rects) {
     const rows = [];
+    let candidates = [];
     for (const rect of rects.sort((a, b) => a.top - b.top || a.left - b.left)) {
-      const row = rows.find((candidate) => {
+      candidates = candidates.filter((row2) => row2.bottom > rect.top);
+      const row = candidates.find((candidate) => {
         const overlap = Math.min(candidate.bottom, rect.bottom) - Math.max(candidate.top, rect.top);
         const minHeight = Math.min(candidate.height, rect.height);
         const horizontalGap = Math.max(0, rect.left - candidate.right, candidate.left - rect.right);
         return overlap >= minHeight * 0.45 && horizontalGap <= Math.max(candidate.height, rect.height) * 4;
       });
       if (!row) {
-        rows.push({ ...rect });
+        rows.push(rect);
+        candidates.push(rect);
         continue;
       }
       row.top = Math.min(row.top, rect.top);
@@ -11544,25 +11560,25 @@
     }
     return rows;
   }
-  function collectTextRowRects(document2, root) {
+  function collectTextRowRects(document2, root, left = 0, top = 0) {
     var _a, _b, _c, _d;
     if (!document2 || !root || typeof document2.createTreeWalker !== "function") return [];
     const rows = [];
     try {
       const showText = ((_b = (_a = document2.defaultView) == null ? void 0 : _a.NodeFilter) == null ? void 0 : _b.SHOW_TEXT) ?? 4;
       const walker = document2.createTreeWalker(root, showText);
+      const range = document2.createRange();
       while (walker.nextNode() && rows.length < 4e3) {
         const node = walker.currentNode;
         if (!((_c = node == null ? void 0 : node.nodeValue) == null ? void 0 : _c.length)) continue;
-        const range = document2.createRange();
         range.selectNodeContents(node);
-        for (const rect of Array.from(((_d = range.getClientRects) == null ? void 0 : _d.call(range)) || [])) {
+        for (const rect of ((_d = range.getClientRects) == null ? void 0 : _d.call(range)) || []) {
           if (!rect || !(Number(rect.height) > 0) || !(Number(rect.width) >= 0)) continue;
           rows.push({
-            top: Number(rect.top),
-            bottom: Number(rect.bottom),
-            left: Number(rect.left),
-            right: Number(rect.right),
+            top: Number(rect.top) - top,
+            bottom: Number(rect.bottom) - top,
+            left: Number(rect.left) - left,
+            right: Number(rect.right) - left,
             height: Number(rect.height)
           });
         }
@@ -11571,6 +11587,31 @@
       return [];
     }
     return mergedTextRows(rows);
+  }
+  function createPdfSelectionRows(textLayer, { document: document2 = globalThis.document, window: window2 = globalThis.window } = {}) {
+    let rows = null, width, height;
+    const invalidate = () => {
+      rows = null;
+    };
+    const observer = typeof window2.MutationObserver === "function" ? new window2.MutationObserver(invalidate) : null;
+    observer == null ? void 0 : observer.observe(textLayer, { childList: true, subtree: true, characterData: true });
+    return {
+      read() {
+        var _a;
+        if (observer == null ? void 0 : observer.takeRecords().length) invalidate();
+        const { left = 0, top = 0, width: nextWidth, height: nextHeight } = ((_a = textLayer.getBoundingClientRect) == null ? void 0 : _a.call(textLayer)) || {};
+        if (!rows || width !== nextWidth || height !== nextHeight) {
+          rows = collectTextRowRects(document2, textLayer, left, top);
+          width = nextWidth;
+          height = nextHeight;
+        }
+        return { rows, left, top };
+      },
+      dispose() {
+        observer == null ? void 0 : observer.disconnect();
+        invalidate();
+      }
+    };
   }
   function nearestTextRow(rows, x, y) {
     let nearest = null;
@@ -11624,26 +11665,33 @@
     candidates.sort((a, b) => a.distance - b.distance);
     return ((_a = candidates[0]) == null ? void 0 : _a.range) || caret;
   }
-  function caretAtStablePoint(document2, root, session, clientX, clientY) {
+  function caretAtStablePoint(document2, root, session, clientX, clientY, layout) {
     const x = Number(clientX);
     const y = Number(clientY);
     const nativeCaret = caretRangeAtPoint(document2, x, y);
-    const nativePoint = caretVisualPoint(document2, nativeCaret);
-    const nativeIsNearby = nativePoint && Math.abs(nativePoint.y - y) <= Math.max(6, nativePoint.height * 1.5);
-    if (!session.textRows.length) return nativeCaret;
-    const nearest = nearestTextRow(session.textRows, x, y);
+    const { rows, left, top } = layout;
+    if (session.textRows !== rows) {
+      session.textRows = rows;
+      session.activeRow = null;
+    }
+    if (!rows.length) return nativeCaret;
+    const localX = x - left, localY = y - top;
+    const nearest = nearestTextRow(rows, localX, localY);
     if (!nearest) return nativeCaret;
-    const targetRow = stickyTextRow(session, nearest, y);
-    const pointerInsideTarget = x >= targetRow.left && x <= targetRow.right && y >= targetRow.top && y <= targetRow.bottom;
-    if (nativeIsNearby && pointerInsideTarget && targetRow === nearest) {
-      return magneticWordCaret(document2, nativeCaret, x);
+    const targetRow = stickyTextRow(session, nearest, localY);
+    const pointerInsideTarget = localX >= targetRow.left && localX <= targetRow.right && localY >= targetRow.top && localY <= targetRow.bottom;
+    if (pointerInsideTarget && targetRow === nearest) {
+      const nativePoint = caretVisualPoint(document2, nativeCaret);
+      if (nativePoint && Math.abs(nativePoint.y - y) <= Math.max(6, nativePoint.height * 1.5)) {
+        return magneticWordCaret(document2, nativeCaret, x);
+      }
     }
     const inset = Math.min(1, Math.max(0, targetRow.height / 4));
-    const probeX = Math.max(targetRow.left + inset, Math.min(x, targetRow.right - inset));
-    const probeY = Math.max(targetRow.top + inset, Math.min(y, targetRow.bottom - inset));
+    const probeX = left + Math.max(targetRow.left + inset, Math.min(localX, targetRow.right - inset));
+    const probeY = top + Math.max(targetRow.top + inset, Math.min(localY, targetRow.bottom - inset));
     const snapped = caretRangeAtPoint(document2, probeX, probeY);
     const resolved = (snapped == null ? void 0 : snapped.startContainer) && root.contains(snapped.startContainer) ? snapped : nativeCaret;
-    if (x < targetRow.left || x > targetRow.right) return resolved;
+    if (localX < targetRow.left || localX > targetRow.right) return resolved;
     return magneticWordCaret(document2, resolved, probeX);
   }
   function caretMovementMatchesPointer(document2, session, caret, clientY) {
@@ -11672,29 +11720,15 @@
     onSelectionHandlesChange = () => {
     },
     onCollapsedClick = () => {
-    }
+    },
+    onSelectionChange = () => {
+    },
+    geometry = null
   } = {}) {
     if (!textLayer || !document2 || !window2) return () => {
     };
     let session = null;
-    let cachedRows = null;
-    let cachedGeometry = "";
-    const invalidateRows = () => {
-      cachedRows = null;
-    };
-    const observer = typeof window2.MutationObserver === "function" ? new window2.MutationObserver(invalidateRows) : null;
-    observer == null ? void 0 : observer.observe(textLayer, { childList: true, subtree: true, characterData: true });
-    const textRowsForClick = () => {
-      var _a;
-      if (observer == null ? void 0 : observer.takeRecords().length) invalidateRows();
-      const rect = (_a = textLayer.getBoundingClientRect) == null ? void 0 : _a.call(textLayer);
-      const geometry = rect ? [rect.left, rect.top, rect.width, rect.height].join(":") : "";
-      if (!cachedRows || geometry !== cachedGeometry) {
-        cachedRows = collectTextRowRects(document2, textLayer);
-        cachedGeometry = geometry;
-      }
-      return cachedRows;
-    };
+    const rows = geometry || createPdfSelectionRows(textLayer, { document: document2, window: window2 });
     const usePointerEvents = typeof window2.PointerEvent === "function";
     const startEvent = usePointerEvents ? "pointerdown" : "mousedown";
     const moveEvent = usePointerEvents ? "pointermove" : "mousemove";
@@ -11721,15 +11755,21 @@
       var _a;
       if (!session) return false;
       (_a = event.preventDefault) == null ? void 0 : _a.call(event);
-      const caret = caretAtStablePoint(document2, textLayer, session, event.clientX, event.clientY);
+      const caret = caretAtStablePoint(document2, textLayer, session, event.clientX, event.clientY, rows.read());
       if (!(caret == null ? void 0 : caret.startContainer) || !textLayer.contains(caret.startContainer)) return false;
       if (!caretMovementMatchesPointer(document2, session, caret, event.clientY)) return false;
+      if (session.caretNode === caret.startContainer && session.caretOffset === caret.startOffset) return true;
       const next = preciseRangeFromAnchor(document2, session.anchor, caret);
       if (!next || !textLayer.contains(next.commonAncestorContainer)) return false;
       const replaced = replaceSelection(window2, next);
-      if (replaced && !next.collapsed) {
-        session.moved = true;
-        onSelectionHandlesChange(true);
+      if (replaced) {
+        session.caretNode = caret.startContainer;
+        session.caretOffset = caret.startOffset;
+        if (!session.moved && !next.collapsed) {
+          session.moved = true;
+          onSelectionHandlesChange(true);
+        }
+        onSelectionChange();
       }
       return replaced;
     };
@@ -11753,14 +11793,14 @@
     const start = (event) => {
       var _a, _b;
       if (event.button !== 0 || Number(event.detail || 1) > 1 || usePointerEvents && event.isPrimary === false || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
-      const textRows = textRowsForClick();
-      const initialSession = { textRows };
+      const initialSession = {};
       const caret = caretAtStablePoint(
         document2,
         textLayer,
         initialSession,
         event.clientX,
-        event.clientY
+        event.clientY,
+        rows.read()
       );
       if (!(caret == null ? void 0 : caret.startContainer) || !textLayer.contains(caret.startContainer)) return;
       (_a = event.preventDefault) == null ? void 0 : _a.call(event);
@@ -11773,11 +11813,14 @@
         pointerId,
         lastPointerY: Number(event.clientY),
         lastCaretPoint: caretVisualPoint(document2, caret),
-        textRows,
+        textRows: initialSession.textRows,
         activeRow: initialSession.activeRow,
+        caretNode: caret.startContainer,
+        caretOffset: caret.startOffset,
         moved: false
       };
       onSelectionHandlesChange(false);
+      onSelectionChange();
       if (pointerId !== null && typeof textLayer.setPointerCapture === "function") {
         try {
           textLayer.setPointerCapture(pointerId);
@@ -11794,8 +11837,7 @@
     document2.addEventListener("selectstart", blockNativeSelection, true);
     document2.addEventListener("dragstart", blockNativeSelection, true);
     return () => {
-      observer == null ? void 0 : observer.disconnect();
-      cachedRows = null;
+      if (!geometry) rows.dispose();
       releasePointer();
       session = null;
       onSelectionHandlesChange(false);
@@ -11811,14 +11853,21 @@
   }
   function stablePdfEndpointCaret(textLayer, currentRange, endpoint, clientX, clientY, {
     document: document2 = globalThis.document,
-    dragState = {}
+    dragState = {},
+    geometry = null
   } = {}) {
     if (!textLayer || !currentRange || !["start", "end"].includes(endpoint)) return null;
     if (dragState && typeof dragState === "object") {
-      if (!Array.isArray(dragState.textRows)) {
-        dragState.textRows = collectTextRowRects(document2, textLayer);
+      const layout = (geometry == null ? void 0 : geometry.read()) || {
+        rows: dragState.textRows || collectTextRowRects(document2, textLayer),
+        left: 0,
+        top: 0
+      };
+      if (dragState.textRows !== layout.rows) {
+        dragState.textRows = layout.rows;
+        dragState.activeRow = null;
       }
-      if (!dragState.activeRow && dragState.textRows.length) {
+      if (!dragState.activeRow && layout.rows.length) {
         try {
           const boundary = document2.createRange();
           const container2 = endpoint === "start" ? currentRange.startContainer : currentRange.endContainer;
@@ -11826,18 +11875,48 @@
           boundary.setStart(container2, offset);
           boundary.collapse(true);
           const point = caretVisualPoint(document2, boundary);
-          if (point) dragState.activeRow = nearestTextRow(dragState.textRows, point.x, point.y);
+          if (point) dragState.activeRow = nearestTextRow(layout.rows, point.x - layout.left, point.y - layout.top);
         } catch (_error) {
         }
       }
-      return caretAtStablePoint(document2, textLayer, dragState, Number(clientX), Number(clientY));
+      return caretAtStablePoint(document2, textLayer, dragState, clientX, clientY, layout);
     }
     return caretRangeAtPoint(document2, Number(clientX), Number(clientY));
+  }
+  function observePdfHandleRawMoves(handle, pointerId, move, {
+    document: document2 = globalThis.document,
+    window: window2 = globalThis.window
+  } = {}) {
+    if (!Number.isFinite(pointerId) || !("onpointerrawupdate" in window2) || !(handle == null ? void 0 : handle.hasPointerCapture)) return null;
+    let latestSample = -Infinity;
+    let latestRawSample = -Infinity;
+    const rawMove = (event) => {
+      if (event.pointerId !== pointerId || !(event.buttons & 1) || !handle.hasPointerCapture(pointerId) || event.timeStamp < latestSample) return;
+      latestSample = latestRawSample = event.timeStamp;
+      move(event);
+    };
+    const options = { capture: true };
+    document2.addEventListener("pointerrawupdate", rawMove, options);
+    return {
+      acceptPointerMove(event) {
+        var _a, _b;
+        const stamp = ((_b = (_a = event.getCoalescedEvents) == null ? void 0 : _a.call(event).at(-1)) == null ? void 0 : _b.timeStamp) ?? event.timeStamp;
+        if (stamp <= latestRawSample || stamp < latestSample) return false;
+        latestSample = stamp;
+        return true;
+      },
+      dispose() {
+        document2.removeEventListener("pointerrawupdate", rawMove, options);
+      }
+    };
   }
   function movePdfSelectionEndpoint(textLayer, currentRange, endpoint, clientX, clientY, {
     document: document2 = globalThis.document,
     window: window2 = globalThis.window,
-    dragState = null
+    dragState = null,
+    geometry = null,
+    onSelectionChange = () => {
+    }
   } = {}) {
     if (!textLayer || !currentRange || !["start", "end"].includes(endpoint)) return null;
     const caret = stablePdfEndpointCaret(
@@ -11846,9 +11925,13 @@
       endpoint,
       clientX,
       clientY,
-      { document: document2, dragState }
+      { document: document2, dragState, geometry }
     );
     if (!(caret == null ? void 0 : caret.startContainer) || !textLayer.contains(caret.startContainer)) return null;
+    const atStart = endpoint === "start";
+    if (caret.startContainer === (atStart ? currentRange.startContainer : currentRange.endContainer) && caret.startOffset === (atStart ? currentRange.startOffset : currentRange.endOffset)) {
+      return !currentRange.collapsed && textLayer.contains(currentRange.commonAncestorContainer) ? currentRange : null;
+    }
     try {
       const next = document2.createRange();
       if (endpoint === "start") {
@@ -11859,31 +11942,52 @@
         next.setEnd(caret.startContainer, caret.startOffset);
       }
       if (next.collapsed || !textLayer.contains(next.commonAncestorContainer)) return null;
-      const selection = window2.getSelection();
-      if (!selection) return null;
-      selection.removeAllRanges();
-      selection.addRange(next);
+      if (!replaceSelection(window2, next)) return null;
+      onSelectionChange();
       return next;
     } catch (_error) {
       return null;
     }
+  }
+  function isShortResizeRange(document2, range) {
+    const walker = document2.createTreeWalker(range.commonAncestorContainer, 4);
+    walker.currentNode = range.startContainer;
+    for (let count = 1; count < 8; count++) {
+      const node = walker.nextNode();
+      if (!node) break;
+      if (node === range.endContainer) return true;
+    }
+    return false;
   }
   function observePdfTextSelection(textLayer, onChange, {
     document: document2 = globalThis.document,
     window: window2 = globalThis.window
   } = {}) {
     let frame = null;
-    const update = () => {
+    let geometryChanged = false;
+    let previous = null;
+    const update = (selection = window2.getSelection()) => {
       frame = null;
-      const selection = window2.getSelection();
+      const force = geometryChanged;
+      geometryChanged = false;
       if (!selection || selection.isCollapsed || !selection.rangeCount) {
-        onChange([]);
+        if (force || previous !== null) onChange([]);
+        previous = null;
         return;
       }
+      const singleRange = selection.rangeCount === 1 ? selection.getRangeAt(0) : null;
+      const endpoints = (singleRange == null ? void 0 : singleRange.startContainer) && [
+        singleRange.startContainer,
+        singleRange.startOffset,
+        singleRange.endContainer,
+        singleRange.endOffset
+      ];
+      if (!force && endpoints && previous && endpoints.every((value, index) => previous[index] === value)) return;
+      previous = endpoints || [];
       const rects = [];
       const layerRect = textLayer.getBoundingClientRect();
       for (let index = 0; index < selection.rangeCount; index += 1) {
-        const range = selection.getRangeAt(index);
+        const range = singleRange || selection.getRangeAt(index);
         if (!textLayer.contains(range.commonAncestorContainer)) {
           onChange([]);
           return;
@@ -11897,18 +12001,34 @@
       }
       onChange(normalizePdfHighlightRects(rects), layerRect);
     };
+    const selectionChanged = () => {
+      if (frame === null) frame = window2.requestAnimationFrame(() => update());
+    };
     const schedule = () => {
-      if (frame === null) frame = window2.requestAnimationFrame(update);
+      geometryChanged = true;
+      selectionChanged();
+    };
+    const paint = ({ resize = false } = {}) => {
+      var _a, _b;
+      const selection = window2.getSelection();
+      const range = (selection == null ? void 0 : selection.rangeCount) === 1 ? selection.getRangeAt(0) : null;
+      if (!range || ((_a = range.startContainer) == null ? void 0 : _a.nodeType) !== 3 || ((_b = range.endContainer) == null ? void 0 : _b.nodeType) !== 3 || range.startContainer !== range.endContainer && !(resize && textLayer.contains(range.commonAncestorContainer) && isShortResizeRange(document2, range))) {
+        selectionChanged();
+        return;
+      }
+      if (frame !== null) window2.cancelAnimationFrame(frame);
+      update(selection);
     };
     const observer = new window2.MutationObserver(schedule);
     observer.observe(textLayer, { childList: true, subtree: true, characterData: true });
-    document2.addEventListener("selectionchange", schedule);
+    document2.addEventListener("selectionchange", selectionChanged);
     schedule();
-    return () => {
-      document2.removeEventListener("selectionchange", schedule);
+    const dispose = () => {
+      document2.removeEventListener("selectionchange", selectionChanged);
       observer.disconnect();
       if (frame !== null) window2.cancelAnimationFrame(frame);
     };
+    return { schedule, paint, dispose };
   }
   function pdfSelectionMarkPosition(boxes, bounds, viewportWidth, toolbarTop) {
     const first = boxes[0];
@@ -11939,31 +12059,63 @@
     const [selectionHandlesVisible, setSelectionHandlesVisible] = reactExports.useState(false);
     const [markPosition, setMarkPosition] = reactExports.useState(null);
     const resizeRef = reactExports.useRef(null);
+    const clickRef = reactExports.useRef(onTextClick);
+    const geometryRef = reactExports.useRef(null);
+    const repaintRef = reactExports.useRef(null);
+    const paintGestureRef = reactExports.useRef(null);
+    const retireResize = reactExports.useCallback(() => {
+      var _a, _b;
+      (_b = (_a = resizeRef.current) == null ? void 0 : _a.rawMoves) == null ? void 0 : _b.dispose();
+      resizeRef.current = null;
+    }, []);
+    reactExports.useEffect(() => {
+      clickRef.current = onTextClick;
+    }, [onTextClick]);
     reactExports.useEffect(() => {
       const textLayer = textLayerRef.current;
       if (!textLayer) return;
-      const stopObserving = observePdfTextSelection(textLayer, (boxes, bounds) => {
+      const geometry = createPdfSelectionRows(textLayer);
+      geometryRef.current = geometry;
+      let showingSelection = false;
+      const { schedule, paint, dispose } = observePdfTextSelection(textLayer, (boxes, bounds) => {
         var _a;
-        setRects(boxes);
-        if (!boxes.length) return;
-        setMarkPosition(pdfSelectionMarkPosition(
+        if (!boxes.length && !showingSelection) return;
+        showingSelection = boxes.length > 0;
+        if (!showingSelection) retireResize();
+        const position = boxes.length ? pdfSelectionMarkPosition(
           boxes,
           bounds,
           window.innerWidth,
           ((_a = controlsRef == null ? void 0 : controlsRef.current) == null ? void 0 : _a.getBoundingClientRect().top) ?? window.innerHeight
-        ));
+        ) : null;
+        reactDomExports.flushSync(() => {
+          setRects((previous) => boxes.length || previous.length ? boxes : previous);
+          setMarkPosition(position);
+        });
       });
+      repaintRef.current = schedule;
+      paintGestureRef.current = paint;
       const stopPreciseDrag = installPrecisePdfSelectionDrag(textLayer, {
+        geometry,
         onSelectionHandlesChange: setSelectionHandlesVisible,
-        onCollapsedClick: onTextClick
+        onSelectionChange: paint,
+        onCollapsedClick: (point) => clickRef.current(point)
       });
       return () => {
         stopPreciseDrag();
-        stopObserving();
+        dispose();
+        geometry.dispose();
+        geometryRef.current = repaintRef.current = paintGestureRef.current = null;
+        retireResize();
       };
-    }, [textLayerRef, renderInfo, onTextClick, controlsRef]);
+    }, [textLayerRef, controlsRef, retireResize]);
+    reactExports.useEffect(() => {
+      var _a;
+      (_a = repaintRef.current) == null ? void 0 : _a.call(repaintRef);
+    }, [renderInfo]);
     const beginResize = (endpoint, event) => {
       var _a, _b;
+      if (event.button !== 0 || event.isPrimary === false || resizeRef.current) return;
       const textLayer = textLayerRef.current;
       const selection = window.getSelection();
       if (!textLayer || !selection || selection.isCollapsed || !selection.rangeCount) return;
@@ -11971,13 +12123,17 @@
       if (!textLayer.contains(range.commonAncestorContainer)) return;
       event.preventDefault();
       event.stopPropagation();
-      (_b = (_a = event.currentTarget) == null ? void 0 : _a.setPointerCapture) == null ? void 0 : _b.call(_a, event.pointerId);
+      try {
+        (_b = (_a = event.currentTarget) == null ? void 0 : _a.setPointerCapture) == null ? void 0 : _b.call(_a, event.pointerId);
+      } catch (_) {
+      }
       resizeRef.current = {
         endpoint,
         range: range.cloneRange(),
         original: range.cloneRange(),
         pointerId: Number.isFinite(Number(event.pointerId)) ? Number(event.pointerId) : null,
-        dragState: {}
+        dragState: {},
+        rawMoves: observePdfHandleRawMoves(event.currentTarget, event.pointerId, moveResize)
       };
     };
     const moveResize = (event) => {
@@ -11991,28 +12147,46 @@
         session.endpoint,
         Number(event.clientX),
         Number(event.clientY),
-        { dragState: session.dragState }
+        {
+          dragState: session.dragState,
+          geometry: geometryRef.current,
+          onSelectionChange: () => {
+            var _a;
+            return (_a = paintGestureRef.current) == null ? void 0 : _a.call(paintGestureRef, { resize: true });
+          }
+        }
       );
       if (next) session.range = next;
     };
+    const moveResizeWithFallback = (event) => {
+      var _a, _b;
+      const raw = (_a = resizeRef.current) == null ? void 0 : _a.rawMoves;
+      if (((_b = resizeRef.current) == null ? void 0 : _b.pointerId) === event.pointerId && raw && !raw.acceptPointerMove(event.nativeEvent)) return;
+      moveResize(event);
+    };
+    const activeResizeFor = (event) => {
+      const session = resizeRef.current;
+      return session && (session.pointerId === null || session.pointerId === event.pointerId) ? session : null;
+    };
     const endResize = (event) => {
       var _a, _b;
-      if (!resizeRef.current) return;
+      if (!activeResizeFor(event)) return;
       moveResize(event);
-      (_b = (_a = event.currentTarget) == null ? void 0 : _a.releasePointerCapture) == null ? void 0 : _b.call(_a, event.pointerId);
-      resizeRef.current = null;
+      retireResize();
+      if ((_b = (_a = event.currentTarget) == null ? void 0 : _a.hasPointerCapture) == null ? void 0 : _b.call(_a, event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
     };
     const cancelResize = (event) => {
-      var _a, _b;
-      const session = resizeRef.current;
+      var _a, _b, _c;
+      const session = activeResizeFor(event);
       if (!session) return;
+      retireResize();
       const selection = window.getSelection();
       if (selection) {
         selection.removeAllRanges();
         selection.addRange(session.original);
+        (_a = repaintRef.current) == null ? void 0 : _a.call(repaintRef);
       }
-      (_b = (_a = event.currentTarget) == null ? void 0 : _a.releasePointerCapture) == null ? void 0 : _b.call(_a, event.pointerId);
-      resizeRef.current = null;
+      if ((_c = (_b = event.currentTarget) == null ? void 0 : _b.hasPointerCapture) == null ? void 0 : _c.call(_b, event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
     };
     if (!rects.length) return null;
     const first = rects[0];
@@ -12034,7 +12208,7 @@
             top: 0,
             pointerEvents: "none",
             userSelect: "none",
-            zIndex: 3
+            zIndex: handles.length ? 12 : 3
           },
           children: [
             rects.map((rect, index) => /* @__PURE__ */ jsxRuntimeExports.jsx(
@@ -12104,9 +12278,12 @@
                   handle.endpoint === "start" ? "reader_resize_highlight_start" : "reader_resize_highlight_end"
                 ),
                 onPointerDown: (event) => beginResize(handle.endpoint, event),
-                onPointerMove: moveResize,
+                onPointerMove: moveResizeWithFallback,
                 onPointerUp: endResize,
                 onPointerCancel: cancelResize,
+                onLostPointerCapture: (event) => {
+                  if (activeResizeFor(event)) retireResize();
+                },
                 style: {
                   position: "absolute",
                   left: handle.left,
@@ -14068,17 +14245,20 @@
     const [coverage, setCoverage] = reactExports.useState(null);
     const [passageUnavailable, setPassageUnavailable] = reactExports.useState(false);
     reactExports.useEffect(() => {
-      window.incrementoReceiveCoverage = (value) => setCoverage(value);
-      return () => {
-        delete window.incrementoReceiveCoverage;
+      let retryAfter = 0;
+      window.incrementoReceiveCoverage = (value) => {
+        if (value == null ? void 0 : value.error) retryAfter = 0;
+        else if (retryAfter) retryAfter = Infinity;
+        setCoverage((previous) => previous && value && previous.error === value.error && previous.viewed_percent === value.viewed_percent && previous.marked_percent === value.marked_percent ? previous : value);
       };
-    }, []);
-    reactExports.useEffect(() => {
-      const report = () => {
-        var _a, _b;
+      const report = (event) => {
+        var _a;
+        if ((event == null ? void 0 : event.type) === "visibilitychange") retryAfter = 0;
+        if (Date.now() < retryAfter || !window.pycmd) return;
         const bounds = (_a = containerRef.current) == null ? void 0 : _a.getBoundingClientRect();
         if (document.hidden || !bounds || bounds.bottom <= 0 || bounds.top >= window.innerHeight || renderInfo.page !== page || renderInfo.cardId !== cardIdRef.current || !totalPages) return;
-        (_b = window.pycmd) == null ? void 0 : _b.call(window, "incremento_reader_coverage:" + JSON.stringify({
+        retryAfter = Date.now() + 1e3;
+        window.pycmd("incremento_reader_coverage:" + JSON.stringify({
           cardId: cardIdRef.current,
           position: 0,
           start: page - 1,
@@ -14090,6 +14270,7 @@
       document.addEventListener("visibilitychange", report);
       window.addEventListener("scroll", report, { passive: true });
       return () => {
+        delete window.incrementoReceiveCoverage;
         document.removeEventListener("visibilitychange", report);
         window.removeEventListener("scroll", report);
       };
@@ -14574,7 +14755,7 @@
       const onKeyDown = (event) => {
         var _a, _b, _c, _d;
         if ((_b = (_a = event.target) == null ? void 0 : _a.closest) == null ? void 0 : _b.call(_a, "dialog")) return;
-        if ((event.metaKey || event.ctrlKey) && String(event.key || "").toLowerCase() === "f") {
+        if (!window._incrementoNativeReaderShortcuts && (event.metaKey || event.ctrlKey) && String(event.key || "").toLowerCase() === "f") {
           event.preventDefault();
           event.stopPropagation();
           openFind();
@@ -15630,16 +15811,11 @@
       };
       const handler = (e) => {
         var _a, _b;
-        if ((_b = (_a = e.target) == null ? void 0 : _a.closest) == null ? void 0 : _b.call(_a, "dialog")) return;
+        if (window._incrementoNativeReaderShortcuts || ((_b = (_a = e.target) == null ? void 0 : _a.closest) == null ? void 0 : _b.call(_a, "dialog"))) return;
         if (!e.shiftKey && (e.altKey || e.ctrlKey || e.metaKey) && e.code === "KeyH") {
-          const sel = window.getSelection();
-          if (!sel || sel.isCollapsed || !sel.rangeCount) return;
-          const tl = textLayerRef.current;
-          if (!tl || !tl.contains(sel.getRangeAt(0).commonAncestorContainer)) return;
+          if (!highlightSelectedText()) return;
           e.preventDefault();
           e.stopPropagation();
-          makeHighlight(sel);
-          sel.removeAllRanges();
           return;
         }
         if (!(e.metaKey || e.ctrlKey)) return;
@@ -15649,7 +15825,18 @@
         e.stopPropagation();
         performExtraction(idx);
       };
+      const highlightSelectedText = () => {
+        var _a, _b, _c;
+        const sel = window.getSelection();
+        const tl = textLayerRef.current;
+        if (((_c = (_b = (_a = window.document) == null ? void 0 : _a.activeElement) == null ? void 0 : _b.closest) == null ? void 0 : _c.call(_b, "dialog")) || !sel || sel.isCollapsed || !sel.rangeCount || !(tl == null ? void 0 : tl.contains(sel.getRangeAt(0).commonAncestorContainer))) return false;
+        makeHighlight(sel);
+        sel.removeAllRanges();
+        return true;
+      };
       const performExtraction = (idx) => {
+        var _a, _b, _c;
+        if ((_c = (_b = (_a = window.document) == null ? void 0 : _a.activeElement) == null ? void 0 : _b.closest) == null ? void 0 : _c.call(_b, "dialog")) return false;
         const selObj = window.getSelection();
         const tl = textLayerRef.current;
         if (!tl || !selObj || !selObj.rangeCount || !isSelectionInside(selObj, tl)) return false;
@@ -15664,10 +15851,12 @@
         if (!Number.isInteger(n) || n < 0 || n > 3) return false;
         return performExtraction(n);
       };
+      window.incrementoHighlightPdfSelection = highlightSelectedText;
       window.addEventListener("keydown", handler, true);
       return () => {
         window.removeEventListener("keydown", handler, true);
         delete window.incrementoHandleExtractShortcut;
+        delete window.incrementoHighlightPdfSelection;
       };
     }, [textLayerRef, makeHighlight]);
     reactExports.useEffect(() => {
@@ -15701,6 +15890,8 @@
         ]
       }
     );
+    const bookActions = !readingOnly && (queueNext == null ? void 0 : queueNext.cardId) === pageLinksDocument.cardId ? queueNext : null;
+    const planAction = bookActions == null ? void 0 : bookActions.plan;
     const toolbarTools = {
       contents: /* @__PURE__ */ jsxRuntimeExports.jsx(jsxRuntimeExports.Fragment, { children: /* @__PURE__ */ jsxRuntimeExports.jsx(
         "button",
@@ -16191,7 +16382,7 @@
         "+ ",
         tr("reader_add_card")
       ] }) }),
-      finished_reading: /* @__PURE__ */ jsxRuntimeExports.jsx(jsxRuntimeExports.Fragment, { children: /* @__PURE__ */ jsxRuntimeExports.jsxs(
+      finished_reading: !planAction && /* @__PURE__ */ jsxRuntimeExports.jsx(jsxRuntimeExports.Fragment, { children: /* @__PURE__ */ jsxRuntimeExports.jsxs(
         "button",
         {
           title: tr("reader_finished_tooltip"),
@@ -16361,10 +16552,19 @@
                     ]
                   }
                 ),
-                !readingOnly && queueNext && queueNext.cardId === pageLinksDocument.cardId && queueNext.label && /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "reader-control-row", children: /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", onClick: () => {
-                  var _a;
-                  return (_a = window.pycmd) == null ? void 0 : _a.call(window, `incremento_pdf_read_next:${queueNext.cardId}`);
-                }, children: queueNext.label }) }),
+                ((bookActions == null ? void 0 : bookActions.label) || planAction) && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "reader-control-row", children: [
+                  bookActions.label && /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", onClick: () => {
+                    var _a;
+                    return (_a = window.pycmd) == null ? void 0 : _a.call(window, `incremento_pdf_read_next:${bookActions.cardId}`);
+                  }, children: bookActions.label }),
+                  planAction && /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", onClick: () => {
+                    var _a;
+                    return (_a = window.pycmd) == null ? void 0 : _a.call(
+                      window,
+                      `incremento_pdf_plan_completion:${bookActions.cardId}:${planAction.complete ? 1 : 0}`
+                    );
+                  }, children: planAction.label })
+                ] }),
                 controlsCollapsed && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "reader-essential-controls", children: [
                   /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "reader-control-row reader-navigation", children: [
                     /* @__PURE__ */ jsxRuntimeExports.jsx(
@@ -16873,10 +17073,12 @@
                               toolbarTools.add_card
                             ] })
                           ] }),
-                          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: TOOLBAR_SEPARATOR_STYLE }),
-                          /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: TOOLBAR_STACK_STYLE, children: [
-                            /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: TOOLBAR_LABEL_STYLE, children: tr("reader_status") }),
-                            toolbarTools.finished_reading
+                          !planAction && /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+                            /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: TOOLBAR_SEPARATOR_STYLE }),
+                            /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: TOOLBAR_STACK_STYLE, children: [
+                              /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: TOOLBAR_LABEL_STYLE, children: tr("reader_status") }),
+                              toolbarTools.finished_reading
+                            ] })
                           ] })
                         ] }),
                         !hasPdfCard && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: TOOLBAR_STACK_STYLE, children: [

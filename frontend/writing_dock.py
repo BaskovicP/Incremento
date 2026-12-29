@@ -37,7 +37,6 @@ from aqt.qt import (
     QTextCursor,
     QTextFormat,
     QTextOption,
-    QShortcut,
     QScrollArea,
     QCheckBox,
     QFileDialog,
@@ -54,7 +53,7 @@ from aqt.qt import (
 )
 from aqt.utils import askUser, showInfo, tooltip
 from PyQt6.QtCore import QUrl
-from PyQt6.QtGui import QDesktopServices, QFont, QFontDatabase, QColor, QPalette, QTextCharFormat, QKeySequence
+from PyQt6.QtGui import QDesktopServices, QFont, QFontDatabase, QColor, QPalette, QTextCharFormat
 
 try:
     from ..backend.snapshot_writer import OrderedWriter
@@ -1574,48 +1573,27 @@ def _style_writing_workspace(root) -> None:
     """)
 
 
-_WRITING_SHORTCUTS = {
-    "writing_heading_one": "Alt+1",
-    "writing_bold": "Ctrl+B",
-    "writing_italic": "Ctrl+I",
-    "writing_wrap": "Alt+L",
-    "writing_set_marker": "Alt+M",
-    "writing_jump": "Alt+J",
-    "writing_clear": "Alt+Shift+M",
-    "writing_insert_link": "Ctrl+K",
-    "writing_smaller_text": "Ctrl+-",
-    "writing_larger_text": "Ctrl+=",
-}
-
-
 def _add_editor_shortcuts(dock) -> None:
-    shortcuts = [
-        (_WRITING_SHORTCUTS["writing_larger_text"], lambda: _adjust_font_scale(0.1)),
-        (_WRITING_SHORTCUTS["writing_smaller_text"], lambda: _adjust_font_scale(-0.1)),
-        ("Meta+=", lambda: _adjust_font_scale(0.1)),
-        ("Meta+-", lambda: _adjust_font_scale(-0.1)),
-        (_WRITING_SHORTCUTS["writing_heading_one"], lambda: _apply_markdown_transform("h1")),
-        ("Alt+B", lambda: _apply_markdown_transform("bold")),
-        ("Alt+I", lambda: _apply_markdown_transform("italic")),
-        (_WRITING_SHORTCUTS["writing_wrap"], _toggle_wrap),
-        (_WRITING_SHORTCUTS["writing_set_marker"], _move_marker_to_cursor),
-        (_WRITING_SHORTCUTS["writing_jump"], _jump_to_marker),
-        (_WRITING_SHORTCUTS["writing_clear"], _clear_marker),
-        (_WRITING_SHORTCUTS["writing_bold"], lambda: _apply_markdown_transform("bold")),
-        ("Meta+B", lambda: _apply_markdown_transform("bold")),
-        (_WRITING_SHORTCUTS["writing_italic"], lambda: _apply_markdown_transform("italic")),
-        ("Meta+I", lambda: _apply_markdown_transform("italic")),
-        (_WRITING_SHORTCUTS["writing_insert_link"], _insert_writing_reference),
-        ("Meta+K", _insert_writing_reference),
-        ("Ctrl+J", lambda: dock._source_margin.preview_at_cursor()),
-        ("Meta+J", lambda: dock._source_margin.preview_at_cursor()),
-    ]
-    dock._shortcuts = []
-    for sequence, callback in shortcuts:
-        shortcut = QShortcut(QKeySequence(sequence), dock)
-        shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
-        qconnect(shortcut.activated, callback)
-        dock._shortcuts.append(shortcut)
+    try:
+        from .scoped_shortcuts import bind_scoped_shortcut
+    except ImportError:
+        from scoped_shortcuts import bind_scoped_shortcut
+
+    callbacks = {
+        "writing_larger_text": lambda: _adjust_font_scale(0.1),
+        "writing_smaller_text": lambda: _adjust_font_scale(-0.1),
+        "writing_heading_one": lambda: _apply_markdown_transform("h1"),
+        "writing_wrap": _toggle_wrap,
+        "writing_set_marker": _move_marker_to_cursor,
+        "writing_jump": _jump_to_marker,
+        "writing_clear": _clear_marker,
+        "writing_bold": lambda: _apply_markdown_transform("bold"),
+        "writing_italic": lambda: _apply_markdown_transform("italic"),
+        "writing_insert_link": _insert_writing_reference,
+        "writing_preview_excerpt": lambda: dock._source_margin.preview_at_cursor(),
+    }
+    for action_id, callback in callbacks.items():
+        bind_scoped_shortcut(dock, action_id, callback)
 
 
 class _WritingTabs(QTabBar):
@@ -1724,8 +1702,7 @@ def _build_writing_dock():
 
     def menu_action(menu, key, callback, *, checkable=False):
         action = menu.addAction(t(key))
-        if key in _WRITING_SHORTCUTS:
-            action.setProperty("incrementoHoverShortcut", _WRITING_SHORTCUTS[key])
+        action.setProperty("incrementoHoverActionId", key)
         action.setCheckable(checkable)
         qconnect(action.triggered, lambda *_args: callback())
         return action
@@ -1779,8 +1756,7 @@ def _build_writing_dock():
     for label, kind, key in (("B", "bold", "writing_bold"), ("I", "italic", "writing_italic"),
                              ("S", "strike", "writing_strike")):
         button = _build_button(label, lambda kind=kind: _apply_markdown_transform(kind), tooltip_text=t(key))
-        if key in _WRITING_SHORTCUTS:
-            button.setProperty("incrementoHoverShortcut", _WRITING_SHORTCUTS[key])
+        button.setProperty("incrementoHoverActionId", key)
         button.setObjectName(f"writing_{kind}")
         font = button.font()
         font.setBold(kind == "bold")
@@ -1790,7 +1766,7 @@ def _build_writing_dock():
         toolbar.addWidget(button)
     toolbar_separator()
     link_btn = _build_button(t("writing_insert_link"), _insert_writing_reference)
-    link_btn.setProperty("incrementoHoverShortcut", _WRITING_SHORTCUTS["writing_insert_link"])
+    link_btn.setProperty("incrementoHoverActionId", "writing_insert_link")
     toolbar.addWidget(link_btn)
     insert_btn, insert_menu = menu_button("writing_insert", "writing_insert")
     menu_action(insert_menu, "writing_insert_image", lambda: _insert_writing_reference(image=True))

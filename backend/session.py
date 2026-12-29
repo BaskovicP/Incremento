@@ -26,13 +26,12 @@ try:
 except ImportError:
     from backend.i18n import t, tn
 import os
-import time
 import types
 from dataclasses import dataclass, field
 
 from aqt import mw, gui_hooks
 from aqt.utils import showInfo
-from aqt.qt import QTimer
+from aqt.qt import QApplication, QTimer
 try:
     from anki.consts import DYN_DUE, DYN_OLDEST
 except Exception:
@@ -41,12 +40,14 @@ except Exception:
 
 from .scheduler import NO_TAGS_KEY
 from .config_service import load_addon_config
+from .reading_plan import ReadingPlan, reading_plan_from_config
 from .statistics import StatsManager, _empty, _empty_time
+from .study_focus import study_clock
 from .session_selection import INCREMENTO_DECK, SessionPicker, incremento_session_deck_name
 from .paths import get_active_profile as _active_profile
 from .topic_scheduler import resolve_topic_card_classifier
 from .topic_postpone import release_expired_timed_postpones
-from .anki_compat import install_one_shot_next_card_override
+from .anki_compat import install_one_shot_next_card_override, session_webviews_ready
 
 # Compatibility seam for callers/tests that inject a dialog factory. Shipped
 # UI entry points pass SchedulerConfigDialog through frontend.session_launcher;
@@ -72,6 +73,8 @@ _diagnostic_event_callback = None
 _session_debug_callback = None
 _session_launch_generation = 0
 _COLLECTION_UI_SETTLE_MS = 100
+_INITIAL_SESSION_UI_SETTLE_MS = 20
+_SESSION_REDRAW_CHECK_MS = 15
 
 
 class _DuplicateLiveQueueEntriesError(RuntimeError):
@@ -233,11 +236,14 @@ def _run_collection_mutation_without_progress(
     """
     from aqt.operations import QueryOp, on_op_finished
 
+    collection = mw.col
+
     def _success_with_changes(result) -> None:
-        try:
-            success(result)
-        finally:
+        if result is None or mw.col is not collection:
+            return
+        if result.changes is not None:
             on_op_finished(mw, result, initiator)
+        success(result)
 
     operation = QueryOp(parent=parent, op=op, success=_success_with_changes)
     if failure is not None:
@@ -274,6 +280,42 @@ def _defer_collection_ui_action(callback) -> None:
     nested progress level can prevent session activation indefinitely.
     """
     QTimer.singleShot(_COLLECTION_UI_SETTLE_MS, callback)
+
+
+def _defer_initial_session_activation(callback, is_current) -> None:
+    """Use a short UI settle time after the no-progress build's change hooks."""
+    def activate() -> None:
+        if is_current():
+            callback()
+
+    def check_window(remaining_ms: int) -> None:
+        if not is_current():
+            return
+        try:
+            ready = (
+                mw.isVisible() and mw.isEnabled() and not mw.isMinimized()
+                and QApplication.activeModalWidget() is None
+                and QApplication.modalWindow() is None
+                and QApplication.activePopupWidget() is None
+            )
+        except (AttributeError, RuntimeError):
+            ready = False
+        if ready and session_webviews_ready(mw):
+            activate()
+        elif not ready or remaining_ms <= _SESSION_REDRAW_CHECK_MS:
+            # Preserve the original wait if the window's native UI has not
+            # settled. Avoid waiting on Anki's global progress manager.
+            QTimer.singleShot(remaining_ms, activate)
+        else:
+            QTimer.singleShot(
+                _SESSION_REDRAW_CHECK_MS,
+                lambda: check_window(remaining_ms - _SESSION_REDRAW_CHECK_MS),
+            )
+
+    QTimer.singleShot(
+        _INITIAL_SESSION_UI_SETTLE_MS,
+        lambda: check_window(_COLLECTION_UI_SETTLE_MS - _INITIAL_SESSION_UI_SETTLE_MS),
+    )
 
 
 def _defer_profile_ui_action(profile: str, callback, *, collection=None) -> None:
@@ -347,8 +389,10 @@ def restore_mcp_session(descriptor, *, col, addon_dir: str, profile: str, deck_i
         raise ValueError("MCP session descriptor exceeds its card budget.")
     cfg = SchedulerConfig(**descriptor["config"])
     cfg.show_debug = False
+    config = load_addon_config(mw.addonManager, _ADDON_PKG)
     picker = SessionPicker(cfg, addon_dir, col=col, profile=profile, snapshot=descriptor["picker"],
-                           session_deck_name=descriptor["deck_name"])
+                           session_deck_name=descriptor["deck_name"],
+                           reading_plan=reading_plan_from_config(config, profile))
     result = _SessionBuildOperationResult(
         _empty_op_changes(), picker, picker.stats, list(picker.selected_ids),
         copy.deepcopy(picker.picked_meta), copy.deepcopy(descriptor["times"]), deck_id,
@@ -910,6 +954,7 @@ def _maybe_auto_refill_active_session(
     *,
     col=None,
     return_result: bool = False,
+    reading_plan: ReadingPlan | None = None,
 ) -> dict[str, list[int]] | _RefillOperationResult | None:
     def _result(
         live_ids: list[int],
@@ -949,30 +994,40 @@ def _maybe_auto_refill_active_session(
     if _has_duplicate_ordered_ids(live_queue_ids):
         return _result(live_queue_ids, [], outcome="duplicate_queue")
 
+    picker = state.picker
+    blocked_live_ids = set()
+    if reading_plan is not None:
+        picker.refresh_reading_plan(reading_plan, col=col if col is not None else mw.col)
+        blocked_live_ids = picker.reading_plan_excluded.intersection(live_queue_ids)
+    retained_live_ids = [cid for cid in live_queue_ids if cid not in blocked_live_ids]
+
     # Answered new cards often remain in Anki's queue as learning/relearning
     # repeats. Keep them in the filtered deck, but do not let them occupy the
     # live window reserved for not-yet-answered session cards.
     unreviewed_live_queue_ids = _unreviewed_live_queue_ids(
-        live_queue_ids,
+        retained_live_ids,
         state.reviewed_ids,
     )
-    if len(unreviewed_live_queue_ids) >= state.window_size:
+    if len(unreviewed_live_queue_ids) >= state.window_size and not blocked_live_ids:
         return _result(live_queue_ids, [], outcome="window_full")
 
-    missing = state.window_size - len(unreviewed_live_queue_ids)
-    picker_snapshot = _snapshot_picker_state(state.picker)
+    missing = max(0, state.window_size - len(unreviewed_live_queue_ids))
+    picker_snapshot = _snapshot_picker_state(picker)
     try:
-        new_ids = state.picker.pick_for_refill(
-            len(state.picker.selected_ids) + missing, deck_id=deck_id, col=col if col is not None else mw.col,
-        )
-        if not new_ids:
+        unreviewed_blocked = blocked_live_ids - state.reviewed_ids
+        if unreviewed_blocked:
+            picker.discard_unavailable(unreviewed_blocked, temporary=True)
+        new_ids = picker.pick_for_refill(
+            len(picker.selected_ids) + missing, deck_id=deck_id, col=col if col is not None else mw.col,
+        ) if missing else []
+        if not new_ids and not blocked_live_ids:
             return _result(live_queue_ids, [], outcome="exhausted")
         if state.session_closed:
             _restore_picker_state(state.picker, picker_snapshot)
             return _result(live_queue_ids, [], outcome="closed")
         rebuild_result = _rebuild_filtered_deck_with_exact_ids(
             state.session_deck_name,
-            live_queue_ids + new_ids,
+            retained_live_ids + new_ids,
             preserve_order=state.preserve_order,
             return_result=True,
             **_optional_col_kwargs(col),
@@ -1037,6 +1092,7 @@ def _schedule_deferred_auto_refill(
                 state,
                 col=col,
                 return_result=True,
+                reading_plan=reading_plan,
             )
 
         def _success(result) -> None:
@@ -1060,6 +1116,9 @@ def _schedule_deferred_auto_refill(
             print(f"[Incremento] deferred auto-refill error ({reason}): {exc}")
 
         try:
+            profile = getattr(state.picker, "profile", None)
+            reading_plan = (reading_plan_from_config(load_addon_config(mw.addonManager, _ADDON_PKG), profile)
+                            if profile else None)
             _run_collection_operation(
                 parent=mw,
                 op=_op,
@@ -1106,7 +1165,6 @@ def _defer_next_card_until_refill_finishes(
 
 def _record_incremento_answer(
     state: _ActiveIncrementoSessionState,
-    reviewer,
     card,
 ) -> None:
     global _session_times
@@ -1116,21 +1174,23 @@ def _record_incremento_answer(
         state.reviewed_ids.add(cid)
         meta = state.picked_meta[cid]
         tag = None if meta["tag"] == NO_TAGS_KEY else meta["tag"]
+        started = state.question_started_at.pop(cid, None)
+        seconds = state.measured_review_seconds.pop(cid, None)
+        if seconds is None:
+            seconds = study_clock.elapsed() - started if started is not None else 0.0
         fake = types.SimpleNamespace(
             card=cid,
             card_type=meta["card_type"],
             tag=tag,
             mode=meta["mode"],
-            review_seconds=_review_seconds(
-                reviewer,
-                card,
-                measured_seconds=state.measured_review_seconds.pop(cid, None),
-            ),
+            review_seconds=seconds,
         )
-        state.stats.record(fake, state.cfg.scheduler_scope)
-        _record_session_count(fake.card_type, fake.tag, fake.mode)
+        if study_clock.focused:
+            state.stats.record(fake, state.cfg.scheduler_scope)
+            _record_session_count(fake.card_type, fake.tag, fake.mode)
+        elif seconds > 0:
+            state.stats.record_time_only(fake, seconds)
         _session_times = copy.deepcopy(state.stats.session_time)
-        state.question_started_at.pop(cid, None)
 
     return None
 
@@ -1141,26 +1201,10 @@ def _flush_unanswered_time_for_state(state: _ActiveIncrementoSessionState) -> No
         return
     state.session_closed = True
 
-    cid = None
-    try:
-        cur = getattr(getattr(mw, "reviewer", None), "card", None)
-        if cur is not None:
-            cid = cur.id
-        if cid is None:
-            cid = state.last_shown_cid
-        if cid is None and state.question_started_at:
-            cid = next(reversed(state.question_started_at))
-        if cid is not None and cid not in state.measured_review_seconds:
-            started = state.question_started_at.get(cid)
-            if started is not None:
-                state.measured_review_seconds[cid] = max(0.0, time.monotonic() - started)
-    except Exception:
-        pass
-
-    now = time.monotonic()
+    now = study_clock.elapsed()
     for pending_cid, started in list(state.question_started_at.items()):
         if pending_cid not in state.measured_review_seconds:
-            state.measured_review_seconds[pending_cid] = max(0.0, now - started)
+            state.measured_review_seconds[pending_cid] = now - started
 
     for pending_cid, seconds in list(state.measured_review_seconds.items()):
         if pending_cid in state.reviewed_ids:
@@ -1580,44 +1624,6 @@ def start_quick_open_review(card_id: int) -> bool:
     )
 
 
-def _review_seconds(reviewer, card, measured_seconds: float | None = None) -> float:
-    """Best-effort extraction of review duration in seconds.
-
-    Prefer a pre-measured duration (question shown -> answer shown / exit),
-    then fall back to Anki's time_taken API.
-    """
-    if measured_seconds is not None:
-        try:
-            return max(0.0, float(measured_seconds))
-        except Exception:
-            pass
-
-    try:
-        if hasattr(card, "time_taken"):
-            try:
-                ms = card.time_taken()  # Anki card API (ms)
-            except TypeError:
-                ms = card.time_taken(capped=False)
-            if ms:
-                return max(0.0, float(ms) / 1000.0)
-    except Exception:
-        pass
-
-    try:
-        rc = getattr(reviewer, "card", None)
-        if rc is not None and hasattr(rc, "time_taken"):
-            try:
-                ms = rc.time_taken()
-            except TypeError:
-                ms = rc.time_taken(capped=False)
-            if ms:
-                return max(0.0, float(ms) / 1000.0)
-    except Exception:
-        pass
-
-    return 0.0
-
-
 def _show_scheduled_debug(
     selected_ids: list[int],
     picked_meta: dict[int, dict],
@@ -1699,7 +1705,7 @@ def _activate_incremento_session(
     def _on_card_shown(card) -> None:
         try:
             state.last_shown_cid = card.id
-            state.question_started_at[card.id] = time.monotonic()
+            state.question_started_at[card.id] = study_clock.elapsed()
         except Exception:
             pass
 
@@ -1712,13 +1718,13 @@ def _activate_incremento_session(
             started = state.question_started_at.get(cid)
             if started is None:
                 return
-            state.measured_review_seconds[cid] = max(0.0, time.monotonic() - started)
+            state.measured_review_seconds[cid] = study_clock.elapsed() - started
         except Exception:
             pass
 
     def _on_card_answered(reviewer, card, ease: int) -> None:
         try:
-            _record_incremento_answer(state, reviewer, card)
+            _record_incremento_answer(state, card)
         except Exception as e:
             _emit_diagnostic_event(
                 "incremento_session_answer_tracking_failed",
@@ -1815,6 +1821,7 @@ def learnFunction(
     branch_scope: dict | None = None,
     dialog_factory=None,
     dispose_dialog=None,
+    dialog_saves_on_accept: bool = False,
 ) -> None:
     """Configure and start a session using a frontend-supplied dialog factory."""
     try:
@@ -1835,7 +1842,8 @@ def learnFunction(
     try:
         if not dlg.exec():
             return
-        dlg.save_config()
+        if not dialog_saves_on_accept:
+            dlg.save_config()
         addon_config = load_addon_config(mw.addonManager, _ADDON_PKG)
         cfg = dlg.to_config()
         preview_override = (
@@ -1863,12 +1871,17 @@ def learnFunction(
     session_deck_name = incremento_session_deck_name(dialog_profile_name)
     branch_scope_copy = copy.deepcopy(branch_scope)
     preview_copy = copy.deepcopy(preview_override)
+    collection = mw.col
     profile = _active_profile()
+    reading_plan = reading_plan_from_config(addon_config, profile)
     launch_token = _begin_session_launch()
     topic_classifier = resolve_topic_card_classifier(
         copy.deepcopy(addon_config),
         scheduler_config=cfg,
     )
+
+    def _launch_is_current() -> bool:
+        return mw.col is collection and _is_current_session_launch(launch_token, profile)
 
     def _select_session(col) -> _SessionSelectionOperationResult:
         _emit_diagnostic_event(
@@ -1894,8 +1907,9 @@ def learnFunction(
             topic_classifier=topic_classifier,
             profile=profile,
             session_deck_name=session_deck_name,
+            reading_plan=reading_plan,
         )
-        if not preview_copy:
+        if not preview_copy or len(picker.selected_ids) < len(preview_copy.get("selected_ids", ())):
             picker.pick_until(cfg.session_card_count)
 
         selected_ids = list(picker.selected_ids)
@@ -1919,8 +1933,30 @@ def learnFunction(
     def _build_session_deck(
         col,
         selection: _SessionSelectionOperationResult,
-    ) -> _SessionBuildOperationResult:
-        selected_ids = list(selection.selected_ids)
+        latest_plan: ReadingPlan,
+    ) -> _SessionBuildOperationResult | None:
+        # A queued operation may receive a replacement collection, even when
+        # Anki has reopened a profile with the same name.
+        if col is not collection or not _launch_is_current():
+            return None
+        picker = selection.picker
+        if latest_plan.order or reading_plan.order:
+            previous_exclusions = picker.reading_plan_excluded
+            picker.refresh_reading_plan(latest_plan, col=col)
+            if picker.reading_plan_excluded != previous_exclusions:
+                picker.discard_unavailable(picker.reading_plan_excluded.intersection(picker.selected_ids), temporary=True)
+                picker.pick_until(cfg.session_card_count)
+        selected_ids = list(picker.selected_ids)
+        if not selected_ids:
+            return _SessionBuildOperationResult(
+                changes=None,
+                picker=selection.picker,
+                stats=selection.stats,
+                selected_ids=[],
+                picked_meta=copy.deepcopy(picker.picked_meta),
+                session_time_snapshot=copy.deepcopy(selection.session_time_snapshot),
+                deck_id=None,
+            )
         _emit_diagnostic_event(
             "incremento_session_phase",
             phase="deck_build_started",
@@ -1954,7 +1990,7 @@ def learnFunction(
         )
 
     def _activate_if_current(result: _SessionBuildOperationResult) -> None:
-        if not _is_current_session_launch(launch_token, profile):
+        if not _launch_is_current():
             return
         _activate_incremento_session(
             result,
@@ -1964,7 +2000,7 @@ def learnFunction(
         )
 
     def _build_success(result: _SessionBuildOperationResult) -> None:
-        if not _is_current_session_launch(launch_token, profile):
+        if not _launch_is_current():
             return
         _emit_diagnostic_event(
             "incremento_session_build_succeeded",
@@ -1976,16 +2012,18 @@ def learnFunction(
             phase="activation_scheduled",
             selected_count=len(result.selected_ids),
         )
-        # The no-progress mutation helper dispatches normal collection-change
-        # hooks immediately after this success callback. Enter review after
-        # those hooks and native UI teardown have had time to settle.
-        _defer_profile_ui_action(
-            profile,
-            lambda: _activate_if_current(result),
-        )
+        # The no-progress mutation already dispatched collection-change hooks.
+        # Leave time for Qt to finish closing the setup dialog before review.
+        def activate() -> None:
+            _activate_if_current(result)
+
+        if result.deck_id is not None and result.selected_ids and not getattr(cfg, "show_debug", False):
+            _defer_initial_session_activation(activate, _launch_is_current)
+        else:
+            _defer_collection_ui_action(activate)
 
     def _show_failure_if_current(exc: Exception) -> None:
-        if not _is_current_session_launch(launch_token, profile):
+        if not _launch_is_current():
             return
         showInfo(t("backend_session_start_incremento_failed", error=exc))
 
@@ -1999,38 +2037,43 @@ def learnFunction(
             lambda: _show_failure_if_current(exc),
         )
 
-    def _selection_success(selection: _SessionSelectionOperationResult) -> None:
-        if not _is_current_session_launch(launch_token, profile):
-            return
-        if not selection.selected_ids:
-            _build_success(
-                _SessionBuildOperationResult(
-                    changes=_empty_op_changes(),
-                    picker=selection.picker,
-                    stats=selection.stats,
-                    selected_ids=[],
-                    picked_meta=copy.deepcopy(selection.picked_meta),
-                    session_time_snapshot=copy.deepcopy(
-                        selection.session_time_snapshot
-                    ),
-                    deck_id=None,
-                )
-            )
-            return
-
-        def _build(col) -> _SessionBuildOperationResult:
-            return _build_session_deck(col, selection)
-
+    def _queue_deck_build(operation) -> None:
         try:
             _run_collection_mutation_without_progress(
                 parent=mw,
-                op=_build,
+                op=operation,
                 success=_build_success,
                 failure=_failure,
-                initiator=_build,
+                initiator=operation,
             )
         except Exception as exc:
             _failure(exc)
+
+    def _selection_success(selection: _SessionSelectionOperationResult) -> None:
+        if not _launch_is_current():
+            return
+        latest_plan = reading_plan_from_config(load_addon_config(mw.addonManager, _ADDON_PKG), profile)
+        if not selection.selected_ids and not (latest_plan.order or reading_plan.order):
+            result = _build_session_deck(collection, selection, latest_plan)
+            if result is not None:
+                _build_success(result)
+            return
+
+        def _build(col):
+            return _build_session_deck(col, selection, latest_plan)
+
+        _queue_deck_build(_build)
+
+    if preview_copy:
+        # Restoring a ready preview is a short read-only operation. Reuse its
+        # snapshot and validate deck admission in the same serialized worker.
+        def _build_from_preview(col):
+            if col is not collection or not _launch_is_current():
+                return None
+            return _build_session_deck(col, _select_session(col), reading_plan)
+
+        _queue_deck_build(_build_from_preview)
+        return
 
     try:
         _run_collection_query(

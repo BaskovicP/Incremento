@@ -122,16 +122,19 @@ def list_pdf_page_links(addon_dir, profile, card_id, page):
                 f"LEFT JOIN content_items c ON c.content_id=l.{opposite}_content_id "
                 f"WHERE {predicate} AND l.{side}_page=? AND l.source_kind='pdf' AND l.source_page>0 "
                 "ORDER BY l.id LIMIT 200", (value, page)).fetchall()
-            rows.extend(dict(zip(keys, row)) for row in results)
+            rows.extend(results)
     # A link from a page to itself needs only one visible button.
     seen = set()
     connections = []
-    for row in sorted(rows, key=lambda row: (row['id'], row['direction'])):
-        if row['id'] not in seen:
+    for fields in sorted(rows, key=lambda row: (row[0], row[1])):
+        if fields[0] not in seen:
+            row = dict(zip(keys, fields))
             row['target_passage'] = decode_passage(row['target_passage'])
-            seen.add(row['id'])
+            seen.add(fields[0])
             connections.append(row)
-    return connections[:200]
+            if len(connections) == 200:
+                break
+    return connections
 
 
 def remove_document_link(addon_dir, profile, link_id, *, source_card_id):

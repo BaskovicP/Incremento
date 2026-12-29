@@ -124,7 +124,7 @@ Migration 16 adds nullable `source_y` and `target_y` physical-page fractions to 
 
 `backend/pdf_reader_state.py` owns each supplemental reader's transient page, zoom, scroll, nonce and lifetime. `frontend/pdf_reference_workspace.py` resolves live PDF identities via a captured-profile QueryOp, contains paths within that profile's PDF directory, and supplies a separate restricted WebEngine profile/page/interceptor per view. The reference app in `frontend/src/ReferencePdfViewer.jsx` and `referencePdfReader.mjs` mounts independently of the primary reader; it never dispatches primary-reader progress or scheduling commands. One floating preview and one pinned reference bound WebEngine resource use. Pinning reparents the same view without reloading. Source-aware extraction passes the reference card explicitly to Add Card instead of consulting the primary dock's globals. Profile close invalidates all pending references and link dialogs. The existing primary reader remains the compatibility adapter for normal study and its progress/timer hooks.
 
-`frontend/workspace.py`, `workspace_tabs.py`, and `workspace_session.py` own native pane/tab presentation, bounded in-memory closed-tab history, and captured-profile content reopening. Config normalization in `backend/workspace_layouts.py` accepts only bounded presentation metadata, canonical card references, and uncredentialed HTTP(S) search URLs. Named layouts live in `workspace_layouts`; each profile's last session lives in `workspace_last_sessions`, controlled at startup by `workspace_restore_last_session`. Session checkpoints read live UI state without collection or filesystem scans, and root lifecycle wiring captures them before reader teardown. Reopening resolves card/file identity and current reading limits through the existing QueryOp path; existing writing autosave and Add Card draft owners retain all content. Native Qt identities remain intact across sorting, pinning, and group collapse. Workspace shortcuts use the existing QAction registry and Settings conflict validation.
+`frontend/workspace.py`, `workspace_tabs.py`, and `workspace_session.py` own native pane/tab presentation, bounded in-memory closed-tab history, and captured-profile content reopening. Config normalization in `backend/workspace_layouts.py` accepts only bounded presentation metadata, canonical card references, and uncredentialed HTTP(S) search URLs. Named layouts live in `workspace_layouts`. Normalization drops legacy PDF page and scroll overrides from named layouts. Each profile's last session lives in `workspace_last_sessions`, controlled at startup by `workspace_restore_last_session`. Session checkpoints read live UI state without collection or filesystem scans, and root lifecycle wiring captures them before reader teardown. Reopening resolves card/file identity and current reading limits through the existing QueryOp path. Migration 28 adds `pdf_side_progress` for the latest workspace side PDF page and scroll, scoped to the profile, card, and current filename. The side bridge updates the pair together, separately from main-reader progress and from the named layout. Existing writing autosave and Add Card draft owners retain all content. Native Qt identities remain intact across sorting, pinning, and group collapse. Workspace shortcuts use the existing QAction registry and Settings conflict validation.
 
 Migration 10 adds `reader_custom_colors`, a bounded, ordered sixteen-slot palette
 shared by the PDF and EPUB annotation pickers within each profile. The shared Qt
@@ -164,7 +164,11 @@ PDF.js receives reassembled requested ranges with streaming and automatic
 whole-file prefetch disabled. No network listener or CSP expansion is involved.
 The visible page renders first; cancellable idle display renders on tiny temporary
 canvases prepare the moving ±5 page window within a 64 MiB estimated page-resource
-budget. The current page is always retained, even if it alone exceeds the budget;
+budget. A turn to the page already preparing reuses that work, and navigating
+elsewhere cancels it. When first sync starts from an unchanged managed PDF and
+its new reader copy has the same appearances, the open viewer keeps its byte
+source and decoded pages until the managed bytes change.
+The current page is always retained, even if it alone exceeds the budget;
 idle decoding stops before exhausting the remaining headroom. Hidden readers
 release neighboring pages. PDF.js image resizing also has an explicit 32 MiB
 canvas-area limit. `pdfPageResources.mjs` shares ownership between foreground
@@ -172,7 +176,13 @@ renders, the page window and footnote previews, so disposing a preview cannot
 clean a page in use by the reader. Preview caches have a separate 32 MiB estimated
 budget and four-entry ceiling. Text and decoded page resources are released
 together; selection and font metadata share one streamed extraction, reused on
-zoom. Annotation indexes and normalized geometry are reused until edits arrive,
+zoom. PDF drag selection and its handles share text-row geometry across scrolls.
+A selection contained in one text run paints during the gesture. Resize handles
+also paint immediately across up to eight text runs; wider selections coalesce
+their overlay updates once per frame. A captured selection handle accepts raw
+pointer samples when the webview supplies them, with standard pointer moves as
+the fallback. Both inputs use the same endpoint resolver and the release event
+applies the final position. Annotation indexes and normalized geometry are reused until edits arrive,
 and note tooltips subscribe independently of the reader.
 
 `frontend/pdf_annotation_sync.py` coalesces automatic saves after 400 ms of quiet;

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import math
+from functools import lru_cache
 from pathlib import Path
 
 from bs4 import BeautifulSoup
@@ -104,25 +105,43 @@ def _contained_file(root, filename):
         return None
 
 
-def _epub_metadata(addon_dir, profile, filename):
+def _epub_metadata_path(addon_dir, profile, filename):
     raw = str(filename or "").replace("\\", "/")
     if not raw or ".." in raw.split("/"):
         return None
     root = paths.get_epub_extract_root(addon_dir, profile)
-    path = _contained_file(root, Path(raw).name + "/metadata.json")
-    if path is None:
+    return _contained_file(root, Path(raw).name + "/metadata.json")
+
+
+def _read_epub_metadata(path):
+    with path.open("rb") as stream:
+        data = stream.read(MAX_METADATA_BYTES + 1)
+    if len(data) > MAX_METADATA_BYTES:
         return None
-    try:
-        if path.stat().st_size > MAX_METADATA_BYTES:
-            return None
-        with path.open("rb") as stream:
-            data = stream.read(MAX_METADATA_BYTES + 1)
-        if len(data) > MAX_METADATA_BYTES:
-            return None
-        metadata = json.loads(data)
-        return metadata if isinstance(metadata, dict) else None
-    except (OSError, ValueError):
-        return None
+    metadata = json.loads(data)
+    return metadata if isinstance(metadata, dict) else None
+
+
+@lru_cache(maxsize=128)
+def _cached_epub_lengths(path, _signature):
+    return _epub_lengths(_read_epub_metadata(path))
+
+
+def _file_signature(info):
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _epub_file_lengths(addon_dir, profile, filename):
+    path = _epub_metadata_path(addon_dir, profile, filename)
+    if path is not None:
+        try:
+            info = path.stat()
+            if info.st_size <= MAX_METADATA_BYTES:
+                # Cache only lengths, and resolve the managed path before every use.
+                return _cached_epub_lengths(path, _file_signature(info))
+        except (OSError, ValueError):
+            pass
+    return ()
 
 
 def _pdf_page_count(path):
@@ -135,12 +154,44 @@ def _pdf_page_count(path):
         return None
 
 
-def _progress_rows(connection, table, ids):
+@lru_cache(maxsize=512)
+def _cached_pdf_page_count(path, _signature, counter):
+    count = counter(path)
+    if not count:
+        # Missing or temporarily unreadable files should be retried.
+        raise ValueError("PDF page count unavailable")
+    return count
+
+
+def _pdf_file_pages(path, counter):
+    try:
+        return _cached_pdf_page_count(path, _file_signature(path.stat()), counter)
+    except (OSError, ValueError):
+        return None
+
+
+_PROGRESS_COLUMNS = {
+    "pdf": ("card_id", "read_page"),
+    "epub": ("card_id", "read_section_index", "read_anchor_json", "is_finished"),
+}
+
+
+def _progress_rows(connection, kind, ids):
+    if not ids:
+        return {}
+    columns = _PROGRESS_COLUMNS[kind]
     cursor = connection.execute(
-        f"SELECT * FROM {table} WHERE card_id IN ({','.join('?' for _ in ids)})", ids,
+        f"SELECT {', '.join(columns)} FROM {kind}_progress WHERE card_id IN ({','.join('?' for _ in ids)})",
+        ids,
     )
-    columns = [column[0] for column in cursor.description]
-    return {int(row[0]): dict(zip(columns, row)) for row in cursor.fetchall()}
+    return {int(row[0]): dict(zip(columns, row)) for row in cursor}
+
+
+def _display_title(title):
+    title = title[:8192]
+    if "<" not in title and "&" not in title and "\r" not in title:
+        return title.strip()
+    return BeautifulSoup(title, "html.parser").get_text(" ", strip=True)
 
 
 def document_progress_from_collection(collection, addon_dir, profile, *, should_cancel=None, pdf_page_counter=None,
@@ -178,8 +229,10 @@ def document_progress_from_collection(collection, addon_dir, profile, *, should_
             )
             if not rows:
                 return result
-            ids = [int(row[0]) for row in rows]
-            progress = {kind: _progress_rows(connection, kind + "_progress", ids) for kind in ("pdf", "epub")}
+            ids_by_kind = {"pdf": [], "epub": []}
+            for cid, mid, _fields in rows:
+                ids_by_kind[models[int(mid)][0]].append(int(cid))
+            progress = {kind: _progress_rows(connection, kind, ids) for kind, ids in ids_by_kind.items()}
             for cid, mid, raw_fields in rows:
                 if cancelled():
                     return None
@@ -189,18 +242,18 @@ def document_progress_from_collection(collection, addon_dir, profile, *, should_
                 filename = values[filename_index] if filename_index < len(values) else ""
                 title_index = fields.get("Title", len(values))
                 title = values[title_index] if title_index < len(values) else ""
-                title = BeautifulSoup(title[:8192], "html.parser").get_text(" ", strip=True)
+                title = _display_title(title)
                 title = title or Path(filename).stem[:256]
                 saved = progress[kind].get(int(cid))
                 key = (kind, filename)
                 if key not in totals:
                     if kind == "pdf":
                         path = _contained_file(paths.get_pdf_dir(addon_dir, profile), filename)
-                        totals[key] = count_pdf_pages(path) if path else None
+                        totals[key] = _pdf_file_pages(path, count_pdf_pages) if path else None
                     else:
                         # Keep only lengths in this request's cache, never a whole
                         # library's extracted text in memory at once.
-                        totals[key] = _epub_lengths(_epub_metadata(addon_dir, profile, filename))
+                        totals[key] = _epub_file_lengths(addon_dir, profile, filename)
                 completion = pdf_completion(totals[key], saved) if kind == "pdf" else epub_completion(totals[key], saved)
                 if filename and completion['total'] is not None:
                     coverage = coverage_summary(addon_dir, profile, kind, int(cid), filename,
@@ -211,7 +264,7 @@ def document_progress_from_collection(collection, addon_dir, profile, *, should_
                         completion.update(read=coverage['marked'], left=coverage['total'] - coverage['marked'],
                                           percent=coverage['marked_percent'])
                 result.append({"card_id": int(cid), "title": title, "kind": kind, **completion})
-            last_id = ids[-1]
+            last_id = int(rows[-1][0])
         return None
     except Exception:
         return None
