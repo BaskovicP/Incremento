@@ -28,6 +28,7 @@ CONFIG_DEPENDENCIES = (
     ROOT / "backend" / "workspace_layouts.py",
     ROOT / "backend" / "content_safety.py",
     ROOT / "backend" / "highlight_colors.py",
+    ROOT / "backend" / "reading_plan.py",
     ROOT / "backend" / "paths.py",
 )
 OUTPUT_LIMIT = 2_000
@@ -58,7 +59,8 @@ MUTATIONS = (
     ),
     Mutation(
         "drop_forward_compatible_keys",
-        "config = copy.deepcopy(dict(raw or {}))",
+        ('config = copy.deepcopy({key: value for key, value in source.items()\n'
+         '                            if key not in {"dialog", "profiles", "scheduler_presets"}})'),
         "config = {}",
     ),
 )
