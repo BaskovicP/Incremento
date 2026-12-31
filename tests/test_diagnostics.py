@@ -461,6 +461,21 @@ def test_shipped_config_keys_are_explicitly_known() -> None:
     assert set(shipped) <= diagnostics._KNOWN_CONFIG_KEYS
 
 
+def test_reading_diagnostics_keep_reminder_delays_and_redact_private_values():
+    settings = diagnostics.sanitize_config({
+        "bookshelf_reading_plan_by_profile": {"Private Profile": {"order": [123456789]}},
+        "reading_reminder_minutes": 20,
+        "card_reminder_seconds": 180,
+        "card_reminder_note_types": ["Private Note Type"],
+    })["settings"]
+    assert settings == {
+        "bookshelf_reading_plan_by_profile": {"redacted": True, "kind": "private_value", "count": 1},
+        "reading_reminder_minutes": 20,
+        "card_reminder_seconds": 180,
+        "card_reminder_note_types": {"redacted": True, "kind": "private_value", "count": 1},
+    }
+
+
 def test_mcp_diagnostics_export_only_connection_permission_booleans():
     snapshot = diagnostics.sanitize_config({"mcp_enabled": True, "mcp_allow_writes": False,
                                             "mcp_token": "private-connection-secret"})
