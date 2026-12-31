@@ -151,7 +151,8 @@ def test_destination_actions_and_pdf_bytes_cross_the_injected_javascript_bridge(
             'backend.pdf_manager': types.SimpleNamespace(get_pdf_daily_limit_status=lambda *a, **kw: {},
                 get_pdf_resume_position=lambda *a: (1, 0)),
             'frontend.pdf_dock': types.SimpleNamespace(_PdfRequestInterceptor=Interceptor,
-                _WORKER_URL='file:///synthetic-worker.js', _DOCK_HTML='file:///synthetic-reader.html'),
+                _WORKER_URL='file:///synthetic-worker.js', _DOCK_HTML='file:///synthetic-reader.html',
+                _submit_pdf_file_work=submit),
         }.items(): sys.modules[name] = module
         from frontend import pdf_destination_dialog as destination, pdf_reference_workspace as workspace
         workspace.mw = types.SimpleNamespace(taskman=types.SimpleNamespace(run_in_background=submit))

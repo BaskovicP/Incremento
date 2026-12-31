@@ -83,7 +83,7 @@ class WorkspaceLayouts:
             return False
         panes = self.visible_panes()
         anchor = self._tab_anchor
-        anchor_focus = _focus(anchor)
+        anchor_focus = _focus(anchor) if anchor in panes else None
         if anchor not in panes or (anchor.isFloating() and not (anchor_focus is not None and anchor_focus.active)):
             anchor = next((pane for pane in panes if pane in self._tab_members
                            and pane is not dock and not pane.isFloating()), None)
