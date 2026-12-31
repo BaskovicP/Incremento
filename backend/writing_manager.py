@@ -387,7 +387,7 @@ def _create_new_writing_card(
         note["Title"] = stored_title
         note[WRITING_FILE_FIELD] = relpath
         apply_incremento_metadata(note, resolved_metadata)
-        for tag in ["Incremento"] + [t for t in (tags or []) if t != "Incremento"]:
+        for tag in tags or []:
             if not tag:
                 continue
             if hasattr(note, "add_tag"):

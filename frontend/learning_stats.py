@@ -17,6 +17,7 @@ try:
         daily_tag_breakdown_from_collection,
         learning_outcome_history_from_collection,
         learning_card_states_from_collection,
+        period_tag_breakdown_from_collection,
     )
     from ..backend.document_statistics import document_progress_from_collection
     from ..backend.topic_scheduler import resolve_topic_card_classifier
@@ -31,6 +32,7 @@ except ImportError:
         daily_tag_breakdown_from_collection,
         learning_outcome_history_from_collection,
         learning_card_states_from_collection,
+        period_tag_breakdown_from_collection,
     )
     from backend.document_statistics import document_progress_from_collection
     from backend.topic_scheduler import resolve_topic_card_classifier
@@ -247,6 +249,49 @@ def request_learning_outcome_history(parent, profile, day_end_time, on_result, *
     _request_learning_statistics(
         parent, profile, day_end_time, on_result, is_current=is_current,
         load=lambda col, classifier: learning_outcome_history_from_collection(col, day_end_time, days=60, classifier=classifier),
+    )
+
+
+def request_period_tag_breakdown(parent, profile, day_end_time, days, on_result, *, is_current, cancelled):
+    collection = getattr(mw, "col", None)
+
+    def load(col, classifier):
+        if col is not collection or cancelled():
+            return None
+        return period_tag_breakdown_from_collection(
+            col, day_end_time, days=days, classifier=classifier, should_cancel=cancelled,
+        )
+
+    _request_learning_statistics(
+        parent, profile, day_end_time, on_result, is_current=is_current, load=load,
+    )
+
+
+def request_priority_protection(parent, addon_dir, profile, day_end_time, on_result, *, is_current, cancelled):
+    if getattr(mw, "col", None) is None:
+        if is_current():
+            on_result(None)
+        return
+    try:
+        from ..backend.config_service import load_addon_config
+        from ..backend.priority_manager import configured_priority_lower_is_more_important
+        from ..backend.priority_protection import priority_protection_from_collection
+        from ..backend.reading_plan import reading_plan_from_config
+    except ImportError:
+        from backend.config_service import load_addon_config
+        from backend.priority_manager import configured_priority_lower_is_more_important
+        from backend.priority_protection import priority_protection_from_collection
+        from backend.reading_plan import reading_plan_from_config
+
+    config = load_addon_config(mw.addonManager, __name__.split(".")[0])
+    plan = reading_plan_from_config(config, profile)
+    lower_is_more_important = configured_priority_lower_is_more_important(config)
+    _request_learning_statistics(
+        parent, profile, day_end_time, on_result, is_current=is_current,
+        load=lambda col, classifier: priority_protection_from_collection(
+            col, addon_dir, profile, day_end_time, classifier=classifier, plan=plan,
+            lower_is_more_important=lower_is_more_important, should_cancel=cancelled,
+        ),
     )
 
 

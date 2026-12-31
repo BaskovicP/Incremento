@@ -136,7 +136,7 @@ class WorkspaceTabs(QObject):
         if not self._live(dock, include_focus=True):
             return False
         focus = getattr(self.manager.main, '_incremento_document_focus', None)
-        if focus is not None and focus.dock is dock:
+        if focus is not None and focus.dock is dock and not focus.using_dock_tabs:
             view = getattr(dock, '_view', focus.host)
             view.setFocus(Qt.FocusReason.ShortcutFocusReason)
             return True

@@ -8,7 +8,6 @@ import pytest
 from backend import i18n
 from frontend.reviewer_extract_button import build_reviewer_extract_button_js
 from frontend.reviewer_priority_badge import build_reviewer_priority_badge_js
-from frontend.reviewer_source_cover import build_reviewer_source_cover_js
 
 
 @pytest.mark.parametrize(
@@ -68,20 +67,3 @@ def test_priority_badge_localizes_all_metric_labels_and_preserves_schedule(monke
         assert json.dumps(label) in script
     assert json.dumps('Moj "Plan" <tomorrow>') in script
     assert 'badge.classList.remove("has-schedule")' in build_reviewer_priority_badge_js(52)
-
-
-@pytest.mark.parametrize(
-    ("locale", "label", "hint"),
-    [("hr", "Izvorni PDF", "Poveznica na izvor na ovoj kartici otvara dokument."),
-     ("zh-Hans", "来源 PDF", "此卡片上的来源链接可打开文档。")],
-)
-def test_source_cover_localizes_default_and_hint_but_preserves_supplied_labels(
-    monkeypatch, locale, label, hint,
-):
-    monkeypatch.setattr(i18n, "_translator", i18n.Translator(locale))
-    default = build_reviewer_source_cover_js('User "title" <内容>')
-    assert json.dumps(label) in default
-    assert json.dumps(hint) in default
-    assert json.dumps('User "title" <内容>') in default
-    supplied = build_reviewer_source_cover_js("Title", source_label="User reference")
-    assert json.dumps("User reference") in supplied

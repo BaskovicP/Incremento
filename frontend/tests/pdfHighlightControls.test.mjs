@@ -607,6 +607,20 @@ test('an empty page filter can recover all highlights without leaving the panel'
   assert.deepEqual(commands, []);
 });
 
+test('adding a note directly to a fresh PDF selection requests one highlight with an editor', () => {
+  const ui = viewer();
+  const selection = ui.render().find(node => node.props?.onTextClick);
+  ui.select();
+  selection.props.onAnnotateSelection();
+  const adds = ui.commands.filter(command => command.startsWith('incremento_pdf_hl_add:'));
+  assert.equal(adds.length, 1);
+  const {cardId, highlight, openNote} = JSON.parse(adds[0].slice('incremento_pdf_hl_add:'.length));
+  assert.equal(cardId, 42);
+  assert.equal(highlight.text, 'Selected passage');
+  assert.equal(highlight.color, selection.props.markColor);
+  assert.equal(openNote, true);
+});
+
 test('marking a fresh selection creates one PDF highlight without opening the annotation editor', () => {
   const ui = viewer();
   const selection = ui.render().find(node => node.props?.onTextClick);
@@ -615,7 +629,8 @@ test('marking a fresh selection creates one PDF highlight without opening the an
   selection.props.onMarkSelection();
   const adds = ui.commands.filter(command => command.startsWith('incremento_pdf_hl_add:'));
   assert.equal(adds.length, 1);
-  const {cardId, highlight} = JSON.parse(adds[0].slice('incremento_pdf_hl_add:'.length));
+  const {cardId, highlight, openNote} = JSON.parse(adds[0].slice('incremento_pdf_hl_add:'.length));
+  assert.equal(openNote, undefined);
   assert.equal(cardId, 42);
   assert.equal(highlight.text, 'Selected passage');
   assert.equal(highlight.color, selection.props.markColor);

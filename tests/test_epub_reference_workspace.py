@@ -116,6 +116,7 @@ def test_reference_extract_uses_its_captured_book_and_section(monkeypatch, works
     assert filled[0][0] == (1, 'A &lt;passage&gt;')
     assert filled[0][1]['source_card_id'] == 7
     assert filled[0][1]['source_position'] == 3
+    assert filled[0][1]['mark_topic'] is True
     assert 'incremento_open_epub:7:3:42:0.4' in filled[0][1]['citation_html']
 
 

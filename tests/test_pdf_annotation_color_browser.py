@@ -35,6 +35,7 @@ def test_pdf_annotation_palette_recolors_and_dismisses_without_losing_metadata(t
                 highlights.append({'id': f'saved-{index}', 'page': 1, 'color': 'yellow', 'text': text,
                     'note': 'Keep this note' if index else '', 'linked_note_id': 123 + index,
                     'rects': [{'x': rect.x0, 'y': rect.y0, 'w': rect.width, 'h': rect.height}]})
+            highlights[0]['text'] += '\nSame highlight second line'
             second_line = first.search_for('Same highlight second line')[0]
             highlights[0]['rects'].append({'x': second_line.x0, 'y': second_line.y0,
                 'w': second_line.width, 'h': second_line.height})
@@ -78,6 +79,17 @@ def test_pdf_annotation_palette_recolors_and_dismisses_without_losing_metadata(t
             }""", fixture)
             text = page.locator('#pdf-text-layer span').filter(has_text='Saved highlighted passage')
             expect(text).to_be_visible()
+            second_line = page.locator('#pdf-text-layer span').filter(has_text='Same highlight second line')
+            expected = 'Saved highlighted passage' + chr(10) + 'Same highlight second line'
+            for line in (text, second_line):
+                assert line.evaluate("""node => {
+                    const r = node.getBoundingClientRect();
+                    return window.incrementoPdfAnchorAtPoint(r.left + 2, r.top + r.height / 2).highlightText;
+                }""") == expected
+            assert text.evaluate("""node => {
+                const r = node.getBoundingClientRect();
+                return window.incrementoPdfAnchorAtPoint(r.right + 5, r.top + r.height / 2).highlightText;
+            }""") is None
             # Fit Width fills the reading area in both control views, including
             # short panes where the bottom of the page requires scrolling.
             def expect_fitted():
@@ -272,6 +284,15 @@ def test_pdf_annotation_palette_recolors_and_dismisses_without_losing_metadata(t
             added = page.evaluate("testCommands.filter(c => c.startsWith('incremento_pdf_hl_add:'))")
             assert [json.loads(message.split(':', 1)[1])['highlight']['color'] for message in added] == [
                 'blue', '#123abc', '#123abc']
+            select_passage()
+            selection_actions = page.locator('#pdf-selection-layer')
+            note = selection_actions.get_by_role('button', name='Add note', exact=True)
+            note.click()
+            added_note = page.evaluate("testCommands.filter(c => c.startsWith('incremento_pdf_hl_add:')).at(-1)")
+            payload = json.loads(added_note.split(':', 1)[1])
+            assert payload['openNote'] is True
+            assert payload['highlight']['text'] == text.inner_text()
+            expect(note).not_to_be_visible()
             page.screenshot(path=str(Path(sys.argv[4])/'default-color.png'))
             # Reopening restores saved colors, and switching documents clears the popup.
             page.evaluate("window.incrementoReceivePdfHighlights([JSON.parse(testCommands.filter(c => c.startsWith('incremento_pdf_hl_update:')).at(-1).split(':').slice(1).join(':')).highlight])")

@@ -96,7 +96,7 @@ def test_bookshelf_caption_choices_default_to_the_three_stats_and_allow_title_on
     assert config_service.normalize_config(normalized) == normalized
 
 
-@pytest.mark.parametrize('value,expected', [(True, True), (False, False), ('off', False), ('true', True), (None, True)])
+@pytest.mark.parametrize('value,expected', [(True, True), (False, False), ('off', False), ('true', True), (None, False)])
 def test_study_workspace_preference_normalizes_without_changing_saved_links_or_layouts(value, expected):
     raw = dict(study_workspace_enabled=value, future_setting={'keep': True},
                study_layout_by_profile={'A': {'book': {'focus': True}}})
@@ -107,8 +107,13 @@ def test_study_workspace_preference_normalizes_without_changing_saved_links_or_l
     assert config_service.normalize_config(normalized) == normalized
 
 
-def test_study_workspace_defaults_to_the_current_enhanced_view():
-    assert config_service.normalize_config({})['study_workspace_enabled'] is True
+def test_study_workspace_defaults_to_normal_review():
+    import json
+    from pathlib import Path
+
+    shipped = json.loads((Path(__file__).resolve().parents[1] / 'config.json').read_text())
+    assert config_service.normalize_config({})['study_workspace_enabled'] is False
+    assert shipped['study_workspace_enabled'] is False
 
 
 def test_annotation_default_is_yellow_and_saved_colors_are_normalized_per_profile():

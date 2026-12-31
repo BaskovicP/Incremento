@@ -6,12 +6,14 @@ timer_on_card_answered) and accesses live state via the module reference.
 """
 
 import os
+from collections.abc import Callable
 from datetime import date
+from functools import partial
 
 from aqt import mw
-from aqt.qt import (QWidget, QHBoxLayout, QPushButton, QLabel, QTimer,
+from aqt.qt import (QWidget, QGridLayout, QPushButton, QLabel, QTimer,
                     QDialog, QVBoxLayout, Qt, QToolBar, QSizePolicy,
-                    QApplication, qconnect)
+                    QApplication, QAbstractButton, QMessageBox, qconnect)
 
 try:
     from ..backend.i18n import t as _t, tn as _tn
@@ -21,10 +23,10 @@ except ImportError:
 
 try:
     from ..backend.config_service import load_addon_config
-    from ..backend.study_focus import study_clock
+    from ..backend.study_focus import card_timer, reading_timer, study_clock
 except ImportError:
     from config_service import load_addon_config  # type: ignore
-    from backend.study_focus import study_clock
+    from backend.study_focus import card_timer, reading_timer, study_clock
 
 # Addon root — same derivation used by learn_dialog.py and scheduler_config.py
 _ADDON_DIR = os.path.normpath(
@@ -491,18 +493,122 @@ def finish_timer(widget) -> None:
 
 # ── Timer widget ──────────────────────────────────────────────────────────────
 
+_CLOCK_STYLE = "font-weight: bold; font-family: monospace; qproperty-alignment: AlignCenter;"
+
+
+def reset_reading_timer() -> None:
+    reading_timer.reset()
+    card_timer.stop()
+    if _timer_widget is not None:
+        _timer_widget.reading_display.dismiss_reminder()
+        _timer_widget.reading_display.refresh()
+
+
+def configure_card_timer(config: dict) -> None:
+    card_timer.configure(config.get("card_reminder_seconds", 0), config.get("card_reminder_note_types", []))
+
+
+def stop_card_timer() -> None:
+    card_timer.stop()
+    if _timer_widget is not None:
+        _timer_widget.reading_display.dismiss_card_reminder()
+        _timer_widget.reading_display.render_elapsed()
+
+
+class _ReadingTimerDisplay(QLabel):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self._reminder = None
+        self._card_reminder = False
+        self.setStyleSheet(f"QLabel {{ {_CLOCK_STYLE} font-size: 15px; }}")
+        self._refresh_timer = QTimer(self)
+        self._refresh_timer.timeout.connect(self.refresh)
+        self._refresh_timer.start(1000)
+        self.refresh()
+
+    @staticmethod
+    def _format_elapsed(seconds: float) -> str:
+        minutes, seconds = divmod(int(seconds), 60)
+        hours, minutes = divmod(minutes, 60)
+        return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+
+    def render_elapsed(self) -> None:
+        elapsed = card_timer.elapsed
+        if elapsed is None:
+            elapsed = reading_timer.reading_seconds
+        self.setText(_t("admin_reading_timer_elapsed", reading=self._format_elapsed(elapsed)))
+
+    def refresh(self) -> None:
+        self.render_elapsed()
+        if self._reminder is not None:
+            return
+        seconds = card_timer.take_reminder()
+        if seconds is not None:
+            self._show_reminder(
+                _t("settings_card_timer"), _t("admin_card_timer_reminder", seconds=seconds), card=True
+            )
+            return
+        minutes = reading_timer.take_reminder()
+        if minutes is not None:
+            self._show_reminder(
+                _t("settings_reading_timer"), _t("admin_reading_timer_reminder", minutes=minutes)
+            )
+
+    def _show_reminder(self, title: str, message: str, *, card: bool = False) -> None:
+        reminder = QMessageBox(mw)
+        reminder.setWindowModality(Qt.WindowModality.NonModal)
+        reminder.setWindowTitle(title)
+        reminder.setText(message)
+        reminder.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        actions: dict[QAbstractButton, Callable[[], None]] = {}
+        if card:
+            reset_button = reminder.addButton(_t("admin_card_timer_reset"), QMessageBox.ButtonRole.ResetRole)
+            actions[reset_button] = card_timer.reset_elapsed
+            for minutes in (3, 5, 10):
+                button = reminder.addButton(
+                    _t("admin_card_timer_snooze", minutes=minutes), QMessageBox.ButtonRole.ActionRole
+                )
+                actions[button] = partial(card_timer.snooze_reminder, minutes)
+            continue_button = reminder.addButton(_t("admin_session_continue"), QMessageBox.ButtonRole.AcceptRole)
+            reminder.setDefaultButton(continue_button)
+            reminder.setEscapeButton(continue_button)
+        else:
+            reminder.setStandardButtons(QMessageBox.StandardButton.Ok)
+        reminder.finished.connect(lambda _result: self._reminder_finished(reminder, actions))
+        self._reminder = reminder
+        self._card_reminder = card
+        reminder.show()
+
+    def _reminder_finished(
+        self, reminder: QMessageBox, actions: dict[QAbstractButton, Callable[[], None]]
+    ) -> None:
+        if reminder is not self._reminder:
+            return
+        self._reminder = None
+        self._card_reminder = False
+        action = actions.get(reminder.clickedButton())
+        if action is not None:
+            action()
+            self.render_elapsed()
+
+    def dismiss_card_reminder(self) -> None:
+        if self._card_reminder:
+            self.dismiss_reminder()
+
+    def dismiss_reminder(self) -> None:
+        if self._reminder is not None:
+            reminder = self._reminder
+            self._reminder = None
+            self._card_reminder = False
+            reminder.close()
+
+
 class _TimerWidget(QWidget):
     """Compact focus timer embedded in the Anki toolbar (never overlaps cards)."""
 
     _PRESETS = [5, 10, 15, 25, 30, 45, 60]
-    _NORMAL_SS = (
-        "QLabel { font-size: 18px; font-weight: bold; font-family: monospace;"
-        " min-width: 72px; qproperty-alignment: AlignCenter; }"
-    )
-    _URGENT_SS = (
-        "QLabel { font-size: 18px; font-weight: bold; font-family: monospace;"
-        " min-width: 72px; color: #ff4444; qproperty-alignment: AlignCenter; }"
-    )
+    _NORMAL_SS = f"QLabel {{ {_CLOCK_STYLE} font-size: 18px; min-width: 72px; }}"
+    _URGENT_SS = f"QLabel {{ {_CLOCK_STYLE} font-size: 18px; min-width: 72px; color: #ff4444; }}"
     _PRESET_SS = (
         "QPushButton { padding: 2px 7px; border-radius: 3px; }"
         " QPushButton:checked { color: #ff8c00; font-weight: bold; }"
@@ -517,40 +623,41 @@ class _TimerWidget(QWidget):
         self._qt_timer.setInterval(1000)
         self._qt_timer.timeout.connect(self._tick)
 
-        row = QHBoxLayout(self)
-        row.setContentsMargins(10, 2, 10, 2)
-        row.setSpacing(5)
+        layout = QGridLayout(self)
+        layout.setContentsMargins(10, 2, 10, 2)
+        layout.setHorizontalSpacing(5)
+        layout.setVerticalSpacing(1)
 
         self._preset_btns: dict[int, QPushButton] = {}
-        for m in self._PRESETS:
+        for column, m in enumerate(self._PRESETS):
             b = QPushButton(str(m))
             b.setToolTip(_t("hover_timer_preset", minutes=m))
             b.setCheckable(True)
             b.setFixedHeight(22)
             b.setStyleSheet(self._PRESET_SS)
             b.clicked.connect(lambda _, mins=m: self._pick(mins))
-            row.addWidget(b)
+            layout.addWidget(b, 0, column)
             self._preset_btns[m] = b
 
-        row.addSpacing(8)
-
+        clock_column = len(self._PRESETS)
         self._display = QLabel("30:00")
         self._display.setStyleSheet(self._NORMAL_SS)
-        row.addWidget(self._display)
-
-        row.addSpacing(4)
+        layout.addWidget(self._display, 0, clock_column)
 
         self._start_btn = QPushButton(_t("admin_timer_start"))
         self._start_btn.setFixedHeight(22)
         self._start_btn.clicked.connect(self._toggle)
-        row.addWidget(self._start_btn)
+        layout.addWidget(self._start_btn, 0, clock_column + 1)
 
         reset_btn = QPushButton("↺")
         reset_btn.setFixedHeight(22)
         reset_btn.setFixedWidth(26)
         reset_btn.setToolTip(_t("admin_timer_reset"))
         reset_btn.clicked.connect(self._reset)
-        row.addWidget(reset_btn)
+        layout.addWidget(reset_btn, 0, clock_column + 2)
+
+        self.reading_display = _ReadingTimerDisplay(self)
+        layout.addWidget(self.reading_display, 1, clock_column)
 
         self._display.mouseDoubleClickEvent = lambda _: self._reset()
         self._pick(30, init=True)
@@ -691,9 +798,14 @@ def show_timer_summary() -> None:
 # ── Reviewer hooks ────────────────────────────────────────────────────────────
 
 def on_timer_question_shown(card) -> None:
-    """Records the current PDF page for timer stats."""
+    """Start the card stopwatch and record the current PDF page."""
     if card is None:
         return
+    if _timer_widget is not None:
+        _timer_widget.reading_display.dismiss_card_reminder()
+    card_timer.start(_card_note_type_name(card), focused=study_clock.has_focus)
+    if _timer_widget is not None:
+        _timer_widget.reading_display.render_elapsed()
     auto_start_timer_for_card(card)
     try:
         try:
@@ -713,6 +825,7 @@ def on_timer_question_shown(card) -> None:
 
 def timer_on_card_answered(reviewer, card, ease: int) -> None:
     """Global hook: counts answered cards only while the timer is running."""
+    stop_card_timer()
     record_card_answered()
 
 
@@ -741,6 +854,8 @@ def build_timer_toolbar(timer_toggle_action) -> None:
     # Restore saved visibility and sync the menu action checkmark
     _addon_pkg = __name__.split(".")[0]   # "incremento"
     cfg = load_addon_config(mw.addonManager, _addon_pkg)
+    reading_timer.set_reminder_minutes(cfg.get("reading_reminder_minutes", 0))
+    configure_card_timer(cfg)
     visible = cfg.get("show_timer", True)
     tb.setVisible(visible)
     timer_toggle_action.setChecked(visible)

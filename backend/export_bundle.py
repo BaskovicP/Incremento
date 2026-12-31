@@ -112,7 +112,7 @@ def should_skip_user_file(rel_path: str) -> bool:
         return False
 
     parts = [part for part in Path(rel).parts if part not in ("", ".")]
-    if "__pycache__" in parts or (parts and parts[0] == "bookshelf_cover_cache"):
+    if "__pycache__" in parts or (parts and parts[0] in {"bookshelf_cover_cache", "session_checkpoints"}):
         return True
 
     name = parts[-1] if parts else ""
@@ -121,7 +121,7 @@ def should_skip_user_file(rel_path: str) -> bool:
     if len(parts) == 2 and parts[0] == "db_checkpoints":
         if re.fullmatch(r"[0-9]+_[0-9a-f]{32}_[a-z0-9_-]+\.tmp(?:-journal|-wal|-shm)?", name):
             return True
-    if name.casefold().startswith((".mcp-", ".search-bookmarks-")):
+    if name.casefold().startswith((".mcp-", ".search-bookmarks-", ".knowledge-tree-folds-")):
         return True
     if name.casefold() == "simpletex_credentials.json" or name.casefold().startswith(".simpletex_credentials-"):
         return True

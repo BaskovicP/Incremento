@@ -26,8 +26,10 @@ try:
 except ImportError:
     from backend.i18n import t, tn
 import os
+import re
 import types
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
+from typing import Callable
 
 from aqt import mw, gui_hooks
 from aqt.utils import showInfo
@@ -39,10 +41,12 @@ except Exception:
     DYN_DUE = 6
 
 from .scheduler import NO_TAGS_KEY
-from .config_service import load_addon_config
+from .config_service import configured_day_end_time, load_addon_config
 from .reading_plan import ReadingPlan, reading_plan_from_config
 from .statistics import StatsManager, _empty, _empty_time
-from .study_focus import study_clock
+from .study_focus import review_time_limit, study_clock
+from .scheduler_config import MAX_SESSION_CARD_COUNT, SchedulerConfig, _config_from_dialog_dict
+from .session_checkpoint import load_session_checkpoint, save_session_checkpoint
 from .session_selection import INCREMENTO_DECK, SessionPicker, incremento_session_deck_name
 from .paths import get_active_profile as _active_profile
 from .topic_scheduler import resolve_topic_card_classifier
@@ -69,6 +73,8 @@ INCREMENTO_QUICK_OPEN_REVIEW_DECK = "Incremento Quick Open Review"
 _session_counts: dict = {"type": {}, "tags": {}, "mode": {}}
 _session_times: dict = _empty_time()
 _active_incremento_session_state = None
+_paused_incremento_session: tuple[object, int, Callable[[int], None]] | None = None
+_review_transition = 0
 _diagnostic_event_callback = None
 _session_debug_callback = None
 _session_launch_generation = 0
@@ -92,12 +98,16 @@ class _ActiveIncrementoSessionState:
     picked_meta: dict[int, dict]
     selected_ids: list[int]
     reviewed_ids: set[int] = field(default_factory=set)
-    question_started_at: dict[int, float] = field(default_factory=dict)
+    question_started_at: dict[int, tuple[float, float]] = field(default_factory=dict)
     measured_review_seconds: dict[int, float] = field(default_factory=dict)
+    recorded_review_seconds: dict[int, float] = field(default_factory=dict)
     last_shown_cid: int | None = None
     auto_refill_enabled: bool = False
     session_closed: bool = False
     refill_retry_pending: bool = False
+    deck_id: int | None = None
+    review_run: int = 0
+    restore_next_card: Callable[[], None] | None = None
 
 
 @dataclass
@@ -344,13 +354,44 @@ def is_incremento_session_deck_name(deck_name: str | None) -> bool:
     return name.startswith(prefix) and name.endswith(")") and len(name) > len(prefix) + 1
 
 
+def session_tracks_review_card(deck_name: str, card_id: int) -> bool:
+    """Identify cards whose aggregate time is owned by a running Session."""
+    state = _active_incremento_session_state
+    return bool(
+        state is not None
+        and not state.session_closed
+        and state.session_deck_name == deck_name
+        and card_id in state.picked_meta
+    )
+
+
 def reset_session_counts() -> None:
     from .review_time_tracker import reset_runtime_session_time
 
-    global _session_counts, _session_times
+    global _session_counts, _session_times, _paused_incremento_session
     _session_counts = _empty()
     _session_times = _empty_time()
+    _paused_incremento_session = None
     reset_runtime_session_time()
+
+
+def resume_incremento_session_on_review(new_state: str, _old_state: str) -> None:
+    """Reconnect the last auto-refill session when its deck is studied again."""
+    global _review_transition
+    _review_transition += 1
+    if new_state != "review" or _active_incremento_session_state is not None:
+        return
+    collection = getattr(mw, "col", None)
+    if collection is None:
+        return
+    deck_id = collection.decks.selected()
+    paused = _paused_incremento_session
+    if paused is not None and paused[:2] == (collection, deck_id):
+        paused[2](_review_transition)
+        return
+    name = collection.decks.name_if_exists(deck_id)
+    if is_incremento_session_deck_name(name):
+        _resume_saved_incremento_session(collection, deck_id, name, _review_transition)
 
 
 def get_session_counts() -> dict:
@@ -377,6 +418,7 @@ def snapshot_mcp_session() -> dict | None:
         "times": copy.deepcopy(_session_times), "counts": copy.deepcopy(_session_counts),
         "deck_name": state.session_deck_name, "reviewed_ids": sorted(state.reviewed_ids),
         "measured": dict(state.measured_review_seconds), "last_shown": state.last_shown_cid,
+        "recorded": dict(state.recorded_review_seconds),
     }
 
 
@@ -403,7 +445,9 @@ def restore_mcp_session(descriptor, *, col, addon_dir: str, profile: str, deck_i
     if state is not None:
         state.reviewed_ids = {int(cid) for cid in descriptor.get("reviewed_ids", [])}
         state.measured_review_seconds = {int(cid): float(value) for cid, value in descriptor.get("measured", {}).items()}
+        state.recorded_review_seconds = {int(cid): float(value) for cid, value in descriptor.get("recorded", {}).items()}
         state.last_shown_cid = descriptor.get("last_shown")
+        state.stats.session_time = copy.deepcopy(descriptor["times"])
         _session_counts = copy.deepcopy(descriptor.get("counts", _empty()))
         _session_times = copy.deepcopy(descriptor["times"])
 
@@ -1088,12 +1132,18 @@ def _schedule_deferred_auto_refill(
             return
 
         def _op(col):
-            return _maybe_auto_refill_active_session(
+            result = _maybe_auto_refill_active_session(
                 state,
                 col=col,
                 return_result=True,
                 reading_plan=reading_plan,
             )
+            if result.outcome not in {"closed", "missing_deck"} and state.deck_id is not None:
+                _save_incremento_checkpoint(
+                    col, state.deck_id, state.cfg, state.picker, state.reviewed_ids,
+                    counts=counts, times=times,
+                )
+            return result
 
         def _success(result) -> None:
             state.refill_retry_pending = False
@@ -1116,15 +1166,18 @@ def _schedule_deferred_auto_refill(
             print(f"[Incremento] deferred auto-refill error ({reason}): {exc}")
 
         try:
+            counts = copy.deepcopy(_session_counts)
+            times = copy.deepcopy(_session_times)
             profile = getattr(state.picker, "profile", None)
             reading_plan = (reading_plan_from_config(load_addon_config(mw.addonManager, _ADDON_PKG), profile)
                             if profile else None)
+            # The deferred advance reloads the review queue after the mutation.
             _run_collection_operation(
                 parent=mw,
                 op=_op,
                 success=_success,
                 failure=_failure,
-                initiator=state,
+                initiator=getattr(mw, "reviewer", None),
             )
         except Exception as exc:
             _failure(exc)
@@ -1140,9 +1193,11 @@ def _defer_next_card_until_refill_finishes(
     if reviewer is None or not state.auto_refill_enabled:
         return False
 
+    review_run = state.review_run
+
     def _replacement_factory(original_next, restore):
         def _wait_then_continue() -> None:
-            if state.session_closed:
+            if state.session_closed or state.review_run != review_run:
                 return
             if state.refill_retry_pending:
                 QTimer.singleShot(25, _wait_then_continue)
@@ -1153,14 +1208,69 @@ def _defer_next_card_until_refill_finishes(
 
         def _deferred_next() -> None:
             restore()
+            state.restore_next_card = None
             QTimer.singleShot(0, _wait_then_continue)
 
+        def _cancel() -> None:
+            if getattr(reviewer, "nextCard", None) is _deferred_next:
+                restore()
+
+        state.restore_next_card = _cancel
         return _deferred_next
 
     return install_one_shot_next_card_override(
         reviewer,
         _replacement_factory,
     )
+
+
+def _session_review_seconds(state: _ActiveIncrementoSessionState, cid: int, now: float) -> float:
+    measured = state.measured_review_seconds.get(cid)
+    if measured is not None:
+        return measured
+    timing = state.question_started_at.get(cid)
+    if timing is None:
+        return 0.0
+    started, limit = timing
+    return min(limit, max(0.0, now - started))
+
+
+def _session_review_result(cid: int, meta: dict, seconds: float):
+    return types.SimpleNamespace(
+        card=cid,
+        card_type=meta["card_type"],
+        tag=None if meta["tag"] == NO_TAGS_KEY else meta["tag"],
+        mode=meta["mode"],
+        review_seconds=seconds,
+    )
+
+
+def flush_active_document_review_time() -> None:
+    """Save new focused time for the current PDF or EPUB before loading Statistics."""
+    global _session_times
+
+    state = _active_incremento_session_state
+    if state is None or state.session_closed or mw.state != "review":
+        return
+    cid = state.last_shown_cid
+    card = getattr(mw.reviewer, "card", None)
+    if cid is None or cid != getattr(card, "id", None) or cid in state.reviewed_ids:
+        return
+    meta = state.picked_meta.get(cid)
+    if meta is None or meta["card_type"] not in {"pdf", "epub"}:
+        return
+
+    total = _session_review_seconds(state, cid, study_clock.elapsed())
+    seconds = total - state.recorded_review_seconds.get(cid, 0.0)
+    if seconds <= 0:
+        return
+    try:
+        state.stats.record_time_only(_session_review_result(cid, meta, seconds), seconds)
+    except Exception:
+        # Keep Statistics available and retry this interval on the next save.
+        return
+    state.recorded_review_seconds[cid] = total
+    _session_times = copy.deepcopy(state.stats.session_time)
 
 
 def _record_incremento_answer(
@@ -1170,26 +1280,24 @@ def _record_incremento_answer(
     global _session_times
 
     cid = card.id
+    if cid not in state.picked_meta and cid in state.selected_ids:
+        # Older decks know their members but did not save per-card picker metadata.
+        state.reviewed_ids.add(cid)
+        state.question_started_at.pop(cid, None)
+        state.measured_review_seconds.pop(cid, None)
+        return
     if cid in state.picked_meta and cid not in state.reviewed_ids:
         state.reviewed_ids.add(cid)
-        meta = state.picked_meta[cid]
-        tag = None if meta["tag"] == NO_TAGS_KEY else meta["tag"]
-        started = state.question_started_at.pop(cid, None)
-        seconds = state.measured_review_seconds.pop(cid, None)
-        if seconds is None:
-            seconds = study_clock.elapsed() - started if started is not None else 0.0
-        fake = types.SimpleNamespace(
-            card=cid,
-            card_type=meta["card_type"],
-            tag=tag,
-            mode=meta["mode"],
-            review_seconds=seconds,
-        )
+        total = _session_review_seconds(state, cid, study_clock.elapsed())
+        seconds = max(0.0, total - state.recorded_review_seconds.pop(cid, 0.0))
+        state.question_started_at.pop(cid, None)
+        state.measured_review_seconds.pop(cid, None)
+        result = _session_review_result(cid, state.picked_meta[cid], seconds)
         if study_clock.focused:
-            state.stats.record(fake, state.cfg.scheduler_scope)
-            _record_session_count(fake.card_type, fake.tag, fake.mode)
+            state.stats.record(result, state.cfg.scheduler_scope)
+            _record_session_count(result.card_type, result.tag, result.mode)
         elif seconds > 0:
-            state.stats.record_time_only(fake, seconds)
+            state.stats.record_time_only(result, seconds)
         _session_times = copy.deepcopy(state.stats.session_time)
 
     return None
@@ -1202,24 +1310,16 @@ def _flush_unanswered_time_for_state(state: _ActiveIncrementoSessionState) -> No
     state.session_closed = True
 
     now = study_clock.elapsed()
-    for pending_cid, started in list(state.question_started_at.items()):
-        if pending_cid not in state.measured_review_seconds:
-            state.measured_review_seconds[pending_cid] = now - started
-
-    for pending_cid, seconds in list(state.measured_review_seconds.items()):
-        if pending_cid in state.reviewed_ids:
+    pending_ids = dict.fromkeys((*state.measured_review_seconds, *state.question_started_at))
+    for cid in pending_ids:
+        if cid in state.reviewed_ids or cid not in state.picked_meta:
             continue
-        if pending_cid not in state.picked_meta:
-            continue
-        meta = state.picked_meta[pending_cid]
-        tag = None if meta["tag"] == NO_TAGS_KEY else meta["tag"]
-        fake = types.SimpleNamespace(
-            card=pending_cid,
-            card_type=meta["card_type"],
-            tag=tag,
-            mode=meta["mode"],
-        )
-        state.stats.record_time_only(fake, seconds)
+        total = _session_review_seconds(state, cid, now)
+        seconds = total - state.recorded_review_seconds.get(cid, 0.0)
+        if seconds > 0:
+            result = _session_review_result(cid, state.picked_meta[cid], seconds)
+            state.stats.record_time_only(result, seconds)
+            state.recorded_review_seconds[cid] = total
 
     _session_times = copy.deepcopy(state.stats.session_time)
 
@@ -1641,7 +1741,7 @@ def _activate_incremento_session(
     branch_scope: dict | None,
     session_deck_name: str,
 ) -> None:
-    global _active_incremento_session_state, _session_counts, _session_times
+    global _active_incremento_session_state, _paused_incremento_session, _session_counts, _session_times
 
     # Selection counts are scheduler bookkeeping. The public session counts
     # intentionally track cards actually answered by the reviewer.
@@ -1673,13 +1773,34 @@ def _activate_incremento_session(
         picked_meta=copy.deepcopy(result.picked_meta),
         selected_ids=list(result.selected_ids),
         auto_refill_enabled=bool(getattr(cfg, "auto_refill_session", False)),
+        deck_id=result.deck_id,
     )
     _active_incremento_session_state = state
+    _paused_incremento_session = None
+    collection = getattr(mw, "col", None)
     _emit_diagnostic_event(
         "incremento_session_phase",
         phase="activation_started",
         selected_count=len(state.selected_ids),
     )
+    remove_hooks, mark_entered_review = _attach_incremento_session_hooks(state, collection)
+    try:
+        mw.moveToState("review")
+        QTimer.singleShot(0, mark_entered_review)
+    except Exception as exc:
+        state.session_closed = True
+        remove_hooks()
+        if _active_incremento_session_state is state:
+            _active_incremento_session_state = None
+        _emit_diagnostic_event(
+            "incremento_session_activation_failed",
+            error_type=type(exc).__name__,
+        )
+        showInfo(t("backend_session_enter_incremento_failed", error=exc))
+
+
+def _attach_incremento_session_hooks(state: _ActiveIncrementoSessionState, collection):
+    deck_id = state.deck_id
     entered_review = False
 
     def _mark_entered_review() -> None:
@@ -1705,7 +1826,9 @@ def _activate_incremento_session(
     def _on_card_shown(card) -> None:
         try:
             state.last_shown_cid = card.id
-            state.question_started_at[card.id] = study_clock.elapsed()
+            # A redisplayed question still has only the unused part of its time limit.
+            recorded = state.recorded_review_seconds.get(card.id, 0.0)
+            state.question_started_at[card.id] = (study_clock.elapsed() - recorded, review_time_limit(card))
         except Exception:
             pass
 
@@ -1715,10 +1838,8 @@ def _activate_incremento_session(
             cid = card.id
             if cid in state.measured_review_seconds:
                 return
-            started = state.question_started_at.get(cid)
-            if started is None:
-                return
-            state.measured_review_seconds[cid] = study_clock.elapsed() - started
+            if cid in state.question_started_at:
+                state.measured_review_seconds[cid] = _session_review_seconds(state, cid, study_clock.elapsed())
         except Exception:
             pass
 
@@ -1747,11 +1868,14 @@ def _activate_incremento_session(
                 )
                 print("[Incremento] auto-refill skipped: reviewer advance could not be deferred")
 
-    gui_hooks.reviewer_did_show_question.append(_on_card_shown)
-    gui_hooks.reviewer_did_show_answer.append(_on_answer_shown)
-    gui_hooks.reviewer_did_answer_card.append(_on_card_answered)
+    # Attach only for the lifetime of a reviewer visit.
+    def _attach_session_hooks() -> None:
+        gui_hooks.reviewer_did_show_question.append(_on_card_shown)
+        gui_hooks.reviewer_did_show_answer.append(_on_answer_shown)
+        gui_hooks.reviewer_did_answer_card.append(_on_card_answered)
+        gui_hooks.reviewer_will_end.append(_on_reviewer_end)
+        gui_hooks.state_did_change.append(_on_state_did_change)
 
-    # One-shot hooks: clean up when reviewer is left.
     def _remove_session_hooks() -> None:
         for hook_list, fn in (
             (gui_hooks.reviewer_will_end, _on_reviewer_end),
@@ -1766,7 +1890,7 @@ def _activate_incremento_session(
                 pass
 
     def _on_reviewer_end() -> None:
-        global _active_incremento_session_state
+        global _active_incremento_session_state, _paused_incremento_session
         try:
             _flush_unanswered_time_for_state(state)
         except Exception as e:
@@ -1784,6 +1908,9 @@ def _activate_incremento_session(
         )
 
         _remove_session_hooks()
+        if state.restore_next_card is not None:
+            state.restore_next_card()
+            state.restore_next_card = None
 
         # Anki already returns completed cards to their home decks and keeps
         # unfinished learning/relearning cards in the filtered deck. Rebuilding
@@ -1792,6 +1919,8 @@ def _activate_incremento_session(
         # background. Leave Anki's live filtered-deck queue untouched.
         if _active_incremento_session_state is state:
             _active_incremento_session_state = None
+            if state.auto_refill_enabled and collection is not None and deck_id is not None:
+                _paused_incremento_session = (collection, deck_id, _resume)
 
     def _on_state_did_change(new_state: str, old_state: str) -> None:
         if new_state == "review" and old_state != "review":
@@ -1799,21 +1928,175 @@ def _activate_incremento_session(
         if old_state == "review" and new_state != "review":
             _on_reviewer_end()
 
-    gui_hooks.reviewer_will_end.append(_on_reviewer_end)
-    gui_hooks.state_did_change.append(_on_state_did_change)
+    def _resume(transition: int) -> None:
+        if collection.decks.name_if_exists(deck_id) != state.session_deck_name:
+            return
+
+        def _replacement_factory(original_next, restore):
+            def _wait_then_continue() -> None:
+                global _active_incremento_session_state, _paused_incremento_session
+                if transition != _review_transition or getattr(mw, "col", None) is not collection:
+                    return
+                if state.refill_retry_pending:
+                    QTimer.singleShot(25, _wait_then_continue)
+                    return
+                if _active_incremento_session_state is not state:
+                    paused = _paused_incremento_session
+                    if paused is None or paused[2] is not _resume or collection.decks.selected() != deck_id:
+                        original_next()
+                        return
+                    _paused_incremento_session = None
+                    _active_incremento_session_state = state
+                    state.review_run += 1
+                    state.session_closed = False
+                    state.last_shown_cid = None
+                    state.question_started_at.clear()
+                    state.measured_review_seconds.clear()
+                    _attach_session_hooks()
+                    _schedule_deferred_auto_refill(state, reason="session-resumed")
+                    QTimer.singleShot(0, _wait_then_continue)
+                    return
+                original_next()
+
+            def _deferred_next() -> None:
+                restore()
+                QTimer.singleShot(0, _wait_then_continue)
+
+            return _deferred_next
+
+        install_one_shot_next_card_override(mw.reviewer, _replacement_factory)
+
+    _attach_session_hooks()
+    return _remove_session_hooks, _mark_entered_review
+
+
+def _save_incremento_checkpoint(col, deck_id, cfg, picker, reviewed_ids, *, counts, times) -> None:
+    profile = getattr(picker, "profile", None)
+    if not profile or not isinstance(cfg, SchedulerConfig):
+        return
     try:
-        mw.moveToState("review")
-        QTimer.singleShot(0, _mark_entered_review)
-    except Exception as exc:
-        state.session_closed = True
-        _remove_session_hooks()
-        if _active_incremento_session_state is state:
-            _active_incremento_session_state = None
-        _emit_diagnostic_event(
-            "incremento_session_activation_failed",
-            error_type=type(exc).__name__,
-        )
-        showInfo(t("backend_session_enter_incremento_failed", error=exc))
+        deck = col.decks.get(deck_id, default=False)
+        if not deck or not deck.get("dyn"):
+            return
+        checkpoint = {
+            "deck_name": deck["name"],
+            "terms": deck["terms"],
+            "config": asdict(cfg),
+        }
+        if cfg.auto_refill_session:
+            checkpoint.update(
+                branch_scope=picker.branch_scope,
+                picker=asdict(picker.snapshot()),
+                reviewed_ids=sorted(reviewed_ids),
+                counts=counts,
+                times=times,
+            )
+        save_session_checkpoint(_ADDON_DIR, profile, deck_id, checkpoint)
+    except (OSError, ValueError, TypeError, AttributeError) as exc:
+        print(f"[Incremento] Could not save session checkpoint ({type(exc).__name__})")
+
+
+def _restore_incremento_checkpoint(col, deck_id: int, name: str, profile: str, config: dict):
+    deck = col.decks.get(deck_id, default=False)
+    if not deck or deck.get("name") != name or not deck.get("dyn") or not deck.get("resched"):
+        return None
+
+    terms = deck.get("terms") or []
+    checkpoint = load_session_checkpoint(_ADDON_DIR, profile, deck_id)
+    if checkpoint is None:
+        # Older Incremento decks use a single exact-ID term. Use the matching
+        # saved preset, or the last saved setup for the unnamed deck.
+        if len(terms) != 1 or not re.fullmatch(r"cid:[0-9]+(?:,[0-9]+)*", terms[0][0]):
+            return None
+        if name == INCREMENTO_DECK:
+            settings = config.get("dialog") or {}
+        else:
+            preset = name[len(INCREMENTO_DECK) + 2:-1]
+            settings = config.get("scheduler_presets", {}).get(preset, {})
+        cfg = _config_from_dialog_dict(settings)
+        cfg.day_end_time = configured_day_end_time(config)
+        cfg.priority_lower_is_more_important = config.get("priority_lower_is_more_important", True)
+        if not cfg.auto_refill_session:
+            return None
+        checkpoint = {"picker": {"selected_ids": [int(cid) for cid in terms[0][0][4:].split(",")]}}
+    else:
+        if checkpoint.get("deck_name") != name or checkpoint.get("terms") != terms:
+            return None
+        cfg = SchedulerConfig(**checkpoint["config"])
+        if cfg.auto_refill_session is not True or not 1 <= cfg.session_card_count <= MAX_SESSION_CARD_COUNT:
+            return None
+
+    snapshot = checkpoint["picker"]
+    picker = SessionPicker(
+        cfg, _ADDON_DIR, col=col, profile=profile, session_deck_name=name,
+        snapshot=snapshot, branch_scope=checkpoint.get("branch_scope"),
+        topic_classifier=resolve_topic_card_classifier(config, scheduler_config=cfg),
+        reading_plan=reading_plan_from_config(config, profile),
+    )
+    saved_times = checkpoint.get("times")
+    if saved_times:
+        picker.stats.session_time = saved_times
+    state = _ActiveIncrementoSessionState(
+        cfg=cfg, stats=picker.stats, picker=picker, session_deck_name=name,
+        window_size=cfg.session_card_count, preserve_order=cfg.preserve_order,
+        picked_meta=copy.deepcopy(picker.picked_meta), selected_ids=list(snapshot["selected_ids"]),
+        reviewed_ids=set(checkpoint.get("reviewed_ids", [])), auto_refill_enabled=True, deck_id=deck_id,
+    )
+    return state, checkpoint.get("counts") or _empty()
+
+
+def _resume_saved_incremento_session(collection, deck_id: int, name: str, transition: int) -> None:
+    profile = _active_profile()
+    reviewer = mw.reviewer
+
+    def _is_current() -> bool:
+        return _review_transition == transition and getattr(mw, "col", None) is collection
+
+    def _replacement_factory(original_next, restore):
+        def _success(recovered) -> None:
+            global _active_incremento_session_state, _paused_incremento_session, _session_counts, _session_times
+            if not _is_current():
+                return
+            if recovered is None or collection.decks.selected() != deck_id:
+                original_next()
+                return
+            state, _session_counts = recovered
+            _session_times = copy.deepcopy(state.stats.session_time)
+            _active_incremento_session_state = state
+            _paused_incremento_session = None
+            _, mark_entered_review = _attach_incremento_session_hooks(state, collection)
+            mark_entered_review()
+            if _defer_next_card_until_refill_finishes(state, reviewer):
+                _schedule_deferred_auto_refill(state, reason="session-resumed")
+                reviewer.nextCard()
+            else:
+                original_next()
+
+        def _failure(exc) -> None:
+            print(f"[Incremento] Could not restore session checkpoint ({type(exc).__name__})")
+            _success(None)
+
+        def _run() -> None:
+            if not _is_current():
+                return
+            try:
+                config = load_addon_config(mw.addonManager, _ADDON_PKG)
+                _run_collection_query(
+                    parent=mw,
+                    op=lambda col: _restore_incremento_checkpoint(col, deck_id, name, profile, config)
+                    if col is collection else None,
+                    success=_success, failure=_failure,
+                )
+            except Exception as exc:
+                _failure(exc)
+
+        def _deferred_next() -> None:
+            restore()
+            QTimer.singleShot(0, _run)
+
+        return _deferred_next
+
+    install_one_shot_next_card_override(reviewer, _replacement_factory)
 
 
 def learnFunction(
@@ -1974,6 +2257,11 @@ def learnFunction(
         if unavailable:
             selection.picker.discard_unavailable(unavailable)
         selected_ids = deck_result.admitted_ids
+        if deck_result.deck_id is not None:
+            _save_incremento_checkpoint(
+                col, deck_result.deck_id, cfg, picker, (),
+                counts=_empty(), times=selection.session_time_snapshot,
+            )
         _emit_diagnostic_event(
             "incremento_session_phase",
             phase="deck_build_finished",

@@ -1582,7 +1582,7 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
     }));
   }, [highlights, cardIdRef, deactivateHighlightResize]);
 
-  const makeHighlight = useCallback((sel, forcedColor = null) => {
+  const makeHighlight = useCallback((sel, forcedColor = null, openNote = false) => {
     if (!sel || sel.isCollapsed || !sel.rangeCount) return false;
     const tl = textLayerRef.current;
     const range = sel.getRangeAt(0);
@@ -1617,8 +1617,10 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
     );
     resizeHighlightRef.current = null;
     setResizingHighlightId(null);
-    window.pycmd('incremento_pdf_hl_add:' + JSON.stringify({ cardId: cardIdRef.current, highlight: hl }));
     sel.removeAllRanges?.();
+    window.pycmd('incremento_pdf_hl_add:' + JSON.stringify({
+      cardId: cardIdRef.current, highlight: hl, ...(openNote ? { openNote: true } : {}),
+    }));
     return true;
   }, [textLayerRef, lastScaleRef, pageRef, cardIdRef]);
 
@@ -1757,13 +1759,22 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
       });
       if (scrollRatio === null) return null;
       const passage = capturePdfPassage(wrapper, textLayerRef.current);
+      let highlightText;
+      if (renderInfo.cardId === cardId && renderInfo.page === currentPage) {
+        const textHighlights = pdfDisplayHighlights(pageHighlights).filter(highlight =>
+          highlight.color !== 'snapshot' && typeof highlight.text === 'string' && highlight.text.trim());
+        const highlight = pdfHighlightAtClientPoint(textHighlights, renderInfo, rect, x, y, {normalizedRects: true});
+        highlightText = highlight?.text;
+      }
       return { cardId, page: currentPage, pageLabel: pageLabels?.[currentPage - 1] || '', scrollRatio,
-        ...(Object.keys(passage).length ? {passage} : {}) };
+        ...(Object.keys(passage).length ? {passage} : {}),
+        ...(highlightText ? {highlightText} : {}) };
     };
     return () => {
       delete window.incrementoPdfAnchorAtPoint;
     };
-  }, [activeCvsRef, canvasARef, canvasBRef, cardIdRef, containerRef, pageLabels, pageRef, pdfDocRef, textLayerRef]);
+  }, [activeCvsRef, canvasARef, canvasBRef, cardIdRef, containerRef, pageHighlights, pageLabels,
+    pageRef, pdfDocRef, renderInfo, textLayerRef]);
 
   const jumpBackFromPdfLink = useCallback(() => {
     const taken = takePdfLinkHistory(linkBackHistory);
@@ -3909,6 +3920,7 @@ export default function PdfViewer({readingOnly = false, referenceControls = null
           controlsRef={controlsRef}
           markColor={hlColor}
           onMarkSelection={showHighlightControls ? () => makeHighlight(window.getSelection(), hlColor) : null}
+          onAnnotateSelection={showHighlightControls ? () => makeHighlight(window.getSelection(), hlColor, true) : null}
         />
 
         <HighlightLayer

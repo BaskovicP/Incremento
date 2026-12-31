@@ -45,7 +45,7 @@ _DAY_END_RE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
 _BOOLEAN_DEFAULTS = {
     "mcp_enabled": False,
     "mcp_allow_writes": False,
-    "study_workspace_enabled": True,
+    "study_workspace_enabled": False,
     "priority_lower_is_more_important": True,
     "reviewer_button_group_visible": True,
     "button_hover_help": True,
@@ -77,6 +77,8 @@ _NUMBER_LIMITS: dict[
 ] = {
     "onboarding_completed_version": (0, 0, 1_000, int),
     "item_skip_minutes": (30, 1, 525_600, int),
+    "reading_reminder_minutes": (0, 0, 1440, int),
+    "card_reminder_seconds": (0, 0, 3600, int),
     "topic_more_adjustment_percent": (10.0, 0.0, 100.0, float),
     "topic_less_adjustment_percent": (10.0, 0.0, 100.0, float),
     "topic_maximum_interval_days": (36_500, 1, 365_000, int),
@@ -414,7 +416,7 @@ def configured_reviewer_parent_context_enabled(config: Mapping[str, Any] | None 
 
 
 def configured_study_workspace_enabled(config: Mapping[str, Any] | None = None) -> bool:
-    return _bool((config or {}).get('study_workspace_enabled'), True)
+    return _bool((config or {}).get('study_workspace_enabled'), _BOOLEAN_DEFAULTS['study_workspace_enabled'])
 
 
 def normalize_pdf_appearance_mode(value: Any) -> str:
@@ -623,6 +625,10 @@ def normalize_config(raw: Mapping[str, Any] | None) -> dict:
             config[key] = _number(
                 config.get(key), number_default, minimum, maximum, cast
             )
+    note_types = config.get("card_reminder_note_types")
+    config["card_reminder_note_types"] = sorted({
+        name for name in note_types if isinstance(name, str) and name.strip()
+    }, key=str.casefold) if isinstance(note_types, (list, tuple)) else []
 
     config["dialog"] = _normalize_dialog(source.get("dialog"))
 

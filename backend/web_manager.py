@@ -600,7 +600,7 @@ def add_web_card(
                 source_link=url,
             ),
         )
-        for tag in ["Incremento"] + [t for t in (tags or []) if t != "Incremento"]:
+        for tag in tags or []:
             if not tag:
                 continue
             if hasattr(note, "add_tag"):

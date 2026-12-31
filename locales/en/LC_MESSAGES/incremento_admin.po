@@ -828,3 +828,18 @@ msgstr "Elapsed: {seconds} seconds"
 
 msgid "hover_timer_preset"
 msgstr "Set the focus timer to {minutes} min"
+
+msgid "admin_reading_timer_elapsed"
+msgstr "Reading {reading}"
+
+msgid "admin_reading_timer_reminder"
+msgstr "You’ve reached your {minutes}-minute reading reminder."
+
+msgid "admin_card_timer_reminder"
+msgstr "You’ve reached the reminder for this card ({seconds} seconds)."
+
+msgid "admin_card_timer_reset"
+msgstr "Reset to zero"
+
+msgid "admin_card_timer_snooze"
+msgstr "Snooze {minutes} min"

@@ -51,6 +51,7 @@ def test_workspace_menu_and_profile_teardown_are_registered():
     ]
     assert {keyword.arg: ast.unparse(keyword.value) for keyword in menu.keywords} == {
         'open_pdf': '_open_pdf_workspace_window', 'register_action': '_register_shortcut_action',
+        'open_content': '_choose_workspace_tab_content',
     }
     assert 'gui_hooks.profile_will_close.append(_reset_writing_workspace)' in source
     nodes = {node.name: ast.get_source_segment(source, node) for node in ast.parse(source).body

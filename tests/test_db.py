@@ -2128,7 +2128,7 @@ class TestConnectionSwitching:
         conn = db.get_connection(addon_dir, "TestProfile")
 
         assert conn.execute("PRAGMA busy_timeout").fetchone()[0] == 5000
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 28
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 29
         migrations = conn.execute(
             "SELECT version, name FROM schema_migrations ORDER BY version"
         ).fetchall()
@@ -2161,6 +2161,7 @@ class TestConnectionSwitching:
             (26, "passages_and_coverage"),
             (27, "content_card_index"),
             (28, "pdf_side_progress"),
+            (29, "priority_protection_goals"),
         ]
 
     def test_worker_thread_gets_a_distinct_connection(self):

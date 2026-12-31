@@ -1010,3 +1010,21 @@ msgstr "Bilješka o istaknutom tekstu: uredi poveznicu"
 
 msgid "shortcut_google_search_address"
 msgstr "Google pretraživanje: prijeđi na adresnu traku"
+
+msgid "settings_reading_timer"
+msgstr "Mjerač vremena čitanja"
+
+msgid "settings_reading_reminder_off"
+msgstr "Isključeno"
+
+msgid "settings_reading_reminder_interval"
+msgstr "Podsjeti me nakon ovoliko aktivnog čitanja"
+
+msgid "settings_card_timer"
+msgstr "Mjerač vremena kartice"
+
+msgid "settings_card_reminder_minutes"
+msgstr "Odgoda podsjetnika (minute)"
+
+msgid "settings_card_reminder_note_types"
+msgstr "Podsjeti za ove vrste bilješki"

@@ -9,6 +9,51 @@ from textwrap import dedent
 import pytest
 
 
+@pytest.mark.parametrize("from_new_tab", [False, True])
+def test_bookshelf_opens_selected_pdf_and_epub_together(tmp_path, from_new_tab):
+    script = dedent('''
+        import sys, types
+        from pathlib import Path
+        from aqt.qt import QApplication
+        package = types.ModuleType('incremento')
+        package.__path__ = [str(Path.cwd())]
+        sys.modules['incremento'] = package
+        from incremento.backend import paths
+        from incremento.backend.i18n import t
+        from incremento.frontend import pdf_bookshelf as shelf
+
+        app = QApplication([])
+        root = sys.argv[1]
+        tab_picker = sys.argv[2] == 'True'
+        paths.set_active_profile('Reading')
+        shelf.mw = types.SimpleNamespace(addonManager=types.SimpleNamespace(getConfig=lambda *_: {}),
+            col=types.SimpleNamespace(media=types.SimpleNamespace(dir=lambda: root)))
+        dialog = shelf._DocumentBookshelfDialog(addon_dir=root, tab_picker=tab_picker, entries=[
+            shelf._BookshelfEntry('First PDF', 12, 'PDF'),
+            shelf._BookshelfEntry('Second EPUB', 34, 'EPUB'),
+            shelf._BookshelfEntry('Unselected PDF', 56, 'PDF'),
+        ])
+        dialog.show()
+        app.processEvents()
+        dialog._list.clearSelection()
+        dialog._list.item(1).setSelected(True)
+        dialog._list.item(0).setSelected(True)
+        button = next(button for button in dialog.findChildren(shelf.QPushButton)
+                      if button.text() == t('workspace_open_in_new_tabs'))
+        assert button.isVisible() and button.isEnabled()
+        button.click()
+        assert dialog.reference_mode == 'tabs'
+        assert dialog.tab_cards == (('PDF', 12), ('EPUB', 34))
+        assert dialog.result() == dialog.DialogCode.Accepted
+    ''')
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path), str(from_new_tab)],
+        cwd=Path(__file__).resolve().parents[1], env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+        capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_bookshelf_explains_each_reading_list_on_hover_and_when_opened(tmp_path):
     script = dedent('''
         import sys, types
@@ -631,9 +676,11 @@ def test_bookshelf_groups_a_selection_without_replacing_notes_or_other_lists(tmp
             assert selected() == {1, 3}
             actions = {action.text(): action for action in menus[0].actions()}
             delete_label = shelf.t('reader_delete_selected')
+            edit_tags_label = shelf.t('reader_library_quick_edit_tags')
             assert set(actions) == {shelf.t('reader_library_add_selected_to_list'),
-                                    shelf.t('imports_priority_title') + '…', delete_label}
+                                    shelf.t('imports_priority_title') + '…', delete_label, edit_tags_label}
             assert not actions[delete_label].isEnabled()  # Fixture entries have no Anki notes.
+            assert not actions[edit_tags_label].isEnabled()
             actions[shelf.t('reader_library_add_selected_to_list')].trigger()
         assert len(pending) == 1
         assert library.load_document_library(root, 'Captured') == before

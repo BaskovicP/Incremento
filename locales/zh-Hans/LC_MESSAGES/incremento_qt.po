@@ -997,6 +997,15 @@ msgid "knowledge_tree_mind_map_show_priorities"
 msgstr "显示优先级"
 msgid "knowledge_tree_mind_map_fit"
 msgstr "适合窗口"
+msgid "knowledge_tree_size"
+msgstr "树视图大小"
+
+msgid "knowledge_tree_size_smaller"
+msgstr "缩小树视图中的文字和图标"
+
+msgid "knowledge_tree_size_larger"
+msgstr "放大树视图中的文字和图标"
+
 msgid "knowledge_tree_mind_map_zoom_out"
 msgstr "缩小"
 msgid "knowledge_tree_mind_map_zoom_in"
@@ -2464,3 +2473,51 @@ msgstr "最多可同时打开 {count} 个写作标签页。请先关闭一个标
 
 msgid "hover_remove_tag_group"
 msgstr "移除此标签组"
+
+msgid "stats_protection_title"
+msgstr "优先级保护"
+
+msgid "stats_protection_loading"
+msgstr "正在检查到期卡片…"
+
+msgid "stats_protection_unavailable"
+msgstr "无法读取优先级保护。请点击刷新重试。"
+
+msgid "stats_protection_hint"
+msgstr "所有牌组中今日仍到期的最高优先级。选择临界值可查看对应卡片。"
+
+msgid "stats_protection_clear"
+msgstr "{kind} · 没有尚未复习的到期卡片"
+
+msgid "stats_protection_cutoff"
+msgstr "{kind} · 优先级 {priority}（{count}）"
+
+msgid "stats_protection_open_cards"
+msgstr "处于此优先级临界值的卡片"
+
+msgid "stats_protection_card"
+msgstr "{title} · 卡片 {card_id}"
+
+msgid "stats_protection_deferred_card"
+msgstr "{title} · 卡片 {card_id} · 已推迟"
+
+msgid "stats_protection_untitled_card"
+msgstr "无标题卡片"
+
+msgid "stats_edit_priority_goals"
+msgstr "设置优先级目标…"
+
+msgid "stats_priority_goals_title"
+msgstr "优先级保护目标"
+
+msgid "stats_priority_goals_hint"
+msgstr "可分别为记忆卡片和主题设置目标。复习完优先级达到或高于目标的所有到期卡片后，即达成目标。"
+
+msgid "stats_priority_goals_unavailable"
+msgstr "无法加载优先级保护目标。"
+
+msgid "stats_priority_goal_reached"
+msgstr "目标 {priority} · 今日已达成"
+
+msgid "stats_priority_goal_pending"
+msgstr "目标 {priority} · 仍有到期卡片"

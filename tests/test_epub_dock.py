@@ -334,6 +334,21 @@ def test_epub_read_to_here_toggles_progress_and_clears_exact_anchor(monkeypatch)
     assert epub_dock._current_epub_read_anchor is None
 
 
+def test_epub_selection_extract_defaults_to_topic(monkeypatch):
+    fills = []
+    monkeypatch.setattr(epub_dock, "_last_selection_meta", None)
+    monkeypatch.setattr(epub_dock, "_cb_open_add_card_dock", None)
+    monkeypatch.setattr(epub_dock, "_cb_fill_dock_field", lambda *args, **kwargs: fills.append((args, kwargs)))
+    monkeypatch.setattr(epub_dock, "epub_citation", lambda: "Citation")
+
+    epub_dock._on_epub_selection(2, "Selected passage", 10, 26)
+
+    assert fills == [((2, "Selected passage"), {
+        "include_pdf_citation": False, "citation_html": "Citation",
+        "source_link_kind": "epub", "mark_topic": True,
+    })]
+
+
 def test_epub_highlight_color_selection_updates_page_before_highlighting(monkeypatch):
     scripts = []
     dock = types.SimpleNamespace(_view=types.SimpleNamespace(page=lambda: object()))
@@ -904,6 +919,75 @@ def test_saved_highlight_menu_renders_all_three_svg_icons_in_local_chapter(
 
 
 @pytest.mark.parametrize("suffix", [".html", ".xhtml"])
+def test_fresh_epub_selection_can_mark_or_add_a_note_in_one_click(tmp_path, monkeypatch, suffix):
+    import os
+    import subprocess
+    from textwrap import dedent
+
+    from webpage_browser import browser_runtime, _runtime_dir
+
+    runtime = browser_runtime()
+    if runtime is None:
+        pytest.skip("Optional webpage browser component has not been explicitly installed")
+    chapter = tmp_path / ("chapter" + suffix)
+    chapter.write_text(
+        '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Quick annotation</title></head>'
+        '<body><p>First passage</p><p>Second passage</p></body></html>', encoding="utf-8",
+    )
+    monkeypatch.setattr(epub_dock, "_current_sections", lambda: [{"text": "First passage Second passage"}])
+    monkeypatch.setattr(epub_dock, "configured_highlight_when_extracting", lambda: False)
+    page_script = epub_dock._build_page_script(
+        card_id=7, section_index=0, scroll_ratio=0, text_scale=1,
+        read_anchor=None, focus_offset=-1, search_query="", highlights=[],
+        bridge_nonce="test-nonce",
+    )
+    script = dedent('''
+        import json, sys
+        from pathlib import Path
+        sys.path.insert(0, sys.argv[1])
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as p:
+            browser = p.chromium.launch(executable_path=sys.argv[2], headless=True,
+                                        chromium_sandbox=True)
+            page = browser.new_page()
+            commands = []
+            page.set_default_timeout(3000)
+            page.on('pageerror', lambda error: print(error, file=sys.stderr))
+            def receive(message):
+                _, marker, payload = message.text.partition('incremento_epub_hl_add:')
+                if marker:
+                    commands.append(json.loads(payload))
+            page.on('console', receive)
+            page.goto(Path(sys.argv[3]).as_uri())
+            page.evaluate(json.load(sys.stdin))
+            menu = page.locator('#incremento-epub-selection-actions')
+            for index, (action, text, open_note) in enumerate((
+                ('Mark selection', 'First passage', False), ('Add note', 'Second passage', True),
+            )):
+                page.locator('p').nth(index).evaluate("""node => {
+                    const range = document.createRange();
+                    range.setStart(node.firstChild, 0);
+                    range.setEnd(node.firstChild, node.firstChild.length);
+                    const selection = getSelection();
+                    selection.removeAllRanges();
+                    selection.addRange(range);
+                }""")
+                menu.get_by_role('button', name=action).click(timeout=1500)
+                assert page.locator('span.incremento-epub-highlight').nth(index).text_content() == text
+                assert commands[index]['highlight']['text'] == text
+                assert commands[index].get('openNote', False) is open_note
+                assert not menu.is_visible()
+            assert len(commands) == 2
+            browser.close()
+    ''')
+    result = subprocess.run(
+        [runtime[0], "-I", "-c", script, str(_runtime_dir() / "packages"), runtime[1], str(chapter)],
+        input=json.dumps(page_script), capture_output=True, text=True, timeout=30, env=dict(os.environ),
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("suffix", [".html", ".xhtml"])
 def test_cross_paragraph_highlight_preserves_layout_and_edits_as_one_highlight(tmp_path, monkeypatch, suffix):
     """A selection crossing paragraphs must not clone blocks into a span."""
     import os
@@ -978,6 +1062,14 @@ def test_cross_paragraph_highlight_preserves_layout_and_edits_as_one_highlight(t
             assert page.evaluate(rectangles) == original_rectangles
             highlights = page.locator('span.incremento-epub-highlight')
             assert highlights.count() > 1
+            assert page.evaluate('window.getSelection().isCollapsed')
+            hit_text = """node => {
+                const r = node.getBoundingClientRect();
+                return window.incrementoEpubAnchorAtPoint(r.left + 1, r.top + r.height / 2).highlightText;
+            }"""
+            for segment in highlights.all():
+                assert segment.evaluate(hit_text) == highlight['text']
+            assert page.locator('#third').evaluate(hit_text) is None
             page.evaluate('([id, note]) => window.incrementoUpdateEpubHighlightNote(id, note)',
                           [highlight['id'], 'Shared note'])
             assert highlights.evaluate_all("nodes => nodes.every(node => node.dataset.note === 'Shared note')")
@@ -1760,6 +1852,23 @@ def test_epub_link_bridge_requires_current_card(monkeypatch):
         )
 
     assert opened == ["https://example.test/docs"]
+
+
+def test_add_note_from_epub_selection_opens_editor_after_saving_the_highlight(monkeypatch):
+    events = []
+    monkeypatch.setattr(epub_dock, "_current_epub_card_id", 42)
+    monkeypatch.setattr(epub_dock, "_active_profile", lambda: "Test")
+    monkeypatch.setattr(epub_dock, "_update_sources_panel", lambda: None)
+    monkeypatch.setattr(epub_dock, "_refresh_epub_references", lambda: None)
+    monkeypatch.setattr(epub_dock, "add_highlight", lambda *args: events.append(("save", args[2], args[3]["id"])))
+    monkeypatch.setattr(epub_dock, "_edit_current_epub_highlight_note", lambda hl_id: events.append(("edit", hl_id)))
+    page = types.SimpleNamespace(_bridge_nonce="private-token")
+    for nonce, card_id in (("bad-token", 42), ("private-token", 99), ("private-token", 42)):
+        payload = json.dumps({"cardId": card_id, "highlight": {"id": "new-mark"}, "openNote": True})
+        epub_dock._EpubDockPage.javaScriptConsoleMessage(
+            page, 0, f"{epub_dock._PYCMD_BRIDGE}{nonce}:{epub_dock._MSG_HL_ADD}{payload}", 0, "book.xhtml",
+        )
+    assert events == [("save", 42, "new-mark"), ("edit", "new-mark")]
 
 
 def test_epub_resize_bridge_updates_only_the_existing_active_highlight(monkeypatch):

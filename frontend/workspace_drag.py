@@ -42,6 +42,38 @@ class PaneTitleBar(QWidget):
         title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         row.addWidget(title, 1)
         dock.windowTitleChanged.connect(title.setText)
+        if controller.manager.open_content is not None and (
+            dock.objectName() in ('incremento_pdf_dock', 'incremento_epub_dock')
+            or dock.objectName().startswith(('incremento_pdf_reference_', 'incremento_epub_reference_'))
+        ):
+            new_tab = QToolButton(self)
+            new_tab.setObjectName('incremento_workspace_new_tab')
+            new_tab.setText('+ ' + t('workspace_new_tab'))
+            new_tab.setAccessibleName(t('workspace_new_tab'))
+            new_tab.setToolTip(t('workspace_choose_tab_content'))
+            new_tab.setCursor(Qt.CursorShape.PointingHandCursor)
+            # Match the neutral action buttons in the PDF viewer's toolbar.
+            new_tab.setStyleSheet("""
+                QToolButton#incremento_workspace_new_tab {
+                    background: #333338;
+                    color: #ddd;
+                    border: 1px solid #62626a;
+                    border-radius: 6px;
+                    padding: 3px 8px;
+                    min-height: 20px;
+                    font-size: 13px;
+                    font-weight: normal;
+                }
+                QToolButton#incremento_workspace_new_tab:hover {
+                    background: #474750;
+                    border-color: #92929c;
+                }
+                QToolButton#incremento_workspace_new_tab:focus {
+                    border-color: #86caff;
+                }
+            """)
+            new_tab.clicked.connect(lambda: controller.manager.open_content(dock))
+            row.addWidget(new_tab)
         find_tabs = QToolButton(self)
         find_tabs.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_ArrowDown))
         find_tabs.setAccessibleName(t('workspace_switch_tabs'))
@@ -179,7 +211,18 @@ class WorkspaceDrag(QObject):
     def refresh(self):
         self._refresh_pending = False
         self.manager.adopt_new_panes()
-        for dock in self.manager.main.findChildren(QDockWidget):
+        main = self.manager.main
+        docks = main.findChildren(QDockWidget)
+        focus = getattr(main, '_incremento_document_focus', None)
+        if focus is not None and focus.using_dock_tabs and (focus.dock.isHidden() or focus.dock.isFloating()):
+            focus.stop()
+        elif focus is not None:
+            focus.set_split_footer(focus.using_dock_tabs or any(
+                self.manager.is_workspace_pane(dock) and dock.isVisible() and not dock.isFloating()
+                and main.dockWidgetArea(dock) == Qt.DockWidgetArea.RightDockWidgetArea
+                for dock in docks
+            ))
+        for dock in docks:
             self._install_title_bar(dock)
             if isinstance(dock.titleBarWidget(), PaneTitleBar):
                 if not hasattr(dock, '_workspace_resize_handles'):
@@ -226,7 +269,8 @@ class WorkspaceDrag(QObject):
                 QEvent.Type.WindowStateChange, QEvent.Type.ParentChange):
             self._update_resize_handles(watched)
         pane_changed = (isinstance(watched, QDockWidget) and self.manager.is_workspace_pane(watched)
-                        and kind in (QEvent.Type.Show, QEvent.Type.Hide, QEvent.Type.WindowTitleChange))
+                        and kind in (QEvent.Type.Show, QEvent.Type.Hide, QEvent.Type.WindowTitleChange,
+                                     QEvent.Type.ParentChange, QEvent.Type.WindowStateChange))
         if pane_changed and kind == QEvent.Type.Show and watched not in self.manager._tab_members:
             watched._workspace_open_profile = self.manager._profile()
         tabs_changed = (isinstance(watched, QTabBar) and watched.parentWidget() is self.manager.main

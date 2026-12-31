@@ -13,7 +13,8 @@ from aqt.qt import (
     QLabel, QSlider, QCheckBox, QComboBox, QCompleter, QPushButton, QWidget, Qt, qconnect,
     QSpinBox, QLineEdit, QMessageBox, QFileDialog, QFrame,
     QInputDialog, QScrollArea, QObject, QEvent, QGraphicsOpacityEffect, QSplitter,
-    QTextBrowser, QTableWidget, QTableWidgetItem, QHeaderView, QTimer, QColor,
+    QTextBrowser, QListWidget, QTableWidget, QTableWidgetItem, QHeaderView, QTimer, QColor,
+    QPainter, QPalette, QRectF,
 )
 from aqt.utils import showInfo, tooltip
 
@@ -235,25 +236,80 @@ def _compute_expected_mix(
     )
 
 
-def _info_icon(tip: str) -> QLabel:
-    """Filled blue circle with white 'i'; hover to read the explanation."""
-    lbl = QLabel("i")
-    lbl.setToolTip(tip)
-    lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    lbl.setFixedSize(15, 15)
-    lbl.setStyleSheet(
-        "QLabel {"
-        "  color: white;"
-        "  background-color: #4a7ab5;"
-        "  border-radius: 7px;"
-        "  font-size: 9px;"
-        "  font-style: italic;"
-        "  font-weight: bold;"
-        "  padding-bottom: 1px;"
-        "}"
-        "QLabel:hover { background-color: #3060a0; }"
-    )
-    return lbl
+class _SessionHelpButton(QPushButton):
+    def paintEvent(self, _event) -> None:
+        palette = self.palette()
+        ink = palette.color(QPalette.ColorRole.WindowText)
+        surface = palette.color(QPalette.ColorRole.Window)
+        bounds = QRectF(self.rect())
+        pressed = self.isDown()
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        if self.hasFocus() or self.underMouse() or pressed:
+            painter.setBrush(palette.color(QPalette.ColorRole.Highlight) if self.hasFocus() else ink)
+            painter.drawEllipse(bounds)
+
+        painter.setBrush(surface if pressed else ink)
+        painter.drawEllipse(bounds.adjusted(2, 2, -2, -2))
+        painter.setPen(ink if pressed else surface)
+        painter.drawText(bounds, Qt.AlignmentFlag.AlignCenter, self.text())
+        painter.end()
+
+
+def _session_help_button(
+    parent: QDialog, title: str, explanation: str, *related_topics: tuple[str, str],
+) -> QPushButton:
+    button = _SessionHelpButton("?", parent)
+    button.setAutoDefault(False)
+    button.setAccessibleName(title)
+    button.setAccessibleDescription(t("reader_help"))
+    button.setToolTip(title)
+    button.setAttribute(Qt.WidgetAttribute.WA_Hover)
+    font = button.font()
+    font.setBold(True)
+    button.setFont(font)
+    extent = max(24, button.fontMetrics().height() + 8)
+    button.setFixedSize(extent, extent)
+
+    def open_help() -> None:
+        dialog = QDialog(parent)
+        dialog.setWindowTitle(title)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        layout = QVBoxLayout(dialog)
+        detail = QTextBrowser(dialog)
+        detail.setAccessibleName(title)
+        detail.setPlainText(explanation)
+        if related_topics:
+            topics = ((title, explanation), *related_topics)
+            topic_list = QListWidget(dialog)
+            topic_list.setAccessibleName(title)
+            topic_list.setWordWrap(True)
+            topic_list.addItems([label for label, _ in topics])
+            topic_list.setMaximumHeight(
+                sum(topic_list.sizeHintForRow(row) for row in range(min(len(topics), 4)))
+                + 2 * topic_list.frameWidth()
+            )
+
+            def show_topic(row: int) -> None:
+                if row >= 0:
+                    detail.setPlainText(topics[row][1])
+
+            qconnect(topic_list.currentRowChanged, show_topic)
+            topic_list.setCurrentRow(0)
+            layout.addWidget(topic_list)
+            topic_list.setFocus()
+
+        layout.addWidget(detail, 1)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, parent=dialog)
+        qconnect(buttons.rejected, dialog.reject)
+        layout.addWidget(buttons)
+        dialog.resize(480, 340 if related_topics else 235)
+        dialog.open()
+
+    qconnect(button.clicked, open_help)
+    return button
 
 
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
@@ -417,11 +473,6 @@ class _LiveSchedulerPreviewDialog(QDialog):
         self._summary_lbl.setStyleSheet("color: gray;")
         root.addWidget(self._summary_lbl)
 
-        self._disclaimer_lbl = QLabel(t("session_live_preview_disclaimer"))
-        self._disclaimer_lbl.setWordWrap(True)
-        self._disclaimer_lbl.setStyleSheet("color: #8a4b00; font-size: small;")
-        root.addWidget(self._disclaimer_lbl)
-
         self._use_live_preview_cb = QCheckBox(t("session_use_previewed_list"))
         self._use_live_preview_cb.setChecked(owner._use_live_preview_enabled)
         self._use_live_preview_cb.setToolTip(
@@ -431,7 +482,14 @@ class _LiveSchedulerPreviewDialog(QDialog):
             self._use_live_preview_cb.stateChanged,
             lambda _: self._owner.set_use_live_preview_enabled(self._use_live_preview_cb.isChecked()),
         )
-        root.addWidget(self._use_live_preview_cb)
+        preview_options = QHBoxLayout()
+        preview_options.addWidget(self._use_live_preview_cb)
+        preview_options.addWidget(_session_help_button(
+            self, t("session_live_preview_title"), t("session_live_preview_disclaimer"),
+            (t("session_use_previewed_list"), t("session_use_previewed_list_tooltip")),
+        ))
+        preview_options.addStretch()
+        root.addLayout(preview_options)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
 
@@ -1391,6 +1449,12 @@ class SchedulerConfigDialog(QDialog):
         self._advanced_mode_button.setCheckable(True)
         self._advanced_mode_button.setAccessibleName(t("session_advanced_accessible"))
         setup_mode_row.addWidget(self._advanced_mode_button)
+        setup_topics = [(t("session_advanced"), t("session_intro"))]
+        if self._branch_scope:
+            setup_topics.append((t("session_selected_branch"), t("session_branch_study_note")))
+        setup_mode_row.addWidget(_session_help_button(
+            self, t("session_setup_view_accessible"), t("session_basic_intro"), *setup_topics,
+        ))
         setup_mode_row.addStretch(1)
         _scroll_layout.addLayout(setup_mode_row)
 
@@ -1405,11 +1469,6 @@ class SchedulerConfigDialog(QDialog):
         layout.setContentsMargins(0, 4, 0, 8)
         layout.setSpacing(8)
         _scroll_layout.addWidget(self._advanced_panel)
-
-        intro = QLabel(t("session_intro"))
-        intro.setWordWrap(True)
-        intro.setStyleSheet("color: gray;")
-        layout.addWidget(intro)
 
         if self._branch_scope:
             branch_card = QFrame()
@@ -1430,10 +1489,6 @@ class SchedulerConfigDialog(QDialog):
             branch_title.setStyleSheet("font-weight: bold; color: #4a7ab5;")
             branch_layout.addWidget(branch_title)
 
-            branch_note = QLabel(t("session_branch_study_note"))
-            branch_note.setWordWrap(True)
-            branch_note.setStyleSheet("color: gray;")
-            branch_layout.addWidget(branch_note)
             layout.addWidget(branch_card)
 
         # -- Profiles --
@@ -1494,8 +1549,9 @@ class SchedulerConfigDialog(QDialog):
         self._count_spin.setRange(1, MAX_SESSION_CARD_COUNT)
         self._count_spin.setValue(self._saved.get("session_card_count", 50))
         count_row.addWidget(self._count_spin)
-        count_row.addWidget(_info_icon(
-            t("session_cards_per_session_tooltip")
+        count_row.addWidget(_session_help_button(
+            self, t("session_cards_per_session"), t("session_cards_per_session_tooltip"),
+            (t("session_auto_refill"), t("session_auto_refill_tooltip")),
         ))
         count_row.addStretch()
         layout.addLayout(count_row)
@@ -1515,8 +1571,8 @@ class SchedulerConfigDialog(QDialog):
         self._cb_due.setToolTip(t("session_card_type_due_tooltip"))
         self._cb_due.setChecked(self._saved.get("include_due", True))
         card_types_row.addWidget(self._cb_due)
-        card_types_row.addWidget(_info_icon(
-            t("session_card_types_help")
+        card_types_row.addWidget(_session_help_button(
+            self, t("session_card_types"), t("session_card_types_help"),
         ))
         card_types_row.addStretch()
         layout.addLayout(card_types_row)
@@ -1561,8 +1617,9 @@ class SchedulerConfigDialog(QDialog):
         self._topics_group_edit.setFixedWidth(90)
         self._topics_group_edit.setToolTip(t("session_group_tooltip"))
         topics_row.addWidget(self._topics_group_edit)
-        topics_row.addWidget(_info_icon(
-            t("session_topics_ratio_help")
+        topics_row.addWidget(_session_help_button(
+            self, t("session_topics_items_mix_accessible"), t("session_topics_ratio_help"),
+            (t("session_group"), t("session_group_axis_hint")),
         ))
         layout.addLayout(topics_row)
 
@@ -1583,12 +1640,13 @@ class SchedulerConfigDialog(QDialog):
 
         pdf_limit_header = QLabel(t("session_pdf_daily_limit"))
         pdf_limit_header.setStyleSheet("font-weight: bold; color: #4a7ab5;")
-        pdf_limit_layout.addWidget(pdf_limit_header)
-
-        pdf_limit_intro = QLabel(t("session_pdf_limit_intro"))
-        pdf_limit_intro.setWordWrap(True)
-        pdf_limit_intro.setStyleSheet("color: gray;")
-        pdf_limit_layout.addWidget(pdf_limit_intro)
+        pdf_limit_heading = QHBoxLayout()
+        pdf_limit_heading.addWidget(pdf_limit_header)
+        pdf_limit_heading.addWidget(_session_help_button(
+            self, t("session_pdf_daily_limit"), t("session_pdf_limit_intro"),
+        ))
+        pdf_limit_heading.addStretch()
+        pdf_limit_layout.addLayout(pdf_limit_heading)
 
         pdf_limit_pick_row = QHBoxLayout()
         pdf_limit_pick_row.addWidget(QLabel(t("session_find_pdf")))
@@ -1660,8 +1718,9 @@ class SchedulerConfigDialog(QDialog):
         self._pdf_group_edit = QLineEdit(self)
         self._pdf_group_edit.setText(str(main_groups.get("pdf", _DEFAULT_MAIN_GROUPS["pdf"])))
         self._pdf_group_edit.hide()
-        pdf_row.addWidget(_info_icon(
-            t("session_document_mix_help")
+        pdf_row.addWidget(_session_help_button(
+            self, t("session_documents_within_topics"), t("session_document_mix_help"),
+            (t("session_group"), t("session_group_axis_hint")),
         ))
         layout.addLayout(pdf_row)
 
@@ -1707,15 +1766,11 @@ class SchedulerConfigDialog(QDialog):
         self._priority_group_edit.setFixedWidth(90)
         self._priority_group_edit.setToolTip(t("session_group_tooltip"))
         random_row.addWidget(self._priority_group_edit)
-        random_row.addWidget(_info_icon(
-            t("session_selection_mode_help")
+        random_row.addWidget(_session_help_button(
+            self, t("session_phase_selection_mode"), t("session_selection_mode_help"),
+            (t("session_group"), t("session_group_axis_hint")),
         ))
         layout.addLayout(random_row)
-
-        self._axis_hint_lbl = QLabel(t("session_group_axis_hint"))
-        self._axis_hint_lbl.setWordWrap(True)
-        self._axis_hint_lbl.setStyleSheet("color: gray; font-size: small;")
-        layout.addWidget(self._axis_hint_lbl)
 
         self._expected_mix_lbl = QLabel("")
         self._expected_mix_lbl.setWordWrap(True)
@@ -1762,13 +1817,12 @@ class SchedulerConfigDialog(QDialog):
         )
         qconnect(self._live_preview_btn.clicked, self._open_live_preview)
         _live_preview_row.addWidget(self._live_preview_btn)
+        _live_preview_row.addWidget(_session_help_button(
+            self, t("session_live_preview_title"), t("session_live_preview_hint"),
+            (t("session_use_previewed_list"), t("session_use_previewed_list_tooltip")),
+        ))
         _live_preview_row.addStretch()
         layout.addLayout(_live_preview_row)
-
-        self._live_preview_hint_lbl = QLabel(t("session_live_preview_hint"))
-        self._live_preview_hint_lbl.setWordWrap(True)
-        self._live_preview_hint_lbl.setStyleSheet("color: gray; font-size: small;")
-        layout.addWidget(self._live_preview_hint_lbl)
 
         qconnect(self._topics_slider.valueChanged,
                  lambda v: (self._topics_left_lbl.setText(f"{100 - v}%"),
@@ -1824,8 +1878,8 @@ class SchedulerConfigDialog(QDialog):
                 self._scope_combo.setCurrentIndex(i)
                 break
         scope_row.addWidget(self._scope_combo)
-        scope_row.addWidget(_info_icon(
-            t("session_scheduler_scope_help")
+        scope_row.addWidget(_session_help_button(
+            self, t("session_scheduler_scope"), t("session_scheduler_scope_help"),
         ))
 
         scope_row.addStretch()
@@ -1849,8 +1903,8 @@ class SchedulerConfigDialog(QDialog):
             t("session_prioritize_order_tooltip")
         )
         priority_order_row.addWidget(self._priority_order_cb)
-        priority_order_row.addWidget(_info_icon(
-            t("session_priority_order_help")
+        priority_order_row.addWidget(_session_help_button(
+            self, t("session_prioritize_order"), t("session_priority_order_help"),
         ))
         priority_order_row.addStretch()
         layout.addLayout(priority_order_row)
@@ -1862,16 +1916,12 @@ class SchedulerConfigDialog(QDialog):
         _tag_header = QLabel(t("session_tag_quotas"))
         _tag_header.setStyleSheet("font-weight: bold;")
         _tag_hrow.addWidget(_tag_header)
-        _tag_hrow.addWidget(_info_icon(
-            t("session_tag_quotas_help")
+        _tag_hrow.addWidget(_session_help_button(
+            self, t("session_tag_quotas"), t("session_tag_quotas_help"),
+            (t("session_other"), t("session_tag_quotas_summary")),
         ))
         _tag_hrow.addStretch()
         layout.addLayout(_tag_hrow)
-
-        _tag_desc = QLabel(t("session_tag_quotas_summary"))
-        _tag_desc.setWordWrap(True)
-        _tag_desc.setStyleSheet("color: gray;")
-        layout.addWidget(_tag_desc)
 
         add_tag_row = QHBoxLayout()
         self._tag_combo = QComboBox()
@@ -1946,8 +1996,10 @@ class SchedulerConfigDialog(QDialog):
             "QPushButton:hover { color: palette(highlight); }"
         )
         _funnel_hrow.addWidget(_funnel_toggle)
-        _funnel_hrow.addWidget(_info_icon(
-            t("session_funnel_help")
+        _funnel_hrow.addWidget(_session_help_button(
+            self, t("session_funnel_collapsed"), t("session_funnel_help"),
+            (t("session_strict_enforcement"), t("session_strict_enforcement_tooltip")),
+            (t("session_fill_remaining"), t("session_fill_remaining_hint")),
         ))
         self._enforce_cb = QCheckBox(t("session_strict_enforcement"))
         self._enforce_cb.setToolTip(
@@ -1981,21 +2033,12 @@ class SchedulerConfigDialog(QDialog):
         _ct_header = QLabel(t("session_content_type_priorities"))
         _ct_header.setStyleSheet("font-weight: bold;")
         _ct_hrow.addWidget(_ct_header)
-        _ct_hrow.addWidget(_info_icon(
-            t("session_content_type_priorities_help")
+        _ct_hrow.addWidget(_session_help_button(
+            self, t("session_content_type_priorities"), t("session_content_type_priorities_help"),
+            (t("session_tag_quotas"), t("session_content_type_priorities_tip")),
         ))
         _ct_hrow.addStretch()
         _funnel_body_layout.addLayout(_ct_hrow)
-
-        _ct_desc = QLabel(t("session_content_type_priorities_summary"))
-        _ct_desc.setWordWrap(True)
-        _ct_desc.setStyleSheet("color: gray;")
-        _funnel_body_layout.addWidget(_ct_desc)
-
-        _ct_tip = QLabel(t("session_content_type_priorities_tip"))
-        _ct_tip.setWordWrap(True)
-        _ct_tip.setStyleSheet("color: #4a7ab5; font-size: small; padding: 2px 0;")
-        _funnel_body_layout.addWidget(_ct_tip)
 
         _ct_tips = {
             "pdf": t("session_content_pdf_help"),
@@ -2046,7 +2089,7 @@ class SchedulerConfigDialog(QDialog):
             self._set_order_edit_value(order_edit, self._priority_order_for("content_type", ct_type))
             ct_layout.addWidget(order_edit)
 
-            ct_layout.addWidget(_info_icon(_ct_tips[ct_type]))
+            ct_layout.addWidget(_session_help_button(self, ct_label, _ct_tips[ct_type]))
             _funnel_body_layout.addWidget(ct_widget)
 
             ct_row = {
@@ -2133,8 +2176,13 @@ class SchedulerConfigDialog(QDialog):
             "QPushButton { font-weight: bold; text-align: left; padding: 4px 2px; border: none; }"
             "QPushButton:hover { color: palette(highlight); }"
         )
-        _adv_toggle_info = _info_icon(
-            t("session_advanced_filters_help")
+        _adv_toggle_info = _session_help_button(
+            self, t("session_advanced"), t("session_advanced_filters_help"),
+            (t("session_topics_filter"), t("session_topics_filter_tooltip")),
+            (t("session_items_filter"), t("session_items_filter_tooltip")),
+            (t("session_present_scheduler_order"), t("session_present_scheduler_order_tooltip")),
+            (t("session_auto_refill"), t("session_auto_refill_tooltip")),
+            (t("session_allow_media_outside_tags"), t("session_allow_media_outside_tags_tooltip")),
         )
         _adv_hrow = QHBoxLayout()
         _adv_hrow.setContentsMargins(0, 0, 0, 0)
@@ -2345,11 +2393,6 @@ class SchedulerConfigDialog(QDialog):
             self._sync_basic_controls_from_advanced()
 
     def _populate_basic_panel(self) -> None:
-        intro = QLabel(t("session_basic_intro"))
-        intro.setWordWrap(True)
-        intro.setAccessibleName(t("session_basic_help_accessible"))
-        self._basic_layout.addWidget(intro)
-
         profile_row = QHBoxLayout()
         profile_row.addWidget(QLabel(t("session_preset")))
         self._basic_profile_combo = QComboBox()
@@ -2365,6 +2408,10 @@ class SchedulerConfigDialog(QDialog):
         self._basic_count_spin.setRange(1, MAX_SESSION_CARD_COUNT)
         self._basic_count_spin.setAccessibleName(t("session_cards_per_session_accessible"))
         count_row.addWidget(self._basic_count_spin)
+        count_row.addWidget(_session_help_button(
+            self, t("session_cards_per_session"), t("session_cards_per_session_tooltip"),
+            (t("session_auto_refill"), t("session_auto_refill_tooltip")),
+        ))
         count_row.addStretch(1)
         self._basic_layout.addLayout(count_row)
 
@@ -2381,6 +2428,9 @@ class SchedulerConfigDialog(QDialog):
         self._basic_topics_right_label.setFixedWidth(42)
         topics_row.addWidget(self._basic_topics_right_label)
         topics_row.addWidget(QLabel(t("session_items")))
+        topics_row.addWidget(_session_help_button(
+            self, t("session_topics_items_mix_accessible"), t("session_topics_ratio_help"),
+        ))
         self._basic_layout.addLayout(topics_row)
 
         docs_row = QHBoxLayout()
@@ -2397,6 +2447,9 @@ class SchedulerConfigDialog(QDialog):
         self._basic_docs_right_label.setFixedWidth(42)
         docs_row.addWidget(self._basic_docs_right_label)
         docs_row.addWidget(QLabel(t("session_non_document_topics")))
+        docs_row.addWidget(_session_help_button(
+            self, t("session_documents_within_topics"), t("session_document_mix_help"),
+        ))
         self._basic_layout.addLayout(docs_row)
 
         self._basic_summary_label = QLabel("")
@@ -2415,6 +2468,10 @@ class SchedulerConfigDialog(QDialog):
         preview_button.setAccessibleName(t("session_preview_selected_cards_accessible"))
         qconnect(preview_button.clicked, self._open_live_preview)
         preview_row.addWidget(preview_button)
+        preview_row.addWidget(_session_help_button(
+            self, t("session_live_preview_title"), t("session_live_preview_hint"),
+            (t("session_use_previewed_list"), t("session_use_previewed_list_tooltip")),
+        ))
         self._basic_layout.addLayout(preview_row)
         self._basic_layout.addStretch(1)
 

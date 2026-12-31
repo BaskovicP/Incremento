@@ -991,6 +991,7 @@ def _show_epub_reader_context_menu(view, position) -> bool:
         ),
         action_label=t("reader_copy_link_to_place"),
         populate_menu=populate,
+        highlight_is_current=current,
     )
 
 
@@ -1683,6 +1684,8 @@ class _EpubDockPage(QWebEnginePage):
                 add_highlight(_ADDON_DIR, _active_profile(), int(data["cardId"]), data["highlight"])
                 _update_sources_panel()
                 _refresh_epub_references()
+                if data.get("openNote") is True:
+                    _edit_current_epub_highlight_note(str(data["highlight"]["id"]))
             except Exception as exc:
                 print(f"[Incremento] epub_dock highlight add failed: {exc}")
             return
@@ -1902,6 +1905,8 @@ def _build_page_script(
         "colorLabels": {color: t(f'reader_color_{color}') for color in _EPUB_HIGHLIGHT_COLORS},
         "locale": get_locale(),
         "messages": {
+            "markSelection": t("reader_mark_selection"),
+            "addNote": t("reader_add_note"),
             "addHighlightNote": t("reader_add_highlight_note"),
             "editHighlightNote": t("reader_edit_highlight_note"),
             "deleteHighlight": t("reader_delete_highlight"),
@@ -2030,7 +2035,8 @@ def _build_page_script(
           span.incremento-epub-highlight[data-note-present="1"] {{
             box-shadow: inset 0 -1px 0 rgba(37, 99, 235, 0.55);
           }}
-          #incremento-epub-highlight-actions {{
+          #incremento-epub-highlight-actions,
+          #incremento-epub-selection-actions {{
             position: absolute;
             z-index: 2147483200;
             display: inline-flex;
@@ -2042,6 +2048,24 @@ def _build_page_script(
             border: 1px solid rgba(255,255,255,0.14);
             box-shadow: 0 10px 24px rgba(0,0,0,0.28);
           }}
+          #incremento-epub-selection-actions {{
+            border-radius: 8px;
+            user-select: none;
+          }}
+          #incremento-epub-selection-actions[hidden] {{ display: none; }}
+          #incremento-epub-selection-actions button {{
+            display: grid;
+            place-items: center;
+            width: 32px;
+            height: 32px;
+            padding: 0;
+            border: 1px solid #94a3b8;
+            border-radius: 6px;
+            background: #1e293b;
+            color: white;
+            cursor: pointer;
+          }}
+          #incremento-epub-selection-actions svg {{ width: 21px; height: 21px; }}
           #incremento-epub-annotation-palette button:focus-visible {{
             outline: 2px solid #fff;
             outline-offset: 2px;
@@ -2225,6 +2249,7 @@ def _build_page_script(
               if (/^(SCRIPT|STYLE|NOSCRIPT)$/i.test(parent.tagName || '')) return NodeFilter.FILTER_REJECT;
               if (parent.closest && parent.closest('#incremento-epub-read-marker')) return NodeFilter.FILTER_REJECT;
               if (parent.closest && parent.closest('#incremento-epub-highlight-actions')) return NodeFilter.FILTER_REJECT;
+              if (parent.closest && parent.closest('#incremento-epub-selection-actions')) return NodeFilter.FILTER_REJECT;
               if (parent.closest && parent.closest('#incremento-epub-annotation-palette')) return NodeFilter.FILTER_REJECT;
               if (parent.closest && parent.closest('.incremento-epub-resize-handle')) return NodeFilter.FILTER_REJECT;
               if (parent.closest && parent.closest('.incremento-epub-selection-resize-handle')) return NodeFilter.FILTER_REJECT;
@@ -2280,6 +2305,13 @@ def _build_page_script(
       }}
       function iconSvg(kind) {{
         // XHTML innerHTML needs an explicit SVG namespace to render the icons.
+        if (kind === 'mark') {{
+          return (
+            '<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" viewBox="0 0 24 24">' +
+            '<path d="M5 14 16 3l5 5-11 11H5v-5Zm2-2 5 5M3 22h18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>' +
+            '</svg>'
+          );
+        }}
         if (kind === 'delete') {{
           return (
             '<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" viewBox="0 0 16 16">' +
@@ -2309,9 +2341,7 @@ def _build_page_script(
         }}
         window._incrementoEpubHighlightActionTarget = null;
       }}
-      function positionHighlightActionMenu(target, menu) {{
-        if (!target || !menu) return;
-        const rect = target.getBoundingClientRect();
+      function positionHighlightActionMenu(rect, menu) {{
         const menuWidth = menu.offsetWidth || 58;
         const menuHeight = menu.offsetHeight || 32;
         const left = Math.min(
@@ -2344,7 +2374,7 @@ def _build_page_script(
           resizeButton.title = STATE.messages.resizeHighlight;
           resizeButton.setAttribute('aria-label', STATE.messages.resizeHighlight);
         }}
-        positionHighlightActionMenu(target, menu);
+        positionHighlightActionMenu(target.getBoundingClientRect(), menu);
       }}
       function updateHighlightNodeNote(target, note, noteHtml) {{
         if (!target) return;
@@ -3357,11 +3387,14 @@ def _build_page_script(
         const scrollRatio = scrollMaximum > 0
           ? Math.max(0, Math.min(Number(window.scrollY || 0) / scrollMaximum, 1))
           : 0;
+        const highlightNode = target.closest('span.incremento-epub-highlight');
+        const highlightText = HIGHLIGHT_DATA.get(highlightNode?.dataset.id)?.text;
         return {{
           cardId: STATE.cardId,
           sectionIndex: STATE.sectionIndex,
           focusOffset, passage: currentPassage(), readRange: selectionCoverage(), coverage: visibleCoverage(),
           scrollRatio,
+          ...(highlightText ? {{highlightText}} : {{}}),
         }};
       }};
       window.incrementoEpubCurrentLocation = function() {{
@@ -3420,8 +3453,45 @@ def _build_page_script(
           height: Math.max(1, Math.round(rect.height)),
         }};
       }}
+      document.getElementById('incremento-epub-selection-actions')?.remove();
+      let selectionActions = null;
+      function syncSelectionActions(hasSelection) {{
+        const selection = window.getSelection();
+        const rect = hasSelection && selection?.rangeCount && !selection.isCollapsed
+          ? rangeRect(selection.getRangeAt(0)) : null;
+        if (!rect || rect.bottom < 0 || rect.top >= window.innerHeight
+            || window._incrementoEpubPreciseSelectionDrag) {{
+          if (selectionActions) selectionActions.hidden = true;
+          return;
+        }}
+        if (!selectionActions) {{
+          selectionActions = document.createElement('div');
+          selectionActions.id = 'incremento-epub-selection-actions';
+          for (const [icon, label, openNote] of [
+            ['mark', STATE.messages.markSelection, false],
+            ['note', STATE.messages.addNote, true],
+          ]) {{
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.title = label;
+            button.setAttribute('aria-label', label);
+            button.innerHTML = iconSvg(icon);
+            button.addEventListener('mousedown', event => event.preventDefault());
+            button.addEventListener('click', event => {{
+              if (event.isTrusted && window.incrementoAddEpubHighlight(null, STATE.defaultHighlightColor, openNote)) {{
+                selectionActions.hidden = true;
+              }}
+            }});
+            selectionActions.appendChild(button);
+          }}
+          document.body.appendChild(selectionActions);
+        }}
+        selectionActions.hidden = false;
+        positionHighlightActionMenu(rect, selectionActions);
+      }}
       function reportSelection() {{
         const meta = selectionMeta();
+        syncSelectionActions(Boolean(meta));
         if (!meta) {{
           removeSelectionResizeHandles();
           return;
@@ -3537,7 +3607,7 @@ def _build_page_script(
         window.incrementoSetEpubHighlightColor(color);
         if (meta) window.incrementoAddEpubHighlight(meta, color);
       }};
-      window.incrementoAddEpubHighlight = function(savedSelection = null, color = STATE.defaultHighlightColor) {{
+      window.incrementoAddEpubHighlight = function(savedSelection = null, color = STATE.defaultHighlightColor, openNote = false) {{
         const meta = savedSelection || selectionMeta();
         if (!meta) return false;
         const hl = {{
@@ -3555,7 +3625,9 @@ def _build_page_script(
         removeHighlightResizeHandles();
         const target = applyHighlight(hl);
         if (!target) return false;
-        send('incremento_epub_hl_add:' + JSON.stringify({{ cardId: STATE.cardId, highlight: hl }}));
+        send('incremento_epub_hl_add:' + JSON.stringify({{
+          cardId: STATE.cardId, highlight: hl, ...(openNote ? {{ openNote: true }} : {{}}),
+        }}));
         window._lastEpubSelectionMeta = meta;
         window._lastEpubSelection = meta.text;
         return true;
@@ -3682,6 +3754,7 @@ def _build_page_script(
       window.removeEventListener('resize', window._incrementoEpubResizeListener, true);
       window._incrementoEpubResizeListener = function() {{
         setTimeout(renderReadMarker, 40);
+        if (selectionActions) syncSelectionActions(true);
       }};
       window.addEventListener('resize', window._incrementoEpubResizeListener, true);
 
@@ -3723,7 +3796,7 @@ def _build_page_script(
           : null;
         if (resizeHandle) return;
         const actionMenu = document.getElementById('incremento-epub-highlight-actions');
-        if (actionMenu && actionMenu.contains(event.target)) {{
+        if (actionMenu?.contains(event.target) || selectionActions?.contains(event.target)) {{
           return;
         }}
         window._incrementoEpubSelectionHandlesRequested = false;
@@ -3779,6 +3852,7 @@ def _build_page_script(
         const selection = window.getSelection ? window.getSelection() : null;
         if (selection && !selection.isCollapsed && selection.rangeCount) {{
           syncSelectionResizeHandles(selectionMeta());
+          if (selectionActions) syncSelectionActions(true);
         }}
         window._incrementoEpubScrollTimer = setTimeout(reportProgress, 140);
       }};
@@ -6899,6 +6973,7 @@ def _on_epub_selection(idx: int, text: str, start_offset: int, end_offset: int) 
         include_pdf_citation=False,
         citation_html=epub_citation(),
         source_link_kind="epub",
+        mark_topic=True,
     )
 
 

@@ -1949,7 +1949,7 @@ def add_video_card(
                 source_link=(local_video_file or "").strip() or youtube_url,
             ),
         )
-        for tag in ["Incremento"] + [t for t in (tags or []) if t != "Incremento"]:
+        for tag in tags or []:
             if not tag:
                 continue
             if hasattr(note, "add_tag"):

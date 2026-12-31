@@ -272,7 +272,7 @@ class McpCreation:
                         note = col.new_note(model)
                         note["Title"] = external_plain_text_to_anki_html(title[:500], max_chars=500)
                         note["PDF_Filename" if kind == "pdf" else "EPUB_Filename"] = filename
-                        note.tags = list(dict.fromkeys(["Incremento", *(tags or [])]))
+                        note.tags = list(dict.fromkeys(tags or []))
                         apply_incremento_metadata(note, build_incremento_metadata(source_type="Web" if source_url else kind.upper(),
                             source_title=title, source_link=source_url or relative, content_id=operation.content_id))
                         nid, cid = self._creation_add_note(col, operation, note, deck, relative)

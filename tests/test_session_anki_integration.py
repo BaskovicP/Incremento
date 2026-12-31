@@ -7,6 +7,8 @@ import subprocess
 import sys
 from textwrap import dedent
 
+import pytest
+
 
 def test_reading_plan_gates_document_cards_and_refreshes_cached_refill(tmp_path):
     script = dedent("""
@@ -75,6 +77,110 @@ def test_reading_plan_gates_document_cards_and_refreshes_cached_refill(tmp_path)
     result = subprocess.run(
         [sys.executable, "-c", script, str(tmp_path)],
         cwd=os.path.dirname(os.path.dirname(__file__)),
+        capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("name", ["Incremento Session", "Incremento Session (Fixture)"])
+def test_existing_session_refills_on_restart_and_keeps_its_original_target(tmp_path, name):
+    script = dedent("""
+        import sys
+        from collections import deque
+        from types import SimpleNamespace
+
+        from anki.collection import Collection
+        from backend import session
+
+        root = sys.argv[1]
+        filename = root + "/resume.anki2"
+        col = Collection(filename)
+        name = sys.argv[2]
+        ids = []
+        for i in range(65):
+            note = col.new_note(col.models.by_name("Basic"))
+            note["Front"] = f"Fixture {i}"
+            col.add_note(note, 1)
+            ids.extend(note.card_ids())
+        did = session._prepare_filtered_review_deck(ids[:10], deck_name=name, preserve_order=True, col=col)
+        col.close()
+
+        col = Collection(filename)
+        try:
+            hooks = SimpleNamespace(
+                reviewer_will_end=[], state_did_change=[], reviewer_did_show_question=[],
+                reviewer_did_show_answer=[], reviewer_did_answer_card=[],
+            )
+            config = {
+                "dialog": {"session_card_count": 20, "auto_refill_session": False},
+                "scheduler_presets": {"Fixture": {
+                    "session_card_count": 50, "auto_refill_session": True, "topics_slider": 100,
+                }},
+            }
+            if name == "Incremento Session":
+                config["dialog"] = {**config["scheduler_presets"]["Fixture"], "selected_profile": "Fixture"}
+            tasks = deque()
+            shown = []
+            def deck_size():
+                return len(col.find_cards(f"did:{did}"))
+            def drain():
+                for _ in range(30):
+                    if not tasks:
+                        return
+                    tasks.popleft()()
+                raise AssertionError("Review did not settle")
+
+            session._ADDON_DIR = root
+            session._active_profile = lambda: "Fixture"
+            session.gui_hooks = hooks
+            reviewer = SimpleNamespace(nextCard=lambda: shown.append(deck_size()))
+            session.mw = SimpleNamespace(state="review", col=col, reviewer=reviewer, addonManager=object())
+            session.QTimer = SimpleNamespace(singleShot=lambda ms, callback: tasks.append(callback))
+            session.load_addon_config = lambda *_: config
+            def run(**kwargs):
+                kwargs["success"](kwargs["op"](col))
+            session._run_collection_query = run
+            session._run_collection_operation = run
+
+            assert deck_size() == 10
+            session.resume_incremento_session_on_review("review", "overview")
+            reviewer.nextCard()
+            drain()
+            assert shown == [50], shown
+            card = col.get_card(col.sched.get_queued_cards().cards[0].card.id)
+            card.start_timer()
+            col.sched.answerCard(card, 4)
+            for hook in hooks.reviewer_did_answer_card:
+                hook(reviewer, card, 4)
+            reviewer.nextCard()
+            drain()
+            assert shown == [50, 50], shown
+            assert card.id not in col.find_cards(f"did:{did}")
+
+            # The restored deck should use its checkpoint even if the preset
+            # and dialog defaults change before the next Anki launch.
+            for hook in list(hooks.reviewer_will_end):
+                hook()
+            col.close()
+            col = Collection(filename)
+            session.mw.col = col
+            session._paused_incremento_session = None
+            config["dialog"] = {"session_card_count": 20, "auto_refill_session": False}
+            config["scheduler_presets"]["Fixture"] = config["dialog"]
+            card = col.get_card(col.sched.get_queued_cards().cards[0].card.id)
+            card.start_timer()
+            col.sched.answerCard(card, 4)
+            assert deck_size() == 49
+            session.resume_incremento_session_on_review("review", "overview")
+            reviewer.nextCard()
+            drain()
+            assert shown == [50, 50, 50], shown
+            assert len(hooks.reviewer_did_answer_card) == 1
+        finally:
+            col.close()
+    """)
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path), name], cwd=os.path.dirname(os.path.dirname(__file__)),
         capture_output=True, text=True, timeout=30,
     )
     assert result.returncode == 0, result.stdout + result.stderr

@@ -284,8 +284,7 @@ def test_add_local_file_card_populates_note_fields_and_metadata(tmp_path):
     assert col.last_note[lfm.LOCAL_FILE_NOTE_FIELD] == "Open in native editor"
     assert col.last_note[nm.INCREMENTO_SOURCE_TYPE_FIELD] == "Local File"
     assert col.last_note[nm.INCREMENTO_SOURCE_LINK_FIELD] == os.path.abspath(str(source))
-    assert "Incremento" in col.last_note.tags
-    assert "project" in col.last_note.tags
+    assert col.last_note.tags == ["project"]
 
 
 def test_add_local_file_card_escapes_untrusted_display_fields(tmp_path):

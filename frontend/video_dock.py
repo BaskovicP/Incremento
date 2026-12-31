@@ -62,12 +62,12 @@ except ImportError:
 try:
     from ..backend.scheduler_config import load_scheduler_config
     from ..backend.statistics import _effective_date, record_video_watch
-    from ..backend.study_focus import study_clock
+    from ..backend.study_focus import video_study_clock
     from .video_watch_meter import VideoWatchMeter
 except ImportError:
     from backend.scheduler_config import load_scheduler_config
     from backend.statistics import _effective_date, record_video_watch
-    from backend.study_focus import study_clock
+    from backend.study_focus import video_study_clock
     from video_watch_meter import VideoWatchMeter
 
 try:
@@ -2210,7 +2210,7 @@ def _on_video_time(t, *, expected_card_id=None, expected_profile=None, expected_
                 time.monotonic(),
                 paused=paused if isinstance(paused, bool) else None,
                 has_video=bool(status.get("hasVideo", True)),
-                focused_since=study_clock.focused_since,
+                focused_since=video_study_clock.focused_since,
             )
         except Exception:
             pass

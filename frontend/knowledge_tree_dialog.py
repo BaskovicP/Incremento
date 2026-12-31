@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import html
+import logging
 import math
 import os
 import re
@@ -42,7 +43,7 @@ from aqt.qt import (
     qconnect,
 )
 from aqt.utils import showInfo, tooltip
-from PyQt6.QtCore import QEvent, QRect, QSize, QTimer
+from PyQt6.QtCore import QEvent, QRect, QSignalBlocker, QSize, QTimer
 from PyQt6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPalette, QPen, QPixmap
 
 try:
@@ -54,6 +55,11 @@ try:
     from ..backend.i18n import t, tn
 except ImportError:
     from backend.i18n import t, tn  # type: ignore
+
+try:
+    from ..backend.knowledge_tree_folds import load_knowledge_tree_folds, save_knowledge_tree_folds
+except ImportError:
+    from knowledge_tree_folds import load_knowledge_tree_folds, save_knowledge_tree_folds  # type: ignore
 
 try:
     from ..backend.priority_manager import configured_priority_lower_is_more_important
@@ -196,6 +202,8 @@ _KEEP_SELECTION = object()
 _ICON_CACHE: dict[str, QIcon] = {}
 _COMPACT_TOOLBAR_WIDTH = 560
 _VERTICAL_SPLITTER_WIDTH = 760
+_TREE_ZOOM_LEVELS = (80, 90, 100, 115, 130, 150)
+_TREE_ICON_SIZE = 20
 _DISPLAY_TITLE_LIMIT = 180
 _DEFAULT_PRIORITY_THRESHOLDS = (33.0, 67.0)
 
@@ -383,24 +391,25 @@ def _kind_icon(node_kind: str) -> QIcon:
 
     letter = "T" if kind == NODE_KIND_TOPIC else "I"
     bg = QColor("#2aa84a" if kind == NODE_KIND_TOPIC else "#2d7ff9")
-    pixmap = QPixmap(20, 20)
-    pixmap.fill(Qt.GlobalColor.transparent)
-
-    painter = QPainter(pixmap)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(bg)
-    painter.drawRoundedRect(1, 1, 18, 18, 5, 5)
-
     font = QFont()
     font.setBold(True)
     font.setPointSize(9)
-    painter.setFont(font)
-    painter.setPen(QPen(QColor("#ffffff")))
-    painter.drawText(pixmap.rect(), Qt.AlignmentFlag.AlignCenter, letter)
-    painter.end()
 
-    icon = QIcon(pixmap)
+    icon = QIcon()
+    for size in (20, 40, 60):
+        pixmap = QPixmap(size, size)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.scale(size / _TREE_ICON_SIZE, size / _TREE_ICON_SIZE)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(bg)
+        painter.drawRoundedRect(1, 1, 18, 18, 5, 5)
+        painter.setFont(font)
+        painter.setPen(QPen(QColor("#ffffff")))
+        painter.drawText(QRect(0, 0, _TREE_ICON_SIZE, _TREE_ICON_SIZE), Qt.AlignmentFlag.AlignCenter, letter)
+        painter.end()
+        icon.addPixmap(pixmap)
     _ICON_CACHE[kind] = icon
     return icon
 
@@ -479,6 +488,47 @@ class _KnowledgeTreeWidget(QTreeWidget):
         super().__init__(parent)
         self._on_drop_persist = on_drop_persist
 
+    def drawBranches(self, painter, rect, index) -> None:
+        super().drawBranches(painter, rect, index)
+        if rect.isEmpty():
+            return
+
+        model = self.model()
+        indent = self.indentation()
+        rtl = self.isRightToLeft()
+        direction = -1 if rtl else 1
+        edge = rect.left() if rtl else rect.right() + 1
+        branch_x = edge - direction * (indent // 2)
+        center_y = rect.center().y()
+        has_children = model.hasChildren(index)
+        arrow_gap = min(6, indent // 2)
+
+        painter.save()
+        color = self.palette().color(QPalette.ColorRole.Text)
+        color.setAlphaF(0.55)
+        painter.setPen(QPen(color))
+        if has_children and self.isExpanded(index):
+            painter.drawLine(branch_x, center_y + arrow_gap, branch_x, rect.bottom())
+
+        # Draw this row's elbow, then carry each open ancestor's line past it.
+        child = index
+        parent = child.parent()
+        guide_x = branch_x - direction * indent
+        while parent.isValid():
+            continues = any(
+                not self.isRowHidden(row, parent)
+                for row in range(child.row() + 1, model.rowCount(parent))
+            )
+            if child == index:
+                end_x = branch_x - direction * arrow_gap if has_children else edge - direction
+                painter.drawLine(guide_x, rect.top(), guide_x, rect.bottom() if continues else center_y)
+                painter.drawLine(guide_x, center_y, end_x, center_y)
+            elif continues:
+                painter.drawLine(guide_x, rect.top(), guide_x, rect.bottom())
+            child, parent = parent, parent.parent()
+            guide_x -= direction * indent
+        painter.restore()
+
     def dropEvent(self, event) -> None:
         super().dropEvent(event)
         self._on_drop_persist()
@@ -534,6 +584,7 @@ class _PriorityDelegate(QStyledItemDelegate):
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         text_color = option.palette.highlightedText() if selected else option.palette.text()
         painter.setPen(text_color.color())
+        painter.setFont(background_option.font)
         number_rect = QRect(
             bar_rect.right() + 8,
             rect.top(),
@@ -952,6 +1003,8 @@ class KnowledgeTreeDialog(QDialog):
         self._addon_dir = addon_dir
         self._profile = str(profile or active_profile()).strip() or active_profile()
         self._open_priority_for_card = open_priority_for_card
+        self._tree_fold_choices, self._map_fold_choices = load_knowledge_tree_folds(addon_dir, self._profile)
+        self._fold_choices_changed = False
         self._open_branch_study = open_branch_study
         _priority_indicator(50, lower_is_more_important=True, thresholds=priority_thresholds)
         self._priority_thresholds = priority_thresholds
@@ -986,6 +1039,7 @@ class KnowledgeTreeDialog(QDialog):
         self._toolbar_button_tooltips: dict[QToolButton, str] = {}
         self._toolbar_compact: bool | None = None
         self._splitter_vertical: bool | None = None
+        self._tree_zoom_index = _TREE_ZOOM_LEVELS.index(100)
         self._responsive_ready = False
 
         self.setWindowTitle(t("knowledge_tree_title"))
@@ -1026,6 +1080,8 @@ class KnowledgeTreeDialog(QDialog):
         qconnect(self._tree.itemSelectionChanged, self._refresh_selection_ui)
         qconnect(self._tree.itemChanged, self._on_item_changed)
         qconnect(self._tree.itemActivated, lambda item, _column: self._start_edit(item))
+        qconnect(self._tree.itemExpanded, lambda item: self._remember_tree_fold(item, True))
+        qconnect(self._tree.itemCollapsed, lambda item: self._remember_tree_fold(item, False))
 
         self._install_context_menu()
         self._responsive_ready = True
@@ -1039,6 +1095,13 @@ class KnowledgeTreeDialog(QDialog):
         if self._closed:
             return
         self._closed = True
+        if self._fold_choices_changed:
+            try:
+                save_knowledge_tree_folds(
+                    self._addon_dir, self._profile, self._tree_fold_choices, self._map_fold_choices,
+                )
+            except OSError:
+                logging.getLogger(__name__).warning("Could not save Knowledge Tree fold choices")
         self._snapshot_refresh.stop()
         self._snapshot_query.close()
         self._snapshot = None
@@ -1139,7 +1202,23 @@ class KnowledgeTreeDialog(QDialog):
             )
             self._splitter.setSizes([430, 290] if vertical_splitter else [770, 350])
 
-        self._tree.setIndentation(16 if compact_toolbar else 22)
+        scale = _TREE_ZOOM_LEVELS[self._tree_zoom_index] / 100
+        self._tree.setIndentation(round((16 if compact_toolbar else 22) * scale))
+
+    def _change_tree_zoom(self, step: int) -> None:
+        self._tree_zoom_index += step
+        scale = _TREE_ZOOM_LEVELS[self._tree_zoom_index] / 100
+        font = QFont(self._tree_base_font)
+        if font.pixelSize() > 0:
+            font.setPixelSize(round(font.pixelSize() * scale))
+        else:
+            font.setPointSizeF(font.pointSizeF() * scale)
+        self._tree.setFont(font)
+        icon_size = round(_TREE_ICON_SIZE * scale)
+        self._tree.setIconSize(QSize(icon_size, icon_size))
+        self._update_responsive_layout()
+        self._tree_zoom_out.setEnabled(self._tree_zoom_index > 0)
+        self._tree_zoom_in.setEnabled(self._tree_zoom_index < len(_TREE_ZOOM_LEVELS) - 1)
 
     def _apply_style(self) -> None:
         style = (
@@ -1168,7 +1247,7 @@ class KnowledgeTreeDialog(QDialog):
               color: __SECONDARY_TEXT__;
               font-size: 11px;
             }
-            QLabel#KnowledgeBreadcrumb {
+            QLabel#KnowledgeBreadcrumb, QLabel#KnowledgeTreeSizeLabel {
               color: __SECONDARY_TEXT__;
               font-size: 12px;
               padding: 2px 4px;
@@ -1227,7 +1306,8 @@ class KnowledgeTreeDialog(QDialog):
               border-bottom: 1px solid rgba(128,128,128,0.18);
               font-weight: 600;
             }
-            QToolButton#KnowledgeToolbarButton, QPushButton#KnowledgeActionButton {
+            QToolButton#KnowledgeToolbarButton, QPushButton#KnowledgeActionButton,
+            QToolButton#KnowledgeTreeZoomOut, QToolButton#KnowledgeTreeZoomIn {
               background: rgba(128,128,128,0.04);
               border: 1px solid rgba(128,128,128,0.20);
               border-radius: 8px;
@@ -1236,7 +1316,8 @@ class KnowledgeTreeDialog(QDialog):
             QToolButton#KnowledgeToolbarButton[hasPopup="true"] {
               padding-right: 29px;
             }
-            QToolButton#KnowledgeToolbarButton:hover, QPushButton#KnowledgeActionButton:hover {
+            QToolButton#KnowledgeToolbarButton:hover, QPushButton#KnowledgeActionButton:hover,
+            QToolButton#KnowledgeTreeZoomOut:hover, QToolButton#KnowledgeTreeZoomIn:hover {
               background: rgba(74,122,181,0.10);
             }
             QPushButton#KnowledgeDangerAction, QToolButton#KnowledgeDangerAction {
@@ -1314,6 +1395,15 @@ class KnowledgeTreeDialog(QDialog):
         toolbar_layout.addWidget(self._refresh_btn)
         outer.addWidget(toolbar)
 
+    def _build_tree_zoom_button(self, parent, name: str, text: str, label: str, step: int) -> QToolButton:
+        button = QToolButton(parent)
+        button.setObjectName(name)
+        button.setText(text)
+        button.setAccessibleName(label)
+        button.setToolTip(label)
+        qconnect(button.clicked, lambda _checked=False: self._change_tree_zoom(step))
+        return button
+
     def _build_tree_panel(self) -> QWidget:
         panel = QFrame(self)
         panel.setObjectName("KnowledgePanel")
@@ -1379,7 +1469,21 @@ class KnowledgeTreeDialog(QDialog):
         self._breadcrumb.setTextFormat(Qt.TextFormat.PlainText)
         self._breadcrumb.setMinimumWidth(0)
         self._breadcrumb.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        layout.addWidget(self._breadcrumb)
+        size_label = QLabel(t("knowledge_tree_size"), panel)
+        size_label.setObjectName("KnowledgeTreeSizeLabel")
+        self._tree_zoom_out = self._build_tree_zoom_button(
+            panel, "KnowledgeTreeZoomOut", "A−", t("knowledge_tree_size_smaller"), -1,
+        )
+        self._tree_zoom_in = self._build_tree_zoom_button(
+            panel, "KnowledgeTreeZoomIn", "A+", t("knowledge_tree_size_larger"), 1,
+        )
+        tree_header = QHBoxLayout()
+        tree_header.setSpacing(4)
+        tree_header.addWidget(self._breadcrumb, 1)
+        tree_header.addWidget(size_label)
+        tree_header.addWidget(self._tree_zoom_out)
+        tree_header.addWidget(self._tree_zoom_in)
+        layout.addLayout(tree_header)
 
         self._tree = _KnowledgeTreeWidget(self._persist_tree_after_drop, panel)
         self._tree.setObjectName("KnowledgeTreeView")
@@ -1398,7 +1502,8 @@ class KnowledgeTreeDialog(QDialog):
         )
         self._tree.setUniformRowHeights(True)
         self._tree.setAnimated(True)
-        self._tree.setIconSize(QSize(20, 20))
+        self._tree.setIconSize(QSize(_TREE_ICON_SIZE, _TREE_ICON_SIZE))
+        self._tree_base_font = self._tree.font()
         self._tree.setIndentation(22)
         self._tree.setTextElideMode(Qt.TextElideMode.ElideRight)
         self._tree.header().setStretchLastSection(False)
@@ -1899,6 +2004,18 @@ class KnowledgeTreeDialog(QDialog):
     def _expanded_card_ids(self) -> set[int]:
         return {int(item.data(0, _ROLE_CARD_ID)) for item in self._tree_items() if item.isExpanded()}
 
+    def _remember_tree_fold(self, item: QTreeWidgetItem, expanded: bool) -> None:
+        card_id = item.data(0, _ROLE_CARD_ID)
+        if self._building or self._closed or card_id is None or not item.childCount():
+            return
+        self._tree_fold_choices[int(card_id)] = expanded
+        self._fold_choices_changed = True
+
+    def _remember_map_folds(self, collapsed_card_ids: set[int]) -> None:
+        if not self._closed:
+            self._map_fold_choices = collapsed_card_ids
+            self._fold_choices_changed = True
+
     def _persist_tree_after_drop(self) -> None:
         try:
             save_knowledge_tree_rows(
@@ -1968,13 +2085,23 @@ class KnowledgeTreeDialog(QDialog):
                 None if focus_card_id is None else int(cast(int, focus_card_id))
             )
 
-        requested_card_id = (
-            int(select_card_id)
-            if select_card_id is not None
-            else self._selected_card_id()
-        )
+        def visible_card_id(item: QTreeWidgetItem) -> int:
+            visible = item
+            parent = item.parent()
+            while parent is not None:
+                if not parent.isExpanded():
+                    visible = parent
+                parent = parent.parent()
+            return int(visible.data(0, _ROLE_CARD_ID))
+
+        selected = self._selected_item()
+        requested_card_id = select_card_id
+        if requested_card_id is None and selected is not None:
+            requested_card_id = visible_card_id(selected)
         if select_card_ids is _KEEP_SELECTION:
-            requested_card_ids = self._selected_card_ids()
+            requested_card_ids = list(dict.fromkeys(
+                visible_card_id(item) for item in self._selected_items()
+            ))
         else:
             requested_card_ids = [
                 int(card_id)
@@ -1983,14 +2110,16 @@ class KnowledgeTreeDialog(QDialog):
             ]
         if requested_card_id is not None and requested_card_id not in requested_card_ids:
             requested_card_ids.insert(0, requested_card_id)
-        expanded_card_ids = self._expanded_card_ids()
+        expanded_card_ids = (
+            frozenset(self._expanded_card_ids()) if self._tree.topLevelItemCount() else None
+        )
 
         self._invalidate_snapshot()
         self._snapshot_query.submit({
             "addon_dir": self._addon_dir, "profile": self._profile,
             "collection": getattr(mw, "col", None),
             "requested_card_id": requested_card_id, "requested_card_ids": tuple(requested_card_ids),
-            "expanded_card_ids": frozenset(expanded_card_ids),
+            "expanded_card_ids": expanded_card_ids,
         })
 
     def _apply_snapshot(self, request, snapshot) -> None:
@@ -2022,13 +2151,17 @@ class KnowledgeTreeDialog(QDialog):
                     else:
                         parent_item.addChild(item)
 
-            if expanded_card_ids:
+            if expanded_card_ids is not None:
                 for card_id in expanded_card_ids:
                     item = item_by_card_id.get(card_id)
                     if item is not None:
                         item.setExpanded(True)
             else:
                 self._tree.expandToDepth(1)
+                for card_id, expanded in self._tree_fold_choices.items():
+                    item = item_by_card_id.get(card_id)
+                    if item is not None and item.childCount():
+                        item.setExpanded(expanded)
         finally:
             self._building = False
 
@@ -2220,10 +2353,12 @@ class KnowledgeTreeDialog(QDialog):
             found = matches.get(card_id)
             if found is None:
                 continue
-            parent = found.parent()
-            while parent is not None:
-                parent.setExpanded(True)
-                parent = parent.parent()
+            # Revealing a selected/search card is a temporary expansion.
+            with QSignalBlocker(self._tree):
+                parent = found.parent()
+                while parent is not None:
+                    parent.setExpanded(True)
+                    parent = parent.parent()
             found.setSelected(True)
             if fallback_anchor is None:
                 fallback_anchor = found
@@ -2449,6 +2584,8 @@ class KnowledgeTreeDialog(QDialog):
                 SCOPE_SELECTED_BRANCH if selected_branch else SCOPE_WHOLE_TREE
             ),
             on_card_activated=self._activate_mind_map_card,
+            collapsed_card_ids=self._map_fold_choices,
+            on_fold_change=self._remember_map_folds,
             parent=self,
         )
         dialog.exec()

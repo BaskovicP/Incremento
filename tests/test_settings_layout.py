@@ -143,3 +143,89 @@ def test_settings_search_selects_a_matching_control_across_tabs_without_saving(t
         capture_output=True, text=True, timeout=45,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_settings_ok_accepts_shortcuts_shared_by_separate_contexts_and_reveals_conflicts():
+    script = dedent('''
+        from aqt.qt import QApplication, QDialog, QDialogButtonBox, QKeySequence
+        from backend.i18n import initialize_language
+        from frontend.settings_dialog import IncrementoSettingsDialog
+
+        app = QApplication([])
+        initialize_language('en')
+        dialog = IncrementoSettingsDialog({'start_learning': 'Ctrl+I'})
+        dialog.show()
+        ok = dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok)
+        ok.click()
+        assert dialog.result() == QDialog.DialogCode.Accepted, dialog._shortcut_conflict_label.text()
+        assert dialog.shortcuts_map['start_learning'] == 'Ctrl+I'
+
+        dialog = IncrementoSettingsDialog({'epub_snapshot_selection': 'Ctrl+1'})
+        dialog.show()
+        ok = dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok)
+        ok.click()
+        assert dialog.isVisible()
+        tabs = dialog._tabs
+        assert tabs.tabText(tabs.currentIndex()) == 'Shortcuts'
+        error = dialog._shortcut_conflict_label
+        assert error.isVisible() and 'ctrl+1' in error.text().lower()
+
+        dialog._editors['epub_snapshot_selection'].setKeySequence(QKeySequence('Alt+S'))
+        ok.click()
+        assert dialog.result() == QDialog.DialogCode.Accepted
+    ''')
+    result = subprocess.run(
+        [sys.executable, '-c', script],
+        cwd=Path(__file__).resolve().parents[1],
+        env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen'},
+        capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_settings_tabs_group_controls_and_show_focus_timer_on_opening_review():
+    script = dedent('''
+        from aqt.qt import QApplication, QLabel
+        from backend.i18n import initialize_language
+        from frontend.settings_dialog import IncrementoSettingsDialog
+
+        app = QApplication([])
+        app.setStyle('Fusion')
+        initialize_language('en')
+        dialog = IncrementoSettingsDialog({})
+        dialog.show()
+
+        for tab_name, heading_text, control in (
+            ('Language', 'Interface language', dialog._language_combo),
+            ('Extraction', 'Card Creation', dialog._extract_notetype_combo),
+            ('Review', 'Focus Timer', dialog._auto_timer_enabled_cb),
+            ('Review', 'Documents', dialog._pdf_focus_mode_cb),
+            ('Topics', 'Topic Identity', dialog._topic_tags_edit),
+            ('Writing', 'Backups', dialog._writing_backups_enabled_cb),
+            ('Shortcuts', 'Navigation', dialog._editors['command_palette']),
+            ('Shortcuts', 'Writing', dialog._editors['writing_bold']),
+            ('Advanced', 'AI connections', dialog._mcp_enabled_cb),
+        ):
+            tabs = dialog._tabs
+            tab_index = next(i for i in range(tabs.count()) if tabs.tabText(i) == tab_name)
+            tabs.setCurrentIndex(tab_index)
+            app.processEvents()
+            tab = tabs.currentWidget()
+            heading = next((label for label in tab.findChildren(QLabel)
+                            if label.text() == heading_text), None)
+            assert heading is not None, (tab_name, heading_text)
+            section = heading.parentWidget()
+            assert section is not tab.widget(), heading_text
+            assert section.isAncestorOf(control), heading_text
+            if heading_text == 'Focus Timer':
+                for widget in (heading, control):
+                    above_fold = widget.mapTo(tab.viewport(), widget.rect().center())
+                    assert tab.viewport().rect().contains(above_fold), widget.text()
+    ''')
+    result = subprocess.run(
+        [sys.executable, '-c', script],
+        cwd=Path(__file__).resolve().parents[1],
+        env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen'},
+        capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

@@ -1377,8 +1377,9 @@ def show_reader_anchor_context_menu(
     run_javascript=None,
     action_label: str = "Copy Link to This Place",
     populate_menu=None,
+    highlight_is_current=None,
 ) -> bool:
-    """Append an anchor-copy action to WebEngine's standard context menu."""
+    """Add reader copy actions to WebEngine's standard context menu."""
     try:
         menu = view.createStandardContextMenu()
         global_position = view.mapToGlobal(position)
@@ -1420,6 +1421,30 @@ def show_reader_anchor_context_menu(
                 action.triggered.connect(_copy)
             except Exception:
                 pass
+            highlight_text = payload.get("highlightText")
+            if (
+                isinstance(highlight_text, str)
+                and highlight_text.strip()
+                and highlight_is_current is not None
+                and highlight_is_current()
+            ):
+                try:
+                    from ..backend.i18n import t
+                except ImportError:
+                    from backend.i18n import t
+
+                def _copy_highlight(_checked=False):
+                    if (
+                        getattr(view, "_incremento_reader_anchor_context_menu", None) is menu
+                        and highlight_is_current()
+                    ):
+                        from aqt.qt import QApplication
+
+                        QApplication.clipboard().setText(highlight_text)
+
+                action = menu.addAction(t("reader_copy_highlight_text"))
+                action.setObjectName("incremento_copy_highlight_text")
+                action.triggered.connect(_copy_highlight)
         if populate_menu is not None:
             try:
                 populate_menu(menu, payload)

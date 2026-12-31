@@ -1598,6 +1598,7 @@ def test_consume_pending_extract_context_applies_metadata_and_links_lineage(monk
                 "source_card_id": 55,
                 "created_card_ids": [444],
                 "created_node_kind": "topic",
+                "col": dock.mw.col,
             },
         ),
     ]
@@ -1642,6 +1643,7 @@ def test_consume_pending_extract_context_links_lineage_from_source_card_without_
                 "source_card_id": 99,
                 "created_card_ids": [445],
                 "created_node_kind": "item",
+                "col": getattr(dock.mw, "col", None),
             },
         ),
     ]
@@ -1687,6 +1689,7 @@ def test_consume_pending_extract_context_resolves_current_pdf_when_option_lacks_
                 "source_card_id": 123,
                 "created_card_ids": [446],
                 "created_node_kind": "item",
+                "col": getattr(dock.mw, "col", None),
             },
         ),
     ]
@@ -1733,6 +1736,7 @@ def test_apply_extract_context_to_note_uses_explicit_context_without_consuming_g
                 "source_card_id": 55,
                 "created_card_ids": [447],
                 "created_node_kind": "item",
+                "col": getattr(dock.mw, "col", None),
             },
         ),
     ]
@@ -3357,6 +3361,28 @@ def test_item_button_switches_pending_extract_mode_to_item(monkeypatch):
     assert sync_calls == [True]
 
 
+def test_item_button_changes_document_extract_without_replacing_its_source(monkeypatch):
+    note = _FakeNote(["keep", "topic"])
+    editor = _FakeEditor(note, add_mode=True)
+    monkeypatch.setattr(dock, "mw", types.SimpleNamespace(col=_FakeCol()))
+    monkeypatch.setattr(dock, "_reviewer_extract_session", None)
+    monkeypatch.setattr(dock, "_last_selection_source", "")
+    monkeypatch.setattr(dock, "_current_extract_mark_topic", True)
+    monkeypatch.setattr(dock, "_current_extract_mark_item", False)
+    monkeypatch.setattr(dock, "_refresh_transfer_buttons", lambda: None)
+    options = {
+        "source": "epub", "source_card_id": 7, "source_position": 3,
+        "mark_topic": True, "mark_item": False,
+    }
+    monkeypatch.setattr(dock, "_pending_extract_options", options)
+
+    dock._on_item_tag_button(editor)
+    dock.apply_extract_options_to_note(note, dock.pending_extract_options())
+
+    assert note.tags == ["keep", "item"]
+    assert dock.pending_extract_options() == {**options, "mark_topic": False, "mark_item": True}
+
+
 def test_item_button_notifies_tag_update_hooks_in_add_mode(monkeypatch):
     editor = _FakeEditor(_FakeNote(["keep", "topic"], note_id=9), add_mode=True)
     monkeypatch.setattr(dock, "_refresh_add_card_tag_buttons_for_editor", lambda editor: None)
@@ -3447,6 +3473,37 @@ def test_apply_extract_topic_default_respects_current_item_choice(monkeypatch):
     dock._apply_extract_topic_default_to_editor(editor)
 
     assert note.tags == ["item", "writing"]
+
+
+@pytest.mark.parametrize("source", ["pdf", "epub"])
+def test_document_selection_transfer_marks_extract_as_topic(monkeypatch, source):
+    note = _FakeNote(["keep", "item"])
+    editor = _FakeEditor(note, add_mode=True)
+    monkeypatch.setattr(dock, "_has_recent_selection", lambda: True)
+    monkeypatch.setattr(dock, "_last_selection_source", source)
+    monkeypatch.setattr(dock, "_dock_editor", lambda: editor)
+    monkeypatch.setattr(dock, "_resolve_selection_from_source", lambda kind, callback: callback(kind, "Passage"))
+    monkeypatch.setattr(dock, "_source_card_id_for_transfer", lambda kind: None)
+    monkeypatch.setattr(dock, "source_relative_extract_priority_for_source", lambda kind: 25.0)
+    monkeypatch.setattr(dock, "_pending_extract_options", None)
+    monkeypatch.setattr(dock, "_reviewer_extract_session", None)
+    monkeypatch.setattr(dock, "_extract_mark_topic_for_transfer", lambda: False)
+    monkeypatch.setattr(dock, "_extract_mark_item_for_transfer", lambda: True)
+    monkeypatch.setattr(dock, "configured_add_card_topic_tags", lambda: ["topic"])
+    monkeypatch.setattr(dock, "configured_add_card_item_tags", lambda: ["item"])
+
+    def fill(idx, text, *, mark_topic, **kwargs):
+        note.fields[idx] = text
+        dock._apply_pending_extract_tags_to_editor(editor, mark_topic=mark_topic)
+
+    monkeypatch.setattr(dock, "fill_dock_field", fill)
+
+    dock.transfer_selection_to_field(1)
+
+    assert note.fields[1] == "Passage"
+    assert note.tags == ["keep", "topic"]
+    assert dock.pending_extract_options()["mark_topic"] is True
+    assert dock.pending_extract_options()["mark_item"] is False
 
 
 def test_transfer_selection_to_field_updates_pending_extract_source_before_fill(monkeypatch):
@@ -3607,6 +3664,27 @@ def test_epub_reference_add_records_captured_source_and_section(monkeypatch):
                                                       'source_position': 3})
     assert recorded == [('A', 7, 3, 123, 'Question / Answer')]
     assert note._incremento_epub_source_recorded is True
+
+
+def test_batch_reports_lineage_failure_without_counting_saved_note_as_failed(monkeypatch):
+    collection = _BatchFakeCollection({
+        "name": "Basic", "flds": [{"name": "Front"}, {"name": "Back"}],
+    })
+    monkeypatch.setattr(dock, "mw", types.SimpleNamespace(col=collection))
+    monkeypatch.setattr(dock, "apply_extract_context_to_note", lambda *args, **kwargs: {
+        "knowledge_tree_link_error": "Source Topic is unavailable",
+    })
+
+    summary = dock.create_extract_batch_notes(
+        note_type_name="Basic", deck_name="Topics", question_field="Front", answer_field="Back",
+        rows=[{"question": "Question", "answer": "Answer"}],
+        extract_options={"source": "reviewer", "source_card_id": 17},
+    )
+
+    assert summary["created"] == 1
+    assert summary["failed"] == 0
+    assert len(summary["errors"]) == 1
+    assert "Source Topic is unavailable" in summary["errors"][0]
 
 
 def test_batch_epub_extract_records_each_created_notes_captured_section(monkeypatch, tmp_path):

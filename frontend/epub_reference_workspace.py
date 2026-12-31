@@ -88,7 +88,8 @@ class _ReferencePage(reader._EpubDockPage):
 
 
 class EpubReferenceWindow(QDockWidget):
-    def __init__(self, result, location, *, profile, owner=None, beside=False, on_choose=None, embedded=False):
+    def __init__(self, result, location, *, profile, owner=None, beside=False, on_choose=None, embedded=False,
+                 workspace_managed=False):
         snapshot, self.limit, self.highlights, self.scale, self.anchor = result
         super().__init__(snapshot['title'], owner if embedded else mw)
         self.embedded = embedded
@@ -202,7 +203,7 @@ class EpubReferenceWindow(QDockWidget):
         if embedded:
             self.setTitleBarWidget(QWidget(self))
             self.setFeatures(QDockWidget.DockWidgetFeature.NoDockWidgetFeatures)
-        else:
+        elif not workspace_managed:
             mw.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self)
             self.setFloating(not beside)
             if beside:
@@ -410,10 +411,12 @@ class EpubReferenceWindow(QDockWidget):
                      coverage=value.get('coverage')), owner=self, current=self.current)
             writing_actions(menu, dict(source, kind='epub', quote=str(self.view.selectedText() or '')[:2001]),
                             owner=self, is_current=self.current)
+        nonce = self.page.bridge_nonce()
         reader.show_reader_anchor_context_menu(self.view, position,
             resolver_script=f'window.incrementoEpubAnchorAtPoint({position.x()}, {position.y()});',
             on_copy=copy, run_javascript=lambda script, callback: self.js(script, callback),
-            action_label=t('reader_copy_link_to_place'), populate_menu=populate)
+            action_label=t('reader_copy_link_to_place'), populate_menu=populate,
+            highlight_is_current=lambda: self.current() and self.loaded and self.page.bridge_nonce() == nonce)
 
     def command(self, message):
         if not self.current() or not self.loaded or ':' not in message:
@@ -478,7 +481,7 @@ class EpubReferenceWindow(QDockWidget):
                         label=t('reader_epub_connection_label', title=self.snapshot['title'], section=section+1))
                     reader._cb_fill_dock_field(index, reader.external_plain_text_to_anki_html(text),
                         include_pdf_citation=False, citation_html=citation, source_link_kind='epub',
-                        source_card_id=cid, source_position=section)
+                        mark_topic=True, source_card_id=cid, source_position=section)
                 return
             if name in ('incremento_epub_hl_add', 'incremento_epub_hl_update'):
                 highlight = data.get('highlight')
@@ -489,6 +492,8 @@ class EpubReferenceWindow(QDockWidget):
                     return
                 (add_highlight if name.endswith('_add') else update_highlight)(
                     _ADDON_DIR, self.profile, cid, highlight)
+                if name.endswith('_add') and data.get('openNote') is True:
+                    self.edit_highlight(highlight['id'])
             elif name == 'incremento_epub_hl_del':
                 remove_highlight(_ADDON_DIR, self.profile, cid, str(data.get('id') or ''))
             elif name == 'incremento_epub_hl_style' or (name == 'incremento_epub_hl_color' and 'color' in data):
@@ -623,51 +628,56 @@ def refresh_appearance(profile, card_id, *, include_main=True):
         reader._apply_epub_appearance(mode)
 
 
-def open_reference(location, *, owner=None, beside=False, is_current=lambda: True, on_choose=None, search_query=''):
+def open_reference(location, *, owner=None, beside=False, is_current=lambda: True, on_choose=None, search_query='',
+                   on_opened=None):
     location = normalize_location(location)
     workspace = getattr(mw, '_incremento_workspace_layouts', None)
-    tabbed = workspace is not None and workspace.tabbed is True
+    independent = on_opened is not None or (workspace is not None and workspace.tabbed is True)
     token = object()
-    if tabbed:
+    if independent:
         if len(_windows) + len(_pending_windows) >= _MAX_WINDOWS:
             tooltip(t('reader_epub_reference_unavailable'))
             return
         _pending_windows.add(token)
     profile, generation = get_active_profile(), _generation
     collection = getattr(mw, 'col', None)
-    _requests[beside] += 1
+    if not independent:
+        _requests[beside] += 1
     request = _requests[beside]
     def request_current():
         return (profile == get_active_profile() and generation == _generation
-                and collection is getattr(mw, 'col', None) and (tabbed or request == _requests[beside]))
+                and collection is getattr(mw, 'col', None) and (independent or request == _requests[beside]))
     def current():
         return request_current() and is_current()
     def load(col):
         return _load(col, profile, location) if request_current() else None
     def ready(result):
-        if tabbed and token not in _pending_windows:
+        if independent and token not in _pending_windows:
             return
         _pending_windows.discard(token)
         if not current():
             return
         host = owner.owner if owner in _windows else owner
         for window in list(_windows):
-            if (not tabbed and not getattr(window, 'independent', False)
+            if (not independent and not getattr(window, 'independent', False)
                     and not getattr(window, 'embedded', False) and window.isFloating() != beside):
                 window.close()
         if len(_windows) + len(_pending_windows) >= _MAX_WINDOWS:
             tooltip(t('reader_epub_reference_unavailable'))
             return
         window = EpubReferenceWindow(result, location, profile=profile, owner=host,
-                                     beside=beside, on_choose=on_choose)
-        if tabbed:
+                                     beside=beside, on_choose=on_choose, workspace_managed=on_opened is not None)
+        if independent:
             window.keep_window()
         if search_query:
             window.search.setText(str(search_query)[:1000])
             window.view.loadFinished.connect(lambda ok:
                 window.view.findText(window.search.text()) if ok and window.current() else None)
         _windows.append(window)
-        window.show()
+        if on_opened is None:
+            window.show()
+        elif not on_opened(window):
+            window.close()
     def failed(error):
         _pending_windows.discard(token)
         if current():

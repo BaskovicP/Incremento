@@ -34,10 +34,10 @@ def test_switching_to_a_normal_card_clears_workspace_and_rejects_late_results():
     ''', resolve_availability=False)
 
 
-def test_disabled_workspace_does_not_add_review_ui_or_start_resource_queries():
+def test_default_review_does_not_add_workspace_ui_or_start_resource_queries():
     run_scene('''
         ui.reset(); pending.clear(); scripts.clear()
-        ui.load_addon_config=lambda *a: dict(study_workspace_enabled=False)
+        mw.addonManager.getConfig=lambda package: {}
         ui.reviewer_shown()
         assert not pending and not ui._review_token and ui._window is None
         assert web.toPlainText()=='Original question' and web.isEnabled() and bottom.isEnabled()

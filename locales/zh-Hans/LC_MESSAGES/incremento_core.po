@@ -1010,3 +1010,21 @@ msgstr "高亮笔记：编辑链接"
 
 msgid "shortcut_google_search_address"
 msgstr "Google 搜索：聚焦地址栏"
+
+msgid "settings_reading_timer"
+msgstr "阅读计时器"
+
+msgid "settings_reading_reminder_off"
+msgstr "关闭"
+
+msgid "settings_reading_reminder_interval"
+msgstr "累计有效阅读达到以下时长时提醒"
+
+msgid "settings_card_timer"
+msgstr "卡片计时器"
+
+msgid "settings_card_reminder_minutes"
+msgstr "提醒延时（分钟）"
+
+msgid "settings_card_reminder_note_types"
+msgstr "为这些笔记类型启用提醒"

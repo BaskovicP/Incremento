@@ -490,6 +490,34 @@
     },
     {
       "component": "addon",
+      "key": "admin_card_timer_reminder",
+      "form": "",
+      "source": "You’ve reached the reminder for this card ({seconds} seconds).",
+      "tokens": [
+        "{seconds}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "admin_card_timer_reset",
+      "form": "",
+      "source": "Reset to zero",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "admin_card_timer_snooze",
+      "form": "",
+      "source": "Snooze {minutes} min",
+      "tokens": [
+        "{minutes}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
       "key": "admin_entries_close",
       "form": "",
       "source": "Close",
@@ -1274,6 +1302,26 @@
       "form": "",
       "source": "Incremento Card Format Update",
       "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "admin_reading_timer_elapsed",
+      "form": "",
+      "source": "Reading {reading}",
+      "tokens": [
+        "{reading}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "admin_reading_timer_reminder",
+      "form": "",
+      "source": "You’ve reached your {minutes}-minute reading reminder.",
+      "tokens": [
+        "{minutes}"
+      ],
       "markup": []
     },
     {
@@ -10530,6 +10578,30 @@
     },
     {
       "component": "addon",
+      "key": "knowledge_tree_size",
+      "form": "",
+      "source": "Tree size",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "knowledge_tree_size_larger",
+      "form": "",
+      "source": "Make tree text and icons larger",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "knowledge_tree_size_smaller",
+      "form": "",
+      "source": "Make tree text and icons smaller",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
       "key": "knowledge_tree_source",
       "form": "",
       "source": "Source",
@@ -13868,6 +13940,14 @@
     },
     {
       "component": "addon",
+      "key": "reader_copy_highlight_text",
+      "form": "",
+      "source": "Copy all of the highlighted text",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
       "key": "reader_copy_link_to_place",
       "form": "",
       "source": "Copy Link to This Place",
@@ -15911,6 +15991,14 @@
     },
     {
       "component": "addon",
+      "key": "reader_library_edit_tags_hint",
+      "form": "",
+      "source": "Check a tag to add it to all selected books or clear it to remove it. A dash means only some have the tag. Recently edited tags appear first.",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
       "key": "reader_library_find_lists",
       "form": "",
       "source": "Search lists…",
@@ -16056,6 +16144,14 @@
       "key": "reader_library_open_book",
       "form": "",
       "source": "Open book",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "reader_library_quick_edit_tags",
+      "form": "",
+      "source": "Quick Edit Tags…",
       "tokens": [],
       "markup": []
     },
@@ -32225,6 +32321,30 @@
     },
     {
       "component": "addon",
+      "key": "settings_card_reminder_minutes",
+      "form": "",
+      "source": "Reminder delay (minutes)",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "settings_card_reminder_note_types",
+      "form": "",
+      "source": "Remind for these note types",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "settings_card_timer",
+      "form": "",
+      "source": "Card timer",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
       "key": "settings_card_types",
       "form": "",
       "source": "Card types:",
@@ -33265,6 +33385,30 @@
       "key": "settings_quick_presets",
       "form": "",
       "source": "Quick presets:",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "settings_reading_reminder_interval",
+      "form": "",
+      "source": "Remind me after this much active reading",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "settings_reading_reminder_off",
+      "form": "",
+      "source": "Off",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "settings_reading_timer",
+      "form": "",
+      "source": "Reading timer",
       "tokens": [],
       "markup": []
     },
@@ -35094,6 +35238,14 @@
     },
     {
       "component": "addon",
+      "key": "stats_edit_priority_goals",
+      "form": "",
+      "source": "Set Priority Goals…",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
       "key": "stats_epub_pages_read",
       "form": "",
       "source": "EPUB pages",
@@ -35747,6 +35899,50 @@
     },
     {
       "component": "addon",
+      "key": "stats_priority_goal_pending",
+      "form": "",
+      "source": "Goal {priority} · Still due",
+      "tokens": [
+        "{priority}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "stats_priority_goal_reached",
+      "form": "",
+      "source": "Goal {priority} · Reached today",
+      "tokens": [
+        "{priority}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "stats_priority_goals_hint",
+      "form": "",
+      "source": "Enable a goal for Items, Topics, or both. A goal is reached when all due cards at that priority or higher have been reviewed.",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "stats_priority_goals_title",
+      "form": "",
+      "source": "Priority Protection Goals",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "stats_priority_goals_unavailable",
+      "form": "",
+      "source": "Could not load Priority Protection goals.",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
       "key": "stats_progress_cards_hint",
       "form": "",
       "source": "Cards recorded by Incremento",
@@ -36083,6 +36279,98 @@
       "key": "stats_progress_weekly",
       "form": "",
       "source": "Weekly activity",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "stats_protection_card",
+      "form": "",
+      "source": "{title} · Card {card_id}",
+      "tokens": [
+        "{card_id}",
+        "{title}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "stats_protection_clear",
+      "form": "",
+      "source": "{kind} · No unreviewed due cards",
+      "tokens": [
+        "{kind}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "stats_protection_cutoff",
+      "form": "",
+      "source": "{kind} · Priority {priority} ({count})",
+      "tokens": [
+        "{count}",
+        "{kind}",
+        "{priority}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "stats_protection_deferred_card",
+      "form": "",
+      "source": "{title} · Card {card_id} · Deferred",
+      "tokens": [
+        "{card_id}",
+        "{title}"
+      ],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "stats_protection_hint",
+      "form": "",
+      "source": "The highest priority still due today across all decks. Select a cutoff to see its cards.",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "stats_protection_loading",
+      "form": "",
+      "source": "Checking due cards…",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "stats_protection_open_cards",
+      "form": "",
+      "source": "Cards at this priority cutoff",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "stats_protection_title",
+      "form": "",
+      "source": "Priority Protection",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "stats_protection_unavailable",
+      "form": "",
+      "source": "Priority Protection is unavailable. Use Refresh to try again.",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "stats_protection_untitled_card",
+      "form": "",
+      "source": "Untitled card",
       "tokens": [],
       "markup": []
     },
@@ -37853,6 +38141,14 @@
     },
     {
       "component": "addon",
+      "key": "workspace_choose_tab_content",
+      "form": "",
+      "source": "Choose a PDF, EPUB, or writing card to open",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
       "key": "workspace_choose_writing",
       "form": "",
       "source": "Choose a writing card. It stays open beside your document while you study.",
@@ -38192,6 +38488,14 @@
     },
     {
       "component": "addon",
+      "key": "workspace_new_tab",
+      "form": "",
+      "source": "New tab",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
       "key": "workspace_new_writing",
       "form": "",
       "source": "New writing…",
@@ -38227,6 +38531,30 @@
       "key": "workspace_open_failed",
       "form": "",
       "source": "Could not open the saved workspace. Its cards or files may no longer be available.",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "workspace_open_in_bookshelf",
+      "form": "",
+      "source": "Open in Bookshelf",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "workspace_open_in_new_tab",
+      "form": "",
+      "source": "Open in new tab",
+      "tokens": [],
+      "markup": []
+    },
+    {
+      "component": "addon",
+      "key": "workspace_open_in_new_tabs",
+      "form": "",
+      "source": "Open in new tabs",
       "tokens": [],
       "markup": []
     },

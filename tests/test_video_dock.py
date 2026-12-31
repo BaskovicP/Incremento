@@ -621,7 +621,7 @@ def test_video_status_counts_only_current_card_playback_and_flushes_on_save(monk
     video_dock._on_video_time(status, expected_card_id=321)
     assert observed[0][0][:4] == ("Synthetic", 321, "2026-10-14", 12.0)
     assert observed[0][1] == {
-        "paused": False, "has_video": True, "focused_since": video_dock.study_clock.focused_since,
+        "paused": False, "has_video": True, "focused_since": video_dock.video_study_clock.focused_since,
     }
     video_dock._persist_position_now()
     assert flushed == [True]

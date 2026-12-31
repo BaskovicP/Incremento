@@ -270,6 +270,8 @@ def test_focused_reader_keeps_workspace_title_and_controls_at_the_top(reader):
         mode = PdfFocusMode(main, dock, view, enabled=True, on_close=lambda: closed.append('reader closed'))
         setattr(dock, '_' + reader + '_focus_mode', mode)
         workspace = WorkspaceLayouts(main)
+        sources = []
+        workspace.open_content = sources.append
         workspace.enable_dragging()
         main.show()
 
@@ -287,7 +289,66 @@ def test_focused_reader_keeps_workspace_title_and_controls_at_the_top(reader):
         mode.present(eligible=True, title='Next document')
         assert title_bar.findChild(QLabel).text() == 'Next document'
         buttons = {button.accessibleName(): button for button in title_bar.findChildren(QToolButton)}
-        assert list(buttons) == [t('workspace_switch_tabs'), t('workspace_float'), t('workspace_close')]
+        assert list(buttons) == [
+            t('workspace_new_tab'), t('workspace_switch_tabs'), t('workspace_float'), t('workspace_close'),
+        ]
+        buttons[t('workspace_new_tab')].click()
+        assert sources == [dock]
+        side = QDockWidget('Second document', main)
+        side.setObjectName('incremento_pdf_reference_test')
+        side_view = QLabel('Another live reader')
+        side.setWidget(side_view)
+        assert workspace.place_opened_pane(side, dock, beside=True)
+        app.processEvents()
+        assert mode.active and view.isVisible() and main.bottomWeb.isVisible()
+        assert side.isVisible() and side.x() > view.x()
+        assert not side.isFloating() and not side_view.visibleRegion().isEmpty()
+        assert side_view.mapTo(main, QPoint()).x() > view.mapTo(main, QPoint()).x()
+        assert main.bottomWeb.width() >= main.width() - 24, 'Deck and reviewer controls span both panes'
+        mode.present(eligible=True, title='Next document')
+        assert mode.active
+        assert workspace.restore()
+        app.processEvents()
+        assert mode.active and side.isFloating() and side.isVisible()
+        assert main.centralWidget().width() == main.width()
+        assert main.bottomWeb.parentWidget() is main.centralWidget()
+        assert workspace.place_opened_pane(side, dock, beside=True)
+        app.processEvents()
+        side.close()
+        app.processEvents()
+        assert main.centralWidget().width() == main.width()
+        assert main.bottomWeb.parentWidget() is main.centralWidget()
+
+        tab = QDockWidget('New document tab', main)
+        tab.setObjectName('incremento_pdf_reference_tab')
+        tab_view = QLabel('Live new tab')
+        tab.setWidget(tab_view)
+        assert workspace.place_opened_pane(tab, dock, beside=False)
+        app.processEvents()
+        assert mode.active and not main.web.isVisible()
+        assert tab in main.tabifiedDockWidgets(dock)
+        assert not tab_view.visibleRegion().isEmpty() and tab_view.width() >= main.width() - 24
+        assert main.bottomWeb.isVisible() and main.bottomWeb.width() >= main.width() - 24
+        assert workspace._tabs.select(dock)
+        app.processEvents()
+        assert not view.visibleRegion().isEmpty() and view.width() >= main.width() - 24
+        assert workspace._tabs.select(tab)
+        app.processEvents()
+        assert not tab_view.visibleRegion().isEmpty() and mode.active
+        mode.request_enabled(False)
+        app.processEvents()
+        assert main.web.isVisible() and main.bottomWeb.parentWidget() is main.centralWidget()
+        assert tab in main.tabifiedDockWidgets(dock)
+        mode.request_enabled(True)
+        app.processEvents()
+        assert mode.active and not main.web.isVisible()
+        assert not tab_view.visibleRegion().isEmpty() and tab_view.width() >= main.width() - 24
+        tab.close()
+        app.processEvents()
+        assert mode.active and not main.web.isVisible()
+        assert workspace.restore()
+        app.processEvents()
+        assert mode.active and dock.isHidden() and layout.itemAt(1).widget() is view
 
         opened = []
         def choose_current(dialog):

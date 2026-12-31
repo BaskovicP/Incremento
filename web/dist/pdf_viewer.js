@@ -12030,7 +12030,7 @@
     };
     return { schedule, paint, dispose };
   }
-  function pdfSelectionMarkPosition(boxes, bounds, viewportWidth, toolbarTop) {
+  function pdfSelectionMarkPosition(boxes, bounds, viewportWidth, toolbarTop, width = 32) {
     const first = boxes[0];
     const last = boxes[boxes.length - 1];
     const right = viewportWidth - bounds.left;
@@ -12040,11 +12040,29 @@
     const useStart = below + 32 > bottom && above + bounds.top >= 4;
     const x = useStart ? first.x : last.x + last.w;
     return {
-      left: Math.max(4 - bounds.left, Math.min(right - 36, x + 52 <= right ? x + 16 : x - 48)),
+      left: Math.max(4 - bounds.left, Math.min(
+        right - width - 4,
+        x + 20 + width <= right ? x + 16 : x - width - 16
+      )),
       top: useStart ? above : Math.max(4 - bounds.top, Math.min(bottom - 36, below))
     };
   }
   const DEFAULT_LANGUAGE = createReaderLanguage("en");
+  const ACTION_SIZE = 32;
+  const ACTION_GAP = 4;
+  const selectionButtonStyle = {
+    width: ACTION_SIZE,
+    height: ACTION_SIZE,
+    display: "grid",
+    placeItems: "center",
+    padding: 0,
+    borderRadius: 8,
+    background: "#1e293b",
+    color: "white",
+    border: "1px solid #94a3b8",
+    boxShadow: "0 2px 6px #0005",
+    cursor: "pointer"
+  };
   function PdfSelectionLayer({
     language = DEFAULT_LANGUAGE,
     textLayerRef,
@@ -12052,6 +12070,7 @@
     onTextClick = () => {
     },
     onMarkSelection,
+    onAnnotateSelection,
     markColor,
     controlsRef
   }) {
@@ -12063,6 +12082,7 @@
     const geometryRef = reactExports.useRef(null);
     const repaintRef = reactExports.useRef(null);
     const paintGestureRef = reactExports.useRef(null);
+    const actionWidth = onAnnotateSelection ? 2 * ACTION_SIZE + ACTION_GAP : ACTION_SIZE;
     const retireResize = reactExports.useCallback(() => {
       var _a, _b;
       (_b = (_a = resizeRef.current) == null ? void 0 : _a.rawMoves) == null ? void 0 : _b.dispose();
@@ -12086,7 +12106,8 @@
           boxes,
           bounds,
           window.innerWidth,
-          ((_a = controlsRef == null ? void 0 : controlsRef.current) == null ? void 0 : _a.getBoundingClientRect().top) ?? window.innerHeight
+          ((_a = controlsRef == null ? void 0 : controlsRef.current) == null ? void 0 : _a.getBoundingClientRect().top) ?? window.innerHeight,
+          actionWidth
         ) : null;
         reactDomExports.flushSync(() => {
           setRects((previous) => boxes.length || previous.length ? boxes : previous);
@@ -12108,7 +12129,7 @@
         geometryRef.current = repaintRef.current = paintGestureRef.current = null;
         retireResize();
       };
-    }, [textLayerRef, controlsRef, retireResize]);
+    }, [textLayerRef, controlsRef, retireResize, actionWidth]);
     reactExports.useEffect(() => {
       var _a;
       (_a = repaintRef.current) == null ? void 0 : _a.call(repaintRef);
@@ -12226,45 +12247,60 @@
               },
               index
             )),
-            onMarkSelection && /* @__PURE__ */ jsxRuntimeExports.jsx(
-              "button",
-              {
-                type: "button",
-                "aria-label": language.tr("reader_mark_selection"),
-                title: language.tr("reader_mark_selection"),
-                onMouseDown: (event) => event.preventDefault(),
-                onClick: onMarkSelection,
-                style: {
-                  position: "absolute",
-                  ...markPosition,
-                  width: 32,
-                  height: 32,
-                  display: "grid",
-                  placeItems: "center",
-                  padding: 0,
-                  borderRadius: 8,
-                  background: "#1e293b",
-                  color: "white",
-                  border: "1px solid #94a3b8",
-                  boxShadow: "0 2px 6px #0005",
-                  cursor: "pointer",
-                  pointerEvents: "auto"
-                },
-                children: /* @__PURE__ */ jsxRuntimeExports.jsxs("svg", { "aria-hidden": "true", width: "22", height: "22", viewBox: "0 0 24 24", children: [
-                  /* @__PURE__ */ jsxRuntimeExports.jsx(
+            onMarkSelection && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: {
+              position: "absolute",
+              ...markPosition,
+              display: "flex",
+              gap: ACTION_GAP,
+              pointerEvents: "auto"
+            }, children: [
+              /* @__PURE__ */ jsxRuntimeExports.jsx(
+                "button",
+                {
+                  type: "button",
+                  "aria-label": language.tr("reader_mark_selection"),
+                  title: language.tr("reader_mark_selection"),
+                  onMouseDown: (event) => event.preventDefault(),
+                  onClick: onMarkSelection,
+                  style: selectionButtonStyle,
+                  children: /* @__PURE__ */ jsxRuntimeExports.jsxs("svg", { "aria-hidden": "true", width: "22", height: "22", viewBox: "0 0 24 24", children: [
+                    /* @__PURE__ */ jsxRuntimeExports.jsx(
+                      "path",
+                      {
+                        d: "M5 14 16 3l5 5-11 11H5v-5Zm2-2 5 5",
+                        fill: highlightSolidColor(markColor),
+                        stroke: "currentColor",
+                        strokeWidth: "1.8",
+                        strokeLinejoin: "round"
+                      }
+                    ),
+                    /* @__PURE__ */ jsxRuntimeExports.jsx("path", { d: "M3 22h18", stroke: highlightSolidColor(markColor), strokeWidth: "3" })
+                  ] })
+                }
+              ),
+              onAnnotateSelection && /* @__PURE__ */ jsxRuntimeExports.jsx(
+                "button",
+                {
+                  type: "button",
+                  "aria-label": language.tr("reader_add_note"),
+                  title: language.tr("reader_add_note"),
+                  onMouseDown: (event) => event.preventDefault(),
+                  onClick: onAnnotateSelection,
+                  style: selectionButtonStyle,
+                  children: /* @__PURE__ */ jsxRuntimeExports.jsx("svg", { "aria-hidden": "true", width: "21", height: "21", viewBox: "0 0 16 16", children: /* @__PURE__ */ jsxRuntimeExports.jsx(
                     "path",
                     {
-                      d: "M5 14 16 3l5 5-11 11H5v-5Zm2-2 5 5",
-                      fill: highlightSolidColor(markColor),
+                      d: "M3 2.5h6.5L13 6v7H3zM9.5 2.5V6H13M5.2 8.1h5.2M5.2 10.2h4",
+                      fill: "none",
                       stroke: "currentColor",
-                      strokeWidth: "1.8",
-                      strokeLinejoin: "round"
+                      strokeWidth: "1.2",
+                      strokeLinejoin: "round",
+                      strokeLinecap: "round"
                     }
-                  ),
-                  /* @__PURE__ */ jsxRuntimeExports.jsx("path", { d: "M3 22h18", stroke: highlightSolidColor(markColor), strokeWidth: "3" })
-                ] })
-              }
-            ),
+                  ) })
+                }
+              )
+            ] }),
             handles.map((handle) => /* @__PURE__ */ jsxRuntimeExports.jsxs(
               "button",
               {
@@ -15158,7 +15194,7 @@
         highlight: { ...highlight, style }
       }));
     }, [highlights, cardIdRef, deactivateHighlightResize]);
-    const makeHighlight = reactExports.useCallback((sel, forcedColor = null) => {
+    const makeHighlight = reactExports.useCallback((sel, forcedColor = null, openNote = false) => {
       var _a;
       if (!sel || sel.isCollapsed || !sel.rangeCount) return false;
       const tl = textLayerRef.current;
@@ -15189,8 +15225,12 @@
       );
       resizeHighlightRef.current = null;
       setResizingHighlightId(null);
-      window.pycmd("incremento_pdf_hl_add:" + JSON.stringify({ cardId: cardIdRef.current, highlight: hl }));
       (_a = sel.removeAllRanges) == null ? void 0 : _a.call(sel);
+      window.pycmd("incremento_pdf_hl_add:" + JSON.stringify({
+        cardId: cardIdRef.current,
+        highlight: hl,
+        ...openNote ? { openNote: true } : {}
+      }));
       return true;
     }, [textLayerRef, lastScaleRef, pageRef, cardIdRef]);
     const pickHighlightColor = reactExports.useCallback((color, applyNow = false) => {
@@ -15314,18 +15354,37 @@
         });
         if (scrollRatio === null) return null;
         const passage = capturePdfPassage(wrapper, textLayerRef.current);
+        let highlightText;
+        if (renderInfo.cardId === cardId && renderInfo.page === currentPage) {
+          const textHighlights = pdfDisplayHighlights(pageHighlights).filter((highlight2) => highlight2.color !== "snapshot" && typeof highlight2.text === "string" && highlight2.text.trim());
+          const highlight = pdfHighlightAtClientPoint(textHighlights, renderInfo, rect, x, y, { normalizedRects: true });
+          highlightText = highlight == null ? void 0 : highlight.text;
+        }
         return {
           cardId,
           page: currentPage,
           pageLabel: (pageLabels == null ? void 0 : pageLabels[currentPage - 1]) || "",
           scrollRatio,
-          ...Object.keys(passage).length ? { passage } : {}
+          ...Object.keys(passage).length ? { passage } : {},
+          ...highlightText ? { highlightText } : {}
         };
       };
       return () => {
         delete window.incrementoPdfAnchorAtPoint;
       };
-    }, [activeCvsRef, canvasARef, canvasBRef, cardIdRef, containerRef, pageLabels, pageRef, pdfDocRef, textLayerRef]);
+    }, [
+      activeCvsRef,
+      canvasARef,
+      canvasBRef,
+      cardIdRef,
+      containerRef,
+      pageHighlights,
+      pageLabels,
+      pageRef,
+      pdfDocRef,
+      renderInfo,
+      textLayerRef
+    ]);
     const jumpBackFromPdfLink = reactExports.useCallback(() => {
       var _a;
       const taken = takePdfLinkHistory(linkBackHistory);
@@ -17764,7 +17823,8 @@
                       onTextClick: activateHighlightAtClientPoint,
                       controlsRef,
                       markColor: hlColor,
-                      onMarkSelection: showHighlightControls ? () => makeHighlight(window.getSelection(), hlColor) : null
+                      onMarkSelection: showHighlightControls ? () => makeHighlight(window.getSelection(), hlColor) : null,
+                      onAnnotateSelection: showHighlightControls ? () => makeHighlight(window.getSelection(), hlColor, true) : null
                     }
                   ),
                   /* @__PURE__ */ jsxRuntimeExports.jsx(

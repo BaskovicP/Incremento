@@ -189,7 +189,7 @@ def test_add_audio_card_copies_media_and_creates_portable_topic(tmp_path):
     assert (tmp_path / "collection.media" / note["Audio_Filename"]).read_bytes() == source.read_bytes()
     assert len(note["Progress_Key"]) == 32
     assert note["Notes"] == "Line one<br>Line two"
-    assert note.tags == ["Incremento", "topic", "lecture"]
+    assert note.tags == ["topic", "lecture"]
     assert note["Incremento_Source_Type"] == "Audio"
     assert note["Incremento_Source_Title"] == "My <Audio>"
     assert note["Incremento_Source_Link"] == note["Audio_Filename"]

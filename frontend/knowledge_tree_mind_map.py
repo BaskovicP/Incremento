@@ -557,6 +557,8 @@ class KnowledgeTreeMindMapDialog(QDialog):
         selected_card_id: int | None = None,
         initial_scope: str = SCOPE_WHOLE_TREE,
         on_card_activated: Callable[[int], None] | None = None,
+        collapsed_card_ids: Iterable[int] = (),
+        on_fold_change: Callable[[set[int]], None] | None = None,
         parent=None,
     ):
         super().__init__(parent)
@@ -566,7 +568,9 @@ class KnowledgeTreeMindMapDialog(QDialog):
         )
         self._map_selected_card_id = self._selected_card_id
         self._on_card_activated = on_card_activated
-        self._collapsed_card_ids: set[int] = set()
+        self._on_fold_change = on_fold_change
+        self._collapsed_card_ids = set(collapsed_card_ids)
+        self._search_revealed_card_ids: set[int] = set()
         self._search_match_ids: list[int] = []
         self._search_index = -1
         self._parent_by_card_id = {
@@ -756,7 +760,7 @@ class KnowledgeTreeMindMapDialog(QDialog):
             scope=scope,
             selected_card_id=self._selected_card_id,
             center_title=t("knowledge_tree_mind_map_center"),
-            collapsed_card_ids=self._collapsed_card_ids,
+            collapsed_card_ids=self._collapsed_card_ids - self._search_revealed_card_ids,
         )
         self._canvas.set_mind_map(
             layout, show_priorities=self._priority_toggle.isChecked()
@@ -817,10 +821,13 @@ class KnowledgeTreeMindMapDialog(QDialog):
 
     def _toggle_branch(self, card_id: int) -> None:
         card_id = int(card_id)
-        if card_id in self._collapsed_card_ids:
+        if card_id in self._search_revealed_card_ids:
+            self._search_revealed_card_ids.remove(card_id)
+        elif card_id in self._collapsed_card_ids:
             self._collapsed_card_ids.remove(card_id)
         else:
             self._collapsed_card_ids.add(card_id)
+        self._publish_fold_choices()
         self._map_selected_card_id = card_id
         self._refresh_map()
         self._canvas.set_selected_key(card_id)
@@ -830,18 +837,27 @@ class KnowledgeTreeMindMapDialog(QDialog):
         layout = self._canvas.layout_model
         if layout is None:
             return
-        self._collapsed_card_ids.update(
+        branch_ids = {
             int(node.card_id)
             for node in layout.nodes
             if node.card_id is not None and node.child_count
-        )
+        }
+        self._collapsed_card_ids.update(branch_ids)
+        self._search_revealed_card_ids.difference_update(branch_ids)
+        self._publish_fold_choices()
         self._refresh_map()
         self.fit_to_view()
 
     def _expand_all(self, *_args) -> None:
         self._collapsed_card_ids.clear()
+        self._search_revealed_card_ids.clear()
+        self._publish_fold_choices()
         self._refresh_map()
         self.fit_to_view()
+
+    def _publish_fold_choices(self) -> None:
+        if self._on_fold_change is not None:
+            self._on_fold_change(self._collapsed_card_ids.copy())
 
     def _search_changed(self, text: str) -> None:
         query = " ".join(str(text or "").casefold().split())
@@ -879,7 +895,8 @@ class KnowledgeTreeMindMapDialog(QDialog):
             )
         current: int | None = card_id
         while current is not None:
-            self._collapsed_card_ids.discard(current)
+            if current in self._collapsed_card_ids:
+                self._search_revealed_card_ids.add(current)
             current = self._parent_by_card_id.get(current)
         self._map_selected_card_id = card_id
         self._refresh_map()

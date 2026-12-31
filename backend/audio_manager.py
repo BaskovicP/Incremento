@@ -228,9 +228,7 @@ def add_audio_card(
                     max_chars=20_000,
                 )
                 apply_incremento_metadata(note, metadata)
-                for tag in ["Incremento"] + [
-                    value for value in (tags or []) if value != "Incremento"
-                ]:
+                for tag in tags or []:
                     if not tag:
                         continue
                     if hasattr(note, "add_tag"):

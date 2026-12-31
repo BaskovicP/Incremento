@@ -32,6 +32,7 @@ mw.reviewer = types.SimpleNamespace(card=types.SimpleNamespace(id=41, note=lambd
 advances = []
 mw.reviewer.auto_advance_if_enabled = lambda: advances.append(mw.reviewer.auto_advance_enabled)
 aqt = types.ModuleType('aqt'); aqt.mw = mw
+mw.addonManager = types.SimpleNamespace(getConfig=lambda package: dict(study_workspace_enabled=True))
 sys.modules.update({'aqt': aqt, 'aqt.qt': qt})
 pending = []
 class Query:

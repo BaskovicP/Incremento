@@ -57,6 +57,10 @@ Important newer hotspots:
 - `frontend/browser_quick_tags.py`, `frontend/tag_colors.py`, `backend/reviewer_tags.py`, `backend/db.py`: Browser quick-tag sets, stable per-tag color chips, recent-set inference, and profile-scoped tag-set history.
 - `chrome_extensions/incremento_companion/src/`: browser snapshot quick-create, context-menu sync, and extension-side capture model behavior. Keep built `dist/` output aligned with source changes.
 
+- Reading queue and plan changes span `frontend/pdf_bookshelf.py`, the shared reader actions, `backend/reading_plan.py`, and the session picker. See [backend/AGENTS.md](backend/AGENTS.md#session-scheduling) for eligibility and Reviewer Done semantics.
+- Workspace tabs span the root content opener, `frontend/workspace*.py`, the reference readers, and `frontend/pdf_focus_mode.py`. See [frontend/AGENTS.md](frontend/AGENTS.md#reader-and-writing-workspaces) for tab placement, focus, and resume behavior.
+- Focus-aware statistics start with the Qt adapter in `__init__.py` and use the shared clocks in `backend/study_focus.py`. See [backend/AGENTS.md](backend/AGENTS.md#statistics-and-document-types) for timing rules.
+
 ## Read The Local Guide
 
 - If you work in `backend/`, read `backend/AGENTS.md`.

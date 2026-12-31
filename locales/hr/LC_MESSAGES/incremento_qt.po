@@ -935,6 +935,15 @@ msgid "knowledge_tree_mind_map_show_priorities"
 msgstr "Prikaži prioritete"
 msgid "knowledge_tree_mind_map_fit"
 msgstr "Prilagodi"
+msgid "knowledge_tree_size"
+msgstr "Veličina stabla"
+
+msgid "knowledge_tree_size_smaller"
+msgstr "Smanji tekst i ikone u stablu"
+
+msgid "knowledge_tree_size_larger"
+msgstr "Povećaj tekst i ikone u stablu"
+
 msgid "knowledge_tree_mind_map_zoom_out"
 msgstr "Umanji"
 msgid "knowledge_tree_mind_map_zoom_in"
@@ -2502,3 +2511,51 @@ msgstr "Može biti otvoreno najviše {count} kartica teksta. Zatvorite karticu p
 
 msgid "hover_remove_tag_group"
 msgstr "Ukloni ovu grupu oznaka"
+
+msgid "stats_protection_title"
+msgstr "Zaštita prioriteta"
+
+msgid "stats_protection_loading"
+msgstr "Provjera dospjelih kartica…"
+
+msgid "stats_protection_unavailable"
+msgstr "Zaštita prioriteta nije dostupna. Kliknite Osvježi za ponovni pokušaj."
+
+msgid "stats_protection_hint"
+msgstr "Najviši prioritet među karticama koje su još dospjele danas u svim špilovima. Odaberite graničnu vrijednost za prikaz kartica."
+
+msgid "stats_protection_clear"
+msgstr "{kind} · Nema nepregledanih dospjelih kartica"
+
+msgid "stats_protection_cutoff"
+msgstr "{kind} · Prioritet {priority} ({count})"
+
+msgid "stats_protection_open_cards"
+msgstr "Kartice na ovoj granici prioriteta"
+
+msgid "stats_protection_card"
+msgstr "{title} · Kartica {card_id}"
+
+msgid "stats_protection_deferred_card"
+msgstr "{title} · Kartica {card_id} · Odgođena"
+
+msgid "stats_protection_untitled_card"
+msgstr "Kartica bez naslova"
+
+msgid "stats_edit_priority_goals"
+msgstr "Postavi ciljeve prioriteta…"
+
+msgid "stats_priority_goals_title"
+msgstr "Ciljevi zaštite prioriteta"
+
+msgid "stats_priority_goals_hint"
+msgstr "Uključite cilj za kartice, teme ili oboje. Cilj je ostvaren kad pregledate sve dospjele kartice tog ili višeg prioriteta."
+
+msgid "stats_priority_goals_unavailable"
+msgstr "Nije moguće učitati ciljeve zaštite prioriteta."
+
+msgid "stats_priority_goal_reached"
+msgstr "Cilj {priority} · Ostvaren danas"
+
+msgid "stats_priority_goal_pending"
+msgstr "Cilj {priority} · Još ima dospjelih kartica"

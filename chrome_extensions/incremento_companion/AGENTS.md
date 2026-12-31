@@ -59,6 +59,7 @@ Use this file for work in `chrome_extensions/incremento_companion/`.
 ## Popup, Capture, and Bookmark Behavior
 
 - Popup actions include PDF, video, webpage, selection-to-Markdown, page-to-Markdown, text capture, and snapshot capture. Keep shortcut, context-menu, popup, and backend payload semantics aligned when an action exists in more than one surface.
+- Imports and captures send the tags chosen or remembered by the user, including an explicitly empty remembered set. `src/shared/linkSaveModel.js` supplies `topic` for Quick Save Link, and the backend adds `topic` to PDF imports. Preserve explicit `Incremento` tags without injecting that generic tag in extension defaults.
 - Snapshot capture must not leave overlays, selection artifacts, or page style changes behind, including after errors.
 - Writing imports auto-generate a unique timestamped title only when the user leaves the default page title unchanged. Keep preferred Markdown filenames short and slug-based; do not feed a long generated note title back into the filename.
 - Browser-capture provenance belongs in backend `Incremento_*` metadata fields. Send raw title, URL, selection, and snapshot values; do not append `Source:` blocks to the content in extension code.

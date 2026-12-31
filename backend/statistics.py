@@ -25,6 +25,7 @@ _MAX_STAT_KEYS_PER_GROUP = 512
 _MAX_STAT_VALUE = 1_000_000_000_000.0
 _MAX_HISTORY_DAYS = 3660
 _MAX_DAILY_REVIEW_ROWS = 10_000
+_PERIOD_REVIEW_BATCH_SIZE = 2_000
 _DOCUMENT_TYPES = frozenset({"pdf", "epub"})
 _STATISTICS_GOAL_KEYS = ("cards", "pages", "minutes")
 _MAX_DAILY_GOAL = 1_000_000.0
@@ -524,24 +525,7 @@ def daily_tag_breakdown_from_collection(
     """
     if collection is None:
         return None
-    default_predicate = topic_predicate is None
     try:
-        if classifier is None or topic_predicate is None:
-            try:
-                from .topic_scheduler import (
-                    is_topic_card,
-                    resolve_topic_card_classifier,
-                )
-            except ImportError:
-                from topic_scheduler import (  # type: ignore
-                    is_topic_card,
-                    resolve_topic_card_classifier,
-                )
-            if classifier is None:
-                classifier = resolve_topic_card_classifier()
-            if topic_predicate is None:
-                topic_predicate = is_topic_card
-
         start_ms, end_ms = _logical_day_bounds_ms(day_end_time)
         review_rows = collection.db.all(
             "SELECT cid, COUNT(*) FROM revlog WHERE id >= ? AND id < ? "
@@ -550,16 +534,61 @@ def daily_tag_breakdown_from_collection(
             end_ms,
             _MAX_DAILY_REVIEW_ROWS,
         )
+        return _tag_breakdown_for_batches(collection, (review_rows,), classifier, topic_predicate)
     except Exception:
         return None
 
+
+def period_tag_breakdown_from_collection(
+    collection, day_end_time: str = "04:00", *, days: int,
+    classifier=None, topic_predicate=None, should_cancel=None,
+) -> dict | None:
+    """Count reviews by current Topic/Item and tag over up to 365 logical days."""
+    if collection is None:
+        return None
+    try:
+        today = date.fromisoformat(_effective_date(day_end_time))
+        first = today - timedelta(days=max(1, min(365, int(days))) - 1)
+        start, _ = _logical_date_bounds_ms(first, day_end_time)
+        _, end = _logical_date_bounds_ms(today, day_end_time)
+
+        def review_batches():
+            lower = start
+            while lower < end:
+                if should_cancel is not None and should_cancel():
+                    return
+                rows = collection.db.all(
+                    "SELECT cid, COUNT(*), MAX(id) FROM "
+                    "(SELECT id, cid FROM revlog WHERE id >= ? AND id < ? ORDER BY id LIMIT ?) "
+                    "GROUP BY cid",
+                    lower, end, _PERIOD_REVIEW_BATCH_SIZE,
+                )
+                if not rows:
+                    return
+                yield [(cid, count) for cid, count, _ in rows]
+                lower = max(timestamp for _, _, timestamp in rows) + 1
+
+        result = _tag_breakdown_for_batches(collection, review_batches(), classifier, topic_predicate)
+        return None if should_cancel is not None and should_cancel() else result
+    except Exception:
+        return None
+
+
+def _tag_breakdown_for_batches(collection, batches, classifier, topic_predicate) -> dict:
+    try:
+        from .cards import _bulk_classify_candidate_ids, _supports_bulk_topic_classification
+        from .topic_scheduler import is_topic_card, resolve_topic_card_classifier
+    except ImportError:
+        from cards import _bulk_classify_candidate_ids, _supports_bulk_topic_classification
+        from topic_scheduler import is_topic_card, resolve_topic_card_classifier
+
+    if classifier is None:
+        classifier = resolve_topic_card_classifier()
+    use_bulk = topic_predicate is None and _supports_bulk_topic_classification(collection, classifier)
+    topic_predicate = topic_predicate or is_topic_card
     result = _empty_tag_breakdown()
-    if default_predicate:
-        try:
-            from .cards import _bulk_classify_candidate_ids, _supports_bulk_topic_classification
-        except ImportError:
-            from cards import _bulk_classify_candidate_ids, _supports_bulk_topic_classification
-        if _supports_bulk_topic_classification(collection, classifier):
+    for review_rows in batches:
+        if use_bulk:
             tags_by_id: dict[int, list[str]] = {}
             partition = _bulk_classify_candidate_ids(
                 [cid for cid, _ in review_rows], collection=collection, classifier=classifier,
@@ -572,20 +601,14 @@ def daily_tag_breakdown_from_collection(
                         tag = _daily_breakdown_tag(tags_by_id[cid], classifier)
                         counts = result["counts"]["topics" if cid in topics else "items"]
                         counts[tag] = counts.get(tag, 0) + count
-                return result
-
-    context_by_card: dict[int, tuple[str, str] | None] = {}
-    for row in review_rows:
-        try:
-            raw_card_id, raw_review_count = row
-            card_id = int(raw_card_id)
-            review_count = int(raw_review_count)
-            if review_count <= 0:
                 continue
-        except (TypeError, ValueError, OverflowError):
-            continue
-        if card_id not in context_by_card:
+
+        for raw_card_id, raw_review_count in review_rows:
             try:
+                card_id = int(raw_card_id)
+                review_count = int(raw_review_count)
+                if review_count <= 0:
+                    continue
                 card = collection.get_card(card_id)
                 try:
                     note = card.note()
@@ -600,18 +623,11 @@ def daily_tag_breakdown_from_collection(
                     )
                     else "items"
                 )
-                context_by_card[card_id] = (
-                    kind,
-                    _daily_breakdown_tag(getattr(note, "tags", None), classifier),
-                )
+                tag = _daily_breakdown_tag(getattr(note, "tags", None), classifier)
             except Exception:
-                context_by_card[card_id] = None
-        context = context_by_card[card_id]
-        if context is None:
-            continue
-        kind, tag = context
-        counts = result["counts"][kind]
-        counts[tag] = counts.get(tag, 0) + review_count
+                continue
+            counts = result["counts"][kind]
+            counts[tag] = counts.get(tag, 0) + review_count
     return result
 
 

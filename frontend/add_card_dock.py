@@ -2212,8 +2212,17 @@ def _clear_pending_extract_context_except_web_records() -> None:
 
 
 def sync_pending_extract_options_from_current() -> dict | None:
+    global _pending_extract_options
     if _reviewer_extract_session is not None:
         refresh_reviewer_extract_source(refresh_controls=False)
+        return pending_extract_options()
+    options = pending_extract_options()
+    if options and options.get("source") in {"pdf", "epub"}:
+        # A tag edit belongs to the draft's captured document, even when
+        # the text selection has moved or came from a reference pane.
+        options["mark_topic"] = _extract_mark_topic_for_transfer()
+        options["mark_item"] = _extract_mark_item_for_transfer()
+        _pending_extract_options = options
         return pending_extract_options()
     source = str(_last_selection_source or "").strip()
     if not source:
@@ -2413,6 +2422,7 @@ def apply_extract_context_to_note(
                     result = ensure_extract_lineage_cards_in_tree(
                         _ADDON_DIR,
                         _active_profile(),
+                        col=getattr(mw, "col", None),
                         source_card_id=int(source_card_id),
                         created_card_ids=created_card_ids,
                         created_node_kind=(
@@ -2623,11 +2633,14 @@ def create_extract_batch_notes(
                 raise RuntimeError(t("add_card_note_rejected"))
             row_options = batch_extract_options_for_row(row, base_options)
             applied_options = apply_extract_options_to_note(note, row_options) or row_options
-            apply_extract_context_to_note(
+            saved_context = apply_extract_context_to_note(
                 note,
                 options=applied_options,
                 context=dict(base_context),
             )
+            link_error = (saved_context or {}).get("knowledge_tree_link_error")
+            if link_error:
+                errors.append(f"Row {index}: {t('knowledge_tree_link_failed', error=link_error)}")
             if str((applied_options or {}).get("source") or "").strip():
                 mark_reviewer_extract_note_added(applied_options)
             _notify_epub_extract_note_added(note, applied_options)
@@ -3281,6 +3294,14 @@ def _apply_pending_extract_tags_to_editor(
         mark_topic=mark_topic,
         mark_item=bool(options.get("mark_item")) and not mark_topic,
     )
+    if mark_topic and options.get("source") in {"pdf", "epub"}:
+        before = _note_tags(note)
+        _activate_exclusive_note_tag_set(
+            note,
+            configured_add_card_topic_tags(),
+            configured_add_card_item_tags(),
+        )
+        tags_changed = tags_changed or _note_tags(note) != before
 
     if tags_changed:
         _set_editor_tags(editor, _note_tags(note))
@@ -4002,7 +4023,7 @@ def transfer_selection_to_field(idx: int) -> None:
             if _current_extract_priority is not None
             else source_relative_extract_priority_for_source(resolved_source)
         )
-        mark_topic = _extract_mark_topic_for_transfer()
+        mark_topic = resolved_source in {"pdf", "epub"} or _extract_mark_topic_for_transfer()
         set_pending_extract_options(
             priority=priority,
             mark_topic=mark_topic,

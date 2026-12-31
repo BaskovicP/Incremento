@@ -133,7 +133,8 @@ def create_reference_view(parent, snapshot, state, handler, *, page_y=None, exce
 
 
 class ReferenceWindow(QDockWidget):
-    def __init__(self, snapshot, *, profile, page, scroll_ratio, max_page, beside, owner, excerpt='', page_y=None, passage=None, independent=False, zoom=1, embedded=False):
+    def __init__(self, snapshot, *, profile, page, scroll_ratio, max_page, beside, owner, excerpt='', page_y=None,
+                 passage=None, independent=False, zoom=1, embedded=False, workspace_managed=False):
         super().__init__(snapshot["title"], owner if embedded else mw)
         self.embedded = embedded
         self.state = PdfReaderState(profile, snapshot["card_id"], snapshot["filename"],
@@ -171,7 +172,7 @@ class ReferenceWindow(QDockWidget):
             from aqt.qt import QWidget
             self.setTitleBarWidget(QWidget(self))
             self.setFeatures(QDockWidget.DockWidgetFeature.NoDockWidgetFeatures)
-        else:
+        elif not workspace_managed:
             mw.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self)
             self.setFloating(not beside)
             if beside:
@@ -271,7 +272,8 @@ class ReferenceWindow(QDockWidget):
             writing_actions(menu, dict(source, quote=str(self.view.selectedText() or '')[:2001]), owner=self, is_current=self.reader.current)
         return show_reader_anchor_context_menu(self.view, position,
             resolver_script=f'window.incrementoPdfAnchorAtPoint?.({x}, {y}) || null;',
-            on_copy=copy, action_label=t('reader_copy_link_to_place'), populate_menu=populate)
+            on_copy=copy, action_label=t('reader_copy_link_to_place'), populate_menu=populate,
+            highlight_is_current=self.reader.current)
 
     def reader_config(self, result):
         s, state = self.reader.service, self.state
@@ -451,7 +453,8 @@ class ReferenceWindow(QDockWidget):
                 return
             formatted = self.reader.service._pdf_extract_html(payload) if hasattr(self, 'reader') else external_plain_text_to_anki_html(text[:6000])
             add_card_dock.fill_dock_field(index, formatted,
-                citation_html=citation, source_link_kind="pdf", source_card_id=location.card_id)
+                citation_html=citation, source_link_kind="pdf", mark_topic=True,
+                source_card_id=location.card_id)
         elif action == 'snapshot':
             self.reader.service._handle_pdf_snapshot('incremento_pdf_snapshot:' + json.dumps(payload),
                 citation_html=citation, source_card_id=location.card_id,
@@ -568,7 +571,8 @@ def _reveal_open_source(snapshot, profile, page, scroll_ratio, page_y, excerpt, 
 
 
 def open_reference(card_id, page=None, *, scroll_ratio=None, beside=False, owner=None, is_current=lambda: True,
-                   excerpt='', page_y=None, passage=None, new_window=False, reuse_source=False, zoom=1):
+                   excerpt='', page_y=None, passage=None, new_window=False, reuse_source=False, zoom=1,
+                   on_opened=None):
     """Open at an explicit page or resume the saved position for this PDF."""
     try:
         try:
@@ -646,9 +650,15 @@ def open_reference(card_id, page=None, *, scroll_ratio=None, beside=False, owner
         window = ReferenceWindow(snapshot, profile=profile, page=target_page, scroll_ratio=target_scroll,
                                  max_page=maximum, beside=beside, owner=owner,
                                  excerpt=str(excerpt or '')[:2000], page_y=page_y, independent=new_window, zoom=zoom,
+                                 workspace_managed=on_opened is not None,
                                  **({'passage': passage} if passage else {}))
         _windows.append(window)
-        window.show()
+        if on_opened is None:
+            window.show()
+        else:
+            window.remember_reading_position = True
+            if not on_opened(window):
+                window.close()
     def failed(error):
         _pending_windows.discard(token)
         if request_current() and is_current():
