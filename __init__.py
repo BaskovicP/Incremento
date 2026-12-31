@@ -101,7 +101,6 @@ from .backend.note_metadata import (
     derive_note_source_metadata,
     hidden_field_values,
     matches_hidden_field_reference,
-    source_document_reference,
 )
 from .backend.operation_journal import ImportOperation
 from .backend.db import (
@@ -223,7 +222,12 @@ from .frontend import browser_quick_tags as _browser_quick_tags_mod
 from .frontend.extract_batch_dialog import ExtractBatchDialog
 from .frontend import browser_priority_toolbar as _browser_priority_toolbar_mod
 from .backend import review_time_tracker as _review_time_mod
-from .backend.study_focus import study_clock as _study_clock
+from .backend.study_focus import (
+    card_timer as _card_timer,
+    reading_timer as _reading_timer,
+    study_clock as _study_clock,
+    video_study_clock as _video_study_clock,
+)
 from .backend.learning_leech import LearningLeechTracker
 from .backend import anki_compat as _anki_compat
 from .backend import reconciliation as _reconciliation_mod
@@ -268,8 +272,10 @@ from .backend.config_service import (
 )
 from .backend.session import (
     diagnostic_session_snapshot,
+    flush_active_document_review_time,
     register_diagnostic_event_callback,
     reset_session_counts,
+    resume_incremento_session_on_review,
     get_session_counts,
     get_session_times,
     start_quick_open_review,
@@ -315,7 +321,6 @@ from .frontend.reviewer_focus import (
     register_reviewer_focus_restore_hooks,
     schedule_reviewer_focus_restore,
 )
-from .frontend.reviewer_source_cover import build_reviewer_source_cover_js
 from .frontend.reviewer_tag_dialog import ReviewerTagDialog
 from .frontend.pdf_search_lifecycle import PdfSearchLifecycle
 from .frontend.profile_startup import prepare_profile_storage as _prepare_profile_storage
@@ -2798,15 +2803,96 @@ def _register_study_focus() -> None:
     app = QApplication.instance()
     if app is None:
         _study_clock.set_focused(False)
+        _video_study_clock.set_focused(False)
+        _reading_timer.set_focused(False)
+        _card_timer.set_focused(False)
         return
+
+    video_pane = "incremento_video_dock"
+    reading_panes = {
+        "incremento_pdf_dock",
+        "incremento_epub_dock",
+        "incremento_web_dock",
+        "study-book-panel",
+    }
+    reference_prefixes = ("incremento_pdf_reference_", "incremento_epub_reference_")
+    study_panes = reading_panes | {
+        video_pane,
+        "incremento_writing_dock",
+        "study-player-panel",
+    }
+    profile_open = getattr(mw, "col", None) is not None
+
+    def study_pane(widget) -> str | None:
+        document_focus = getattr(mw, "_incremento_document_focus", None)
+        document_host = getattr(document_focus, "host", None)
+        review_views = (getattr(mw, "web", None), getattr(mw, "bottomWeb", None))
+        while widget is not None:
+            if widget is document_host:
+                return "study-book-panel"
+            if mw.state == "review" and widget in review_views:
+                return "review"
+            name = widget.objectName()
+            if name in study_panes or name.startswith(reference_prefixes):
+                return name
+            # A dialog parented to a reader or the main window has its own focus.
+            if widget.isWindow():
+                break
+            widget = widget.parentWidget()
+        return None
 
     def update_focus(*_args) -> None:
         window = app.focusWindow()
-        _study_clock.set_focused(
+        widget = app.focusWidget()
+        # Qt can report the old widget while switching native windows.
+        pane = study_pane(widget) if (
             app.applicationState() == Qt.ApplicationState.ApplicationActive
             and window is not None
             and window.visibility() not in (QWindow.Visibility.Hidden, QWindow.Visibility.Minimized)
+            and widget is not None
+            and widget.window().windowHandle() is window
+        ) else None
+        _study_clock.set_focused(pane is not None)
+        _video_study_clock.set_focused(pane == video_pane)
+        _card_timer.set_focused(profile_open and pane is not None and mw.state == "review")
+        _reading_timer.set_focused(
+            profile_open and pane is not None
+            and (pane in reading_panes or pane.startswith(reference_prefixes)),
         )
+
+    def open_profile() -> None:
+        nonlocal profile_open
+        profile_open = True
+        update_focus()
+
+    def close_profile() -> None:
+        nonlocal profile_open
+        profile_open = False
+        _timer_mod.reset_reading_timer()
+
+    activity_events = {
+        QEvent.Type.KeyPress,
+        QEvent.Type.ShortcutOverride,
+        QEvent.Type.MouseButtonPress,
+        QEvent.Type.MouseButtonDblClick,
+        QEvent.Type.Wheel,
+        QEvent.Type.TouchBegin,
+        QEvent.Type.TouchUpdate,
+    }
+
+    class StudyInputFilter(QObject):
+        def eventFilter(self, watched, event):
+            kind = event.type()
+            if (
+                kind in activity_events
+                and event.spontaneous()
+                and (kind not in (QEvent.Type.KeyPress, QEvent.Type.ShortcutOverride) or not event.isAutoRepeat())
+            ):
+                _study_clock.note_activity()
+                _video_study_clock.note_activity()
+                _reading_timer.note_activity()
+                _card_timer.note_activity()
+            return False
 
     visibility_connection = None
 
@@ -2821,12 +2907,26 @@ def _register_study_focus() -> None:
     previous_disconnect = getattr(app, "_incremento_disconnect_study_focus", None)
     if previous_disconnect is not None:
         previous_disconnect()
+    input_filter = StudyInputFilter(app)
+    app.installEventFilter(input_filter)
     connections = (
         app.applicationStateChanged.connect(update_focus),
         app.focusWindowChanged.connect(watch_window),
+        app.focusChanged.connect(update_focus),
     )
+    hooks = (
+        (gui_hooks.state_did_change, update_focus),
+        (gui_hooks.profile_did_open, open_profile),
+        (gui_hooks.profile_will_close, close_profile),
+    )
+    for hook, callback in hooks:
+        hook.append(callback)
 
     def disconnect() -> None:
+        app.removeEventFilter(input_filter)
+        input_filter.deleteLater()
+        for hook, callback in hooks:
+            hook.remove(callback)
         for connection in (*connections, visibility_connection):
             if connection is not None:
                 QObject.disconnect(connection)
@@ -2835,14 +2935,13 @@ def _register_study_focus() -> None:
     watch_window(app.focusWindow())
 
 
-_register_study_focus()
-
 gui_hooks.add_cards_did_add_note.append(_pdf_dock_mod.on_add_cards_did_add_note)
 gui_hooks.add_cards_did_add_note.append(_epub_dock_mod.on_add_cards_did_add_note)
 gui_hooks.add_cards_did_add_note.append(_web_dock_mod.on_add_cards_did_add_note)
 gui_hooks.add_cards_did_add_note.append(_add_card_dock_mod.on_add_cards_did_add_note)
 
 gui_hooks.reviewer_did_show_question.append(_on_timer_question_shown)
+gui_hooks.reviewer_will_end.append(_timer_mod.stop_card_timer)
 gui_hooks.reviewer_did_show_question.append(_review_time_mod.on_reviewer_question_shown)
 gui_hooks.reviewer_did_show_question.append(_pdf_dock_mod.on_pdf_question_shown)
 gui_hooks.reviewer_did_show_question.append(_epub_dock_mod.on_epub_question_shown)
@@ -2864,6 +2963,7 @@ gui_hooks.reviewer_will_show_context_menu.append(_add_reviewer_button_visibility
 gui_hooks.profile_will_close.append(_topic_review_actions.reset)
 gui_hooks.profile_will_close.append(_review_time_mod.on_profile_will_close)
 gui_hooks.profile_did_open.append(reset_session_counts)
+gui_hooks.state_will_change.append(resume_incremento_session_on_review)
 gui_hooks.profile_will_close.append(_add_card_dock_mod.reset_reviewer_extract_session)
 gui_hooks.profile_will_close.append(_pdf_dock_mod.reset_for_profile_switch)
 gui_hooks.profile_will_close.append(_epub_dock_mod.reset_for_profile_switch)
@@ -3193,7 +3293,6 @@ _pdf_search_lifecycle = None
 
 
 def _close_pdf_search_lifecycle() -> None:
-    _invalidate_reviewer_source_cover()
     global _pdf_search_lifecycle
     if _pdf_search_lifecycle is not None:
         _pdf_search_lifecycle.close()
@@ -3206,8 +3305,6 @@ def _pdf_notes_will_be_deleted(col, note_ids) -> None:
 
 
 def _pdf_search_collection_changed(changes, handler=None) -> None:
-    if getattr(changes, "note", False) or getattr(changes, "notetype", False):
-        _invalidate_reviewer_source_cover()
     if _pdf_search_lifecycle is not None:
         _pdf_search_lifecycle.collection_changed(changes, handler)
 
@@ -3633,132 +3730,10 @@ def _sync_reviewer_priority_badge(_card=None) -> None:
         pass
 
 
-def _reviewer_pdf_source_cover_payload(card, *, col=None, source_index=None) -> dict[str, str] | None:
-    col = col if col is not None else getattr(mw, "col", None)
-    if card is None or col is None:
-        return None
-    try:
-        note = col.get_note(card.nid)
-    except Exception:
-        note = None
-    if note is None:
-        return None
-
-    model_name = ""
-    try:
-        model = col.models.get(note.mid)
-        model_name = str((model or {}).get("name") or "").strip()
-    except Exception:
-        model_name = ""
-    if model_name == PDF_NOTE_TYPE:
-        return None
-
-    try:
-        reference = source_document_reference(note)
-    except Exception:
-        reference = {}
-    if str(reference.get("kind") or "").strip() != "pdf":
-        return None
-    if not bool(reference.get("has_inline_pdf_reference")):
-        return None
-
-    filename = os.path.basename(str(reference.get("filename") or "").strip())
-    source_title = str(reference.get("title") or "").strip()
-    cover_media = ""
-    if filename and source_index is not None:
-        source = source_index(filename)
-        if source is not None:
-            _source_card_id, resolved_title, cover_media = source
-            source_title = resolved_title or source_title
-
-    if not source_title and filename:
-        source_title = os.path.splitext(filename)[0].replace("_", " ").replace("-", " ").strip()
-    if not source_title and not cover_media:
-        return None
-    return {
-        "title": source_title,
-        "cover_media": cover_media,
-        "source_label": _t("root_reviewer_source_pdf"),
-    }
-
-
-_source_cover_generation = 0
-_source_cover_index = None
-_source_cover_index_key = None
-_source_cover_payload_key = None
-_source_cover_payload = None
-_source_cover_queries = None
-
-
-def _invalidate_reviewer_source_cover() -> None:
-    global _source_cover_generation, _source_cover_index, _source_cover_index_key, _source_cover_payload_key
-    _source_cover_generation += 1
-    _source_cover_index = _source_cover_index_key = _source_cover_payload_key = None
-    if _source_cover_queries is not None:
-        _source_cover_queries.invalidate()
-
-
-def _render_reviewer_source_cover(payload) -> None:
-    web = getattr(getattr(mw, "reviewer", None), "web", None)
-    if web is None:
-        return
-    web.eval(build_reviewer_source_cover_js(
-        (payload or {}).get("title", ""), cover_media=str((payload or {}).get("cover_media") or ""),
-        source_label=str((payload or {}).get("source_label") or _t("root_reviewer_source_pdf")),
-    ))
-
-
-def _sync_reviewer_source_cover(_card=None) -> None:
-    global _source_cover_queries
-    from .frontend.latest_query import LatestQuery
-    from .backend.pdf_source_index import PdfSourceIndex
-    from aqt.operations import QueryOp
-    reviewer = getattr(mw, "reviewer", None)
-    card = getattr(reviewer, "card", None)
-    if card is None or getattr(reviewer, "web", None) is None:
-        return
-    key = (_active_profile(), id(mw.col), int(card.id), _source_cover_generation)
-    if key == _source_cover_payload_key:
-        _render_reviewer_source_cover(_source_cover_payload)
-        return
-    def current(payload):
-        current_card = getattr(getattr(mw, "reviewer", None), "card", None)
-        return (current_card is not None and payload["key"] == (
-            _active_profile(), id(mw.col), int(current_card.id), _source_cover_generation))
-    def dispatch(ticket, success, failure, _progress):
-        def read(col):
-            global _source_cover_index, _source_cover_index_key
-            if ticket.cancel.is_set() or col is not ticket.payload["collection"]:
-                return None
-            index_key = (ticket.payload["key"][0], id(col), ticket.payload["key"][3])
-            def lookup(filename):
-                global _source_cover_index, _source_cover_index_key
-                if _source_cover_index_key != index_key:
-                    index = PdfSourceIndex.build(col, cancel=ticket.cancel)
-                    if ticket.cancel.is_set():
-                        return None
-                    _source_cover_index, _source_cover_index_key = index, index_key
-                return _source_cover_index.get(filename)
-            return _reviewer_pdf_source_cover_payload(
-                col.get_card(ticket.payload["key"][2]), col=col, source_index=lookup)
-        QueryOp(parent=mw, op=read, success=success).failure(failure).run_in_background()
-    def done(request, payload):
-        global _source_cover_payload_key, _source_cover_payload
-        _source_cover_payload_key, _source_cover_payload = request["key"], payload
-        _render_reviewer_source_cover(payload)
-    if _source_cover_queries is None:
-        _source_cover_queries = LatestQuery(dispatch=dispatch, success=done,
-                                          failure=lambda request, error: done(request, None), accept=current)
-    _render_reviewer_source_cover(None)
-    _source_cover_queries.submit({"key": key, "collection": mw.col})
-
-
 gui_hooks.reviewer_did_show_question.append(_install_reviewer_selection_bridge)
 gui_hooks.reviewer_did_show_answer.append(_install_reviewer_selection_bridge)
 gui_hooks.reviewer_did_show_question.append(_sync_reviewer_priority_badge)
 gui_hooks.reviewer_did_show_answer.append(_sync_reviewer_priority_badge)
-gui_hooks.reviewer_did_show_question.append(_sync_reviewer_source_cover)
-gui_hooks.reviewer_did_show_answer.append(_sync_reviewer_source_cover)
 
 
 def _restore_reviewer_focus_after_incremento_hooks(_card) -> None:
@@ -3906,7 +3881,99 @@ def _open_pdf_workspace_window() -> None:
     _open_document_bookshelf(new_window=True)
 
 
-def _open_document_bookshelf(*, new_window: bool = False) -> None:
+def _open_workspace_cards(cards, *, profile, current, source=None, beside=False) -> None:
+    anchor = source if source is not None else _workspace_layouts.document_tab_anchor()
+
+    def place(dock):
+        nonlocal anchor
+        if not current():
+            return False
+        if source is None and anchor not in _workspace_layouts.visible_panes():
+            anchor = _workspace_layouts.document_tab_anchor()
+        if not _workspace_layouts.place_opened_pane(dock, anchor, beside=beside):
+            return False
+        if anchor is None:
+            anchor = dock
+        return True
+
+    for kind, card_id in cards:
+        if not current():
+            break
+        try:
+            if kind == "PDF":
+                _pdf_reference_workspace_mod.open_reference(
+                    card_id, owner=source, new_window=True, is_current=current, on_opened=place,
+                    zoom=get_zoom(_ADDON_DIR, profile, card_id),
+                )
+            elif kind == "EPUB":
+                section, scroll, _ = get_epub_progress(_ADDON_DIR, profile, card_id)
+                _epub_reference_workspace_mod.open_reference(
+                    dict(card_id=card_id, section=section, offset=-1, scroll=scroll),
+                    owner=source, is_current=current, on_opened=place,
+                )
+            elif kind == "WRITING" and _open_writing_card(card_id, keep_open=True):
+                place(_writing_dock_mod._writing_dock)
+        except Exception as exc:
+            if current():
+                showInfo(_t("root_document_open_failed", error=exc))
+
+
+def _choose_workspace_tab_content(source) -> None:
+    from aqt.operations import QueryOp
+    from .frontend.pdf_quick_jump import load_workspace_tab_entries
+
+    profile, collection, generation = _active_profile(), mw.col, _profile_generation
+    if collection is None:
+        return
+
+    def profile_current():
+        return (
+            mw.col is collection and _profile_generation == generation
+            and _active_profile() == profile
+        )
+
+    def current():
+        return profile_current() and source in _workspace_layouts.visible_panes()
+
+    def load(col):
+        if col is collection and profile_current():
+            return load_workspace_tab_entries(_ADDON_DIR, collection=col, profile=profile)
+        return None
+
+    def failed(exc):
+        if current():
+            showInfo(_t("root_document_open_failed", error=exc))
+
+    def choose(entries):
+        if entries is None or not current():
+            return
+        dlg = _PdfQuickJumpDialog(
+            mw, addon_dir=_ADDON_DIR, last_opened_pdf_cid=_last_opened_pdf_cid,
+            last_opened_writing_cid=_last_opened_writing_cid, workspace_entries=entries,
+        )
+        try:
+            if not dlg.exec() or not current():
+                return
+            if dlg.open_in_bookshelf:
+                _open_document_bookshelf(
+                    tab_source=source,
+                    tab_card_id=dlg.selected_card_id if dlg.selected_card_type != "WRITING" else None,
+                )
+            elif dlg.selected_card_id is not None:
+                _open_workspace_cards([(dlg.selected_card_type, dlg.selected_card_id)], profile=profile,
+                                      current=current, source=source, beside=dlg.open_beside)
+        except Exception as exc:
+            failed(exc)
+        finally:
+            mw.deferred_delete_and_garbage_collect(dlg)
+
+    try:
+        QueryOp(parent=mw, op=load, success=choose).failure(failed).run_in_background()
+    except Exception as exc:
+        failed(exc)
+
+
+def _open_document_bookshelf(*, new_window: bool = False, tab_source=None, tab_card_id: int | None = None) -> None:
     from aqt.operations import QueryOp
 
     captured_profile = _active_profile()
@@ -3936,11 +4003,12 @@ def _open_document_bookshelf(*, new_window: bool = False) -> None:
         dlg = _DocumentBookshelfDialog(
             mw,
             addon_dir=_ADDON_DIR,
-            last_opened_card_id=_last_opened_document_cid,
+            last_opened_card_id=tab_card_id or _last_opened_document_cid,
             entries=list(entries or []),
             attachment_counts=dict(attachment_counts or {}),
             cached_covers=cached_covers,
             selection_only=new_window,
+            tab_picker=tab_source is not None,
             import_pdf=addPdfFunction,
             import_epub=addEpubFunction,
         )
@@ -3958,6 +4026,14 @@ def _open_document_bookshelf(*, new_window: bool = False) -> None:
         if not new_window:
             _refresh_reading_queue_controls()
         if not accepted:
+            return
+        if dlg.reference_mode == "tabs":
+            def tabs_current():
+                return current() and (tab_source is None or tab_source in _workspace_layouts.visible_panes())
+
+            if tabs_current():
+                _open_workspace_cards(dlg.tab_cards, profile=captured_profile,
+                                      current=tabs_current, source=tab_source)
             return
         card_id = dlg.selected_card_id
         if card_id is None:
@@ -4434,9 +4510,16 @@ _register_shortcut_action("document_bookshelf", _document_bookshelf_shortcut)
 
 _configured_shortcut_filter = _ConfiguredShortcutFilter(QApplication.instance() or mw)
 (QApplication.instance() or mw).installEventFilter(_configured_shortcut_filter)
+_register_study_focus()
+_reader_stats_timer = QTimer(mw)
+qconnect(_reader_stats_timer.timeout, _review_time_mod.flush_reader_time)
+_reader_stats_timer.start(15_000)
 
 
 def showStatsFunction() -> None:
+    _review_time_mod.flush_reader_time()
+    flush_active_document_review_time()
+    _review_time_mod.flush_resumed_session_document_time()
     base_time = get_session_times() or {"type": {}, "tags": {}}
     runtime_time = _review_time_mod.get_runtime_session_time() or {
         "type": {},
@@ -7374,6 +7457,9 @@ def openSettingsFunction() -> None:
         current_auto_timer_tags=_timer_mod.configured_auto_timer_tags(cfg),
         current_auto_timer_minutes=_timer_mod.configured_auto_timer_minutes(cfg),
         current_timer_completion_beep=_timer_mod.configured_timer_completion_beep_enabled(cfg),
+        current_reading_reminder_minutes=cfg.get("reading_reminder_minutes", 0),
+        current_card_reminder_seconds=cfg.get("card_reminder_seconds", 0),
+        current_card_reminder_note_types=cfg.get("card_reminder_note_types", []),
         current_topic_card_types=_configured_topic_card_types(cfg),
         current_topic_card_tags=_configured_topic_card_tags(cfg),
         current_default_topic_a_factor=_configured_default_topic_a_factor(cfg),
@@ -7481,6 +7567,9 @@ def openSettingsFunction() -> None:
     cfg["auto_timer_tags"] = dlg.auto_timer_tags
     cfg["auto_timer_minutes"] = dlg.auto_timer_minutes
     cfg["timer_completion_beep"] = dlg.timer_completion_beep
+    cfg["reading_reminder_minutes"] = dlg.reading_reminder_minutes
+    cfg["card_reminder_seconds"] = dlg.card_reminder_seconds
+    cfg["card_reminder_note_types"] = dlg.card_reminder_note_types
     cfg["topic_card_types"] = dlg.topic_card_types
     cfg["topic_card_tags"] = dlg.topic_card_tags
     cfg["default_topic_a_factor"] = dlg.default_topic_a_factor
@@ -7512,6 +7601,8 @@ def openSettingsFunction() -> None:
     except Exception:
         showInfo(_t("settings_save_failed"))
         return
+    _reading_timer.set_reminder_minutes(dlg.reading_reminder_minutes)
+    _timer_mod.configure_card_timer(cfg)
     default_color = _pdf_dock_mod.configured_reader_default_highlight_color(cfg, settings_profile)
     _study_workspace_mod.apply_settings(cfg)
     _pdf_dock_mod.refresh_default_highlight_color(settings_profile, default_color)
@@ -7756,7 +7847,7 @@ def _build_incremento_menu() -> None:
     qconnect(_activityCenterAction.triggered, _open_activity_center)
     _menu.addAction(_activityCenterAction)
     add_workspace_menu(_menu, _workspace_layouts, _open_writing_beside, open_pdf=_open_pdf_workspace_window,
-                       register_action=_register_shortcut_action)
+                       register_action=_register_shortcut_action, open_content=_choose_workspace_tab_content)
     _register_shortcut_action("activity_center", _activityCenterAction)
 
     _settingsAction = QAction(_t("root_menu_settings"), mw)

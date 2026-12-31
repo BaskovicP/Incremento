@@ -881,8 +881,32 @@ def test_reviewer_pdf_hover_preview_is_wired_to_setting_and_bounded_page_text():
     )
 
 
-def test_reader_anchor_context_menu_preserves_standard_menu_and_copies_resolved_anchor():
+@pytest.mark.parametrize(
+    ("highlight_text", "current_states", "expected_clipboard"),
+    [
+        (None, (), []),
+        ("  ", (), []),
+        ("First line\nSecond line", (True, True), ["First line\nSecond line"]),
+        ("Stale highlight", (True, False), []),
+    ],
+    ids=["ordinary-text", "empty-highlight", "full-highlight", "stale-reader"],
+)
+def test_reader_anchor_context_menu_copies_only_the_clicked_highlights_full_text(
+    monkeypatch, highlight_text, current_states, expected_clipboard,
+):
+    from importlib import import_module
+    from types import SimpleNamespace
+
     copied = []
+    clipboard = []
+    monkeypatch.setattr(
+        import_module("aqt.qt"), "QApplication",
+        SimpleNamespace(clipboard=lambda: SimpleNamespace(setText=clipboard.append)),
+    )
+    reader_states = iter(current_states)
+    payload = {"cardId": 7, "page": 3, "scrollRatio": 0.4}
+    if highlight_text is not None:
+        payload["highlightText"] = highlight_text
 
     class _Signal:
         def __init__(self):
@@ -922,11 +946,14 @@ def test_reader_anchor_context_menu_preserves_standard_menu_and_copies_resolved_
 
         def exec(self, position):
             self.executed_at = position
+            if highlight_text and highlight_text.strip():
+                action = next(item for item in self._actions if getattr(item, "name", "") == "incremento_copy_highlight_text")
+                action.triggered.emit()
 
     class _Page:
         def runJavaScript(self, script, callback):
             assert script == "resolveAnchor()"
-            callback({"cardId": 7, "page": 3, "scrollRatio": 0.4})
+            callback(payload)
 
     class _View:
         def __init__(self):
@@ -947,11 +974,17 @@ def test_reader_anchor_context_menu_preserves_standard_menu_and_copies_resolved_
         view,
         (10, 20),
         resolver_script="resolveAnchor()",
-        on_copy=lambda payload: copied.append(payload),
+        on_copy=copied.append,
+        highlight_is_current=lambda: next(reader_states),
     ) is True
 
     assert view.menu.separator_count == 1
-    assert view.menu.added_action.text == "Copy Link to This Place"
+    link_action = view.menu.actions()[1]
+    assert link_action.text == "Copy Link to This Place"
+    assert len(view.menu.actions()) == (3 if highlight_text and highlight_text.strip() else 2)
     assert view.menu.executed_at == ("global", (10, 20))
-    view.menu.added_action.triggered.emit()
-    assert copied == [{"cardId": 7, "page": 3, "scrollRatio": 0.4}]
+    if highlight_text and highlight_text.strip():
+        assert view.menu.actions()[2].text == "Copy all of the highlighted text"
+    link_action.triggered.emit()
+    assert copied == [payload]
+    assert clipboard == expected_clipboard

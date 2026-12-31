@@ -1083,6 +1083,10 @@ msgstr[0] "……以及另外 {count} 张到期卡片。"
 msgid "reader_copy_link_to_place"
 msgstr "复制此处链接"
 
+#. Copy the entire saved highlight from the reader context menu
+msgid "reader_copy_highlight_text"
+msgstr "复制全部高亮文本"
+
 #. EPUB reader message: earlier sections
 msgid "reader_earlier_sections"
 msgstr "前面的章节"
@@ -5391,3 +5395,24 @@ msgstr "文字颜色"
 #. Annotation note editor toolbar.
 msgid "reader_note_math"
 msgstr "插入行内公式 (MathJax)"
+
+msgid "reader_library_quick_edit_tags"
+msgstr "快速编辑标签…"
+
+msgid "reader_library_edit_tags_hint"
+msgstr "勾选标签即可将其添加到所有选中的书籍，取消勾选即可移除。短横线表示只有部分书籍带有此标签。最近编辑的标签排在最前面。"
+
+msgid "workspace_new_tab"
+msgstr "新建标签页"
+
+msgid "workspace_choose_tab_content"
+msgstr "选择要打开的 PDF、EPUB 或写作卡片"
+
+msgid "workspace_open_in_new_tab"
+msgstr "在新标签页中打开"
+
+msgid "workspace_open_in_bookshelf"
+msgstr "在书架中打开"
+
+msgid "workspace_open_in_new_tabs"
+msgstr "在新标签页中打开所选文档"

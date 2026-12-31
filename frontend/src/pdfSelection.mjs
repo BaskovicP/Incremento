@@ -627,9 +627,9 @@ export function observePdfTextSelection(textLayer, onChange, {
   return {schedule, paint, dispose};
 }
 
-// Coordinates are local to the zoomed text layer. Keep the 32px button
+// Coordinates are local to the zoomed text layer. Keep the selection actions
 // clear of the 24px endpoint pins and the fixed toolbar.
-export function pdfSelectionMarkPosition(boxes, bounds, viewportWidth, toolbarTop) {
+export function pdfSelectionMarkPosition(boxes, bounds, viewportWidth, toolbarTop, width = 32) {
   const first = boxes[0];
   const last = boxes[boxes.length - 1];
   const right = viewportWidth - bounds.left;
@@ -639,7 +639,8 @@ export function pdfSelectionMarkPosition(boxes, bounds, viewportWidth, toolbarTo
   const useStart = below + 32 > bottom && above + bounds.top >= 4;
   const x = useStart ? first.x : last.x + last.w;
   return {
-    left: Math.max(4 - bounds.left, Math.min(right - 36, x + 52 <= right ? x + 16 : x - 48)),
+    left: Math.max(4 - bounds.left, Math.min(right - width - 4,
+      x + 20 + width <= right ? x + 16 : x - width - 16)),
     top: useStart ? above : Math.max(4 - bounds.top, Math.min(bottom - 36, below)),
   };
 }

@@ -1192,6 +1192,15 @@ msgstr "Show priorities"
 msgid "knowledge_tree_mind_map_fit"
 msgstr "Fit"
 
+msgid "knowledge_tree_size"
+msgstr "Tree size"
+
+msgid "knowledge_tree_size_smaller"
+msgstr "Make tree text and icons smaller"
+
+msgid "knowledge_tree_size_larger"
+msgstr "Make tree text and icons larger"
+
 msgid "knowledge_tree_mind_map_zoom_out"
 msgstr "Zoom out"
 
@@ -2800,3 +2809,51 @@ msgstr "Up to {count} writing tabs can stay open. Close a tab before opening ano
 
 msgid "hover_remove_tag_group"
 msgstr "Remove this tag group"
+
+msgid "stats_protection_title"
+msgstr "Priority Protection"
+
+msgid "stats_protection_loading"
+msgstr "Checking due cards…"
+
+msgid "stats_protection_unavailable"
+msgstr "Priority Protection is unavailable. Use Refresh to try again."
+
+msgid "stats_protection_hint"
+msgstr "The highest priority still due today across all decks. Select a cutoff to see its cards."
+
+msgid "stats_protection_clear"
+msgstr "{kind} · No unreviewed due cards"
+
+msgid "stats_protection_cutoff"
+msgstr "{kind} · Priority {priority} ({count})"
+
+msgid "stats_protection_open_cards"
+msgstr "Cards at this priority cutoff"
+
+msgid "stats_protection_card"
+msgstr "{title} · Card {card_id}"
+
+msgid "stats_protection_deferred_card"
+msgstr "{title} · Card {card_id} · Deferred"
+
+msgid "stats_protection_untitled_card"
+msgstr "Untitled card"
+
+msgid "stats_edit_priority_goals"
+msgstr "Set Priority Goals…"
+
+msgid "stats_priority_goals_title"
+msgstr "Priority Protection Goals"
+
+msgid "stats_priority_goals_hint"
+msgstr "Enable a goal for Items, Topics, or both. A goal is reached when all due cards at that priority or higher have been reviewed."
+
+msgid "stats_priority_goals_unavailable"
+msgstr "Could not load Priority Protection goals."
+
+msgid "stats_priority_goal_reached"
+msgstr "Goal {priority} · Reached today"
+
+msgid "stats_priority_goal_pending"
+msgstr "Goal {priority} · Still due"

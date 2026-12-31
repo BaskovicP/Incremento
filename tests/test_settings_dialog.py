@@ -438,7 +438,7 @@ _qt_module.QTimeEdit = _TimeEdit
 _qt_module.QTimer = _BaseWidget
 _qt_module.QVBoxLayout = _Layout
 _qt_module.QWidget = _Widget
-_qt_module.Qt = types.SimpleNamespace()
+_qt_module.Qt = types.SimpleNamespace(TextFormat=types.SimpleNamespace(PlainText=0))
 
 _aqt_module = types.ModuleType("aqt")
 _aqt_module.qt = _qt_module
@@ -483,11 +483,11 @@ def _stub_qt_settings_search(monkeypatch):
 
 def test_review_settings_can_restore_and_toggle_the_study_workspace():
     default = IncrementoSettingsDialog({})
-    assert default.study_workspace_enabled is True
-    normal = IncrementoSettingsDialog({}, current_study_workspace_enabled=False)
-    assert normal.study_workspace_enabled is False
-    normal._study_workspace_enabled_cb.setChecked(True)
-    assert normal.study_workspace_enabled is True
+    assert default.study_workspace_enabled is False
+    enabled = IncrementoSettingsDialog({}, current_study_workspace_enabled=True)
+    assert enabled.study_workspace_enabled is True
+    enabled._study_workspace_enabled_cb.setChecked(False)
+    assert enabled.study_workspace_enabled is False
 
 
 def test_search_settings_default_to_google_and_private_and_restore_saved_choices():
@@ -554,6 +554,9 @@ def test_settings_cutoff_changes_only_on_ok_and_preserves_presets(accepted, save
     namespace.update(vars(builtins))
     saved = config_service.normalize_config({
         "companion_browser": "chrome", "day_end_time": "05:30", "dialog": {"day_end_time": "06:00"},
+        "reading_reminder_minutes": 15,
+        "card_reminder_seconds": 25,
+        "card_reminder_note_types": ["Cloze"],
         "scheduler_presets": {"Evening": {"day_end_time": "23:00"}},
         "future_setting": {"keep": True},
         "pdf_focus_mode": True,
@@ -593,6 +596,9 @@ def test_settings_cutoff_changes_only_on_ok_and_preserves_presets(accepted, save
         assert kwargs["current_web_search_engine"] == "google"
         assert kwargs["current_search_remember_logins"] is False
         assert kwargs["current_day_end_time"] == "05:30"
+        assert kwargs["current_reading_reminder_minutes"] == 15
+        assert kwargs["current_card_reminder_seconds"] == 25
+        assert kwargs["current_card_reminder_note_types"] == ["Cloze"]
         assert kwargs["current_pdf_focus_mode"] is True
         assert kwargs["current_epub_focus_mode"] is True
         assert kwargs["current_button_hover_help"] is True
@@ -600,6 +606,9 @@ def test_settings_cutoff_changes_only_on_ok_and_preserves_presets(accepted, save
         assert kwargs['current_reader_default_highlight_color'] == 'yellow'
         assert kwargs['current_bookshelf_caption_fields'] == ['tags']
         dialog = IncrementoSettingsDialog(shortcuts, current_day_end_time=kwargs["current_day_end_time"],
+            current_reading_reminder_minutes=kwargs["current_reading_reminder_minutes"],
+            current_card_reminder_seconds=kwargs["current_card_reminder_seconds"],
+            current_card_reminder_note_types=kwargs["current_card_reminder_note_types"],
             current_pdf_focus_mode=kwargs["current_pdf_focus_mode"],
             current_epub_focus_mode=kwargs["current_epub_focus_mode"],
             current_study_workspace_enabled=kwargs['current_study_workspace_enabled'],
@@ -614,6 +623,8 @@ def test_settings_cutoff_changes_only_on_ok_and_preserves_presets(accepted, save
         dialog._epub_focus_mode_cb.setChecked(False)
         dialog._button_hover_help_cb.setChecked(False)
         dialog._day_end_edit.setTime(_Time(0, 0))
+        dialog._reading_reminder_minutes_spin.setValue(20)
+        dialog._card_reminder_minutes_spin.setValue(2.5)
         dialog._companion_browser_combo.setCurrentIndex(1)
         dialog._web_search_engine_combo.setCurrentIndex(1)
         dialog._search_remember_logins_cb.setChecked(True)
@@ -681,6 +692,11 @@ def test_settings_cutoff_changes_only_on_ok_and_preserves_presets(accepted, save
         namespace["_selection_search_mod"].configure_search.assert_called_once_with(stored)
         namespace["_configure_companion_browser"].assert_called_once_with(stored)
         assert stored["day_end_time"] == "00:00"
+        assert stored["reading_reminder_minutes"] == 20
+        assert stored["card_reminder_seconds"] == 150
+        assert stored["card_reminder_note_types"] == ["Cloze"]
+        namespace["_timer_mod"].configure_card_timer.assert_called_once_with(stored)
+        namespace["_reading_timer"].set_reminder_minutes.assert_called_once_with(20)
         assert stored["scheduler_presets"] == original["scheduler_presets"]
         assert stored["dialog"] == original["dialog"]
         assert stored["future_setting"] == {"keep": True}
@@ -689,6 +705,8 @@ def test_settings_cutoff_changes_only_on_ok_and_preserves_presets(accepted, save
             manager.writeConfig.assert_not_called()
         namespace["_configure_companion_browser"].assert_not_called()
         namespace["_selection_search_mod"].configure_search.assert_not_called()
+        namespace["_reading_timer"].set_reminder_minutes.assert_not_called()
+        namespace["_timer_mod"].configure_card_timer.assert_not_called()
         namespace['_pdf_dock_mod'].apply_pdf_focus_preference.assert_not_called()
         namespace['_study_workspace_mod'].apply_settings.assert_not_called()
         namespace['_pdf_dock_mod'].refresh_default_highlight_color.assert_not_called()
@@ -1620,3 +1638,34 @@ def test_failed_settings_save_restores_staged_language_pack(had_previous):
         store.delete_pack.assert_not_called()
     else:
         store.delete_pack.assert_called_once_with('/synthetic', 'A', 'de')
+
+
+def test_reading_reminder_interval_is_editable_and_zero_disables_it():
+    dialog = IncrementoSettingsDialog({}, current_reading_reminder_minutes=15)
+    assert dialog.reading_reminder_minutes == 15
+    dialog._reading_reminder_minutes_spin.setValue(0)
+    assert dialog.reading_reminder_minutes == 0
+
+
+def test_card_timer_reminder_selects_actual_note_types():
+    dialog = IncrementoSettingsDialog(
+        {},
+        note_type_names=["Basic", "Incremento PDF", "Custom type"],
+        current_card_reminder_seconds=25,
+        current_card_reminder_note_types=["Incremento PDF"],
+    )
+    assert dialog.card_reminder_seconds == 25
+    assert dialog.card_reminder_note_types == ["Incremento PDF"]
+    dialog._card_reminder_note_type_boxes["Custom type"].setChecked(True)
+    assert dialog.card_reminder_note_types == ["Custom type", "Incremento PDF"]
+
+
+def test_card_reminder_displays_minutes_and_preserves_a_saved_partial_minute():
+    dialog = IncrementoSettingsDialog({}, current_card_reminder_seconds=37)
+    field = dialog._card_reminder_minutes_spin
+    assert field.value() == pytest.approx(0.62, abs=0.005)
+    assert dialog.card_reminder_seconds == 37
+    field.setValue(3)
+    assert dialog.card_reminder_seconds == 180
+    field.setValue(0)
+    assert dialog.card_reminder_seconds == 0

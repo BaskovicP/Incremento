@@ -57,6 +57,7 @@ class WorkspaceLayouts:
         self._previous = None
         self._drag = None
         self._tabs = None
+        self.open_content = None
         self._session = session
         self._profile = profile
         self._generation = 0
@@ -82,7 +83,8 @@ class WorkspaceLayouts:
             return False
         panes = self.visible_panes()
         anchor = self._tab_anchor
-        if anchor not in panes or anchor.isFloating():
+        anchor_focus = _focus(anchor) if anchor in panes else None
+        if anchor not in panes or (anchor.isFloating() and not (anchor_focus is not None and anchor_focus.active)):
             anchor = next((pane for pane in panes if pane in self._tab_members
                            and pane is not dock and not pane.isFloating()), None)
         keep = getattr(dock, 'keep_window', None)
@@ -384,9 +386,10 @@ class WorkspaceLayouts:
                 panes.append(dock)
         return panes
 
-    def _remember(self, panes):
+    def _remember(self, panes, *, opened=None):
         self._previous = (self.main.saveState(), tuple(panes),
-                          tuple(_focus(d) for d in panes if _focus(d) is not None and _focus(d).active), self.tabbed)
+                          tuple(_focus(d) for d in panes if _focus(d) is not None and _focus(d).active),
+                          self.tabbed, opened)
         # An explicitly arranged reference is part of the user's workspace,
         # rather than the disposable preview slot for the next PDF link.
         for dock in panes:
@@ -409,6 +412,8 @@ class WorkspaceLayouts:
             return self.add_as_tab(writing)
         focused = next((d for d in panes if _focus(d) is not None and _focus(d).active), None)
         if focused is not None:
+            if _focus(focused).using_dock_tabs:
+                return self.place_opened_pane(writing, focused, beside=True)
             # The PDF/EPUB already occupies Anki's central area. Keep it there
             # and give writing half the width, retaining the answer controls.
             self._remember(panes)
@@ -422,6 +427,62 @@ class WorkspaceLayouts:
         reader = next((d for d in panes if d.objectName() in {
             'incremento_pdf_dock', 'incremento_epub_dock'}), None)
         return self.arrange('columns', [reader, writing]) if reader is not None else False
+
+    def place_opened_pane(self, dock, source, *, beside):
+        """Place one explicit open relative to its source, keeping the opening policy."""
+        panes = self.visible_panes()
+        if dock is source or (source not in panes and (source is not None or beside)):
+            return False
+        if source is not None and not beside and dock in self.main.tabifiedDockWidgets(source):
+            dock.raise_()
+            return True
+        placed = self.main.dockWidgetArea(dock) != Qt.DockWidgetArea.NoDockWidgetArea
+        self._remember(panes, opened=None if placed else dock)
+        focused = _focus(source)
+        with ExitStack() as stack:
+            stack.enter_context(QSignalBlocker(dock))
+            if source is not None:
+                stack.enter_context(QSignalBlocker(source))
+            if placed:
+                self.main.removeDockWidget(dock)
+            if source is None or (beside and focused is not None and focused.active and not focused.using_dock_tabs):
+                # Start a group or dock beside a reader in Anki's central area.
+                self.main.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
+                dock.setFloating(False)
+                dock.show()
+                dock.raise_()
+                if beside:
+                    self.main.resizeDocks([dock], [self.main.width() // 2], Qt.Orientation.Horizontal)
+            else:
+                area = self.main.dockWidgetArea(source)
+                self.main.addDockWidget(area, dock, Qt.Orientation.Horizontal)
+                dock.setFloating(False)
+                if not beside:
+                    self._tabify(source, dock)
+                else:
+                    source.setFloating(False)
+                    source.show()
+                    if not self.main.tabifiedDockWidgets(source):
+                        self.main.splitDockWidget(source, dock, Qt.Orientation.Horizontal)
+                    dock.show()
+                    source.raise_()
+                    self.main.resizeDocks([source, dock], [1, 1], Qt.Orientation.Horizontal)
+        self._tab_members.add(dock)
+        if source is not None:
+            self._tab_members.add(source)
+        if self.tabbed:
+            self._tab_anchor = source if beside else dock
+        return True
+
+    def document_tab_anchor(self):
+        panes = self.visible_panes()
+        focus = getattr(self.main, '_incremento_document_focus', None)
+        if focus is not None and focus.dock in panes:
+            return focus.dock
+        current = self._tabs.current() if self._tabs is not None else None
+        documents = [dock for dock in panes
+                     if dock.objectName().startswith(('incremento_pdf_', 'incremento_epub_'))]
+        return current if current in documents else next(iter(documents), None)
 
     def arrange(self, layout, panes=None):
         if layout not in ('columns', 'rows', 'grid', 'tabs'):
@@ -465,6 +526,12 @@ class WorkspaceLayouts:
         return True
 
     def _tabify(self, target, dock):
+        focus = _focus(target)
+        transfer_focus = focus is not None and focus.active and not focus.using_dock_tabs
+        if transfer_focus:
+            focus.stop()
+        target.setFloating(False)
+        target.show()
         dock._workspace_tab_size = getattr(target, '_workspace_tab_size', '')
         dock._workspace_tab_adaptive = getattr(target, '_workspace_tab_adaptive', True)
         dock._workspace_tab_group = getattr(target, '_workspace_tab_group', '')
@@ -476,6 +543,8 @@ class WorkspaceLayouts:
         # Qt can leave a newly allocated dock tab bar hidden until the layout
         # is reapplied. Replay it here while the caller blocks pane signals.
         self.main.restoreState(self.main.saveState())
+        if transfer_focus:
+            focus.present(eligible=True, title=target.windowTitle())
         if self._tabs is not None:
             self._tabs.refresh()
 
@@ -551,7 +620,7 @@ class WorkspaceLayouts:
     def restore(self):
         if self._previous is None:
             return False
-        state, original, focused, tabbed = self._previous
+        state, original, focused, tabbed, opened = self._previous
         self._previous = None
         current = self.visible_panes()
         live = self.main.findChildren(QDockWidget)
@@ -562,6 +631,9 @@ class WorkspaceLayouts:
                 stack.enter_context(QSignalBlocker(dock))
             self._leave_focus(current)
             self.main.restoreState(state)
+            if opened in current:
+                opened.setFloating(True)
+                opened.show()
             for dock in panes:
                 dock.setVisible(dock in current)
             for mode in focused:
@@ -594,8 +666,9 @@ class WorkspaceLayouts:
             self._tabs.refresh()
 
 
-def add_workspace_menu(parent, manager, open_writing, open_pdf=None, register_action=None):
+def add_workspace_menu(parent, manager, open_writing, open_pdf=None, register_action=None, *, open_content=None):
     """Rebuild window targets when shown, so closed windows cannot remain actionable."""
+    manager.open_content = open_content
     manager.enable_dragging()
     menu = parent.addMenu(t('workspace_title'))
     menu.menuAction().setProperty('incremento_translation_key', 'workspace_title')

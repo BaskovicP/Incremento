@@ -76,12 +76,14 @@ def test_mcp_session_snapshot_keeps_native_picker_and_reviewed_counts_without_cl
     picker = SessionPickerSnapshot(selected_ids=[11, 22], picked_meta={11: {"type": "item"}})
     state = types.SimpleNamespace(cfg=cfg, selected_ids=[11, 22], picker=types.SimpleNamespace(snapshot=lambda: picker),
                                   session_deck_name="Incremento Session", reviewed_ids={11},
-                                  measured_review_seconds={11: 4.5}, last_shown_cid=22)
+                                  measured_review_seconds={11: 4.5}, last_shown_cid=22,
+                                  recorded_review_seconds={22: 3.0})
     monkeypatch.setattr(_SESSION_MOD, "_active_incremento_session_state", state)
     descriptor = _SESSION_MOD.snapshot_mcp_session()
     assert descriptor["picker"] == asdict(picker)
     assert descriptor["config"]["auto_refill_session"] is True
     assert descriptor["reviewed_ids"] == [11] and descriptor["measured"] == {11: 4.5}
+    assert descriptor["recorded"] == {22: 3.0}
     assert "question_started_at" not in descriptor
 
 
@@ -2154,6 +2156,91 @@ class TestBackgroundSessionStartup:
 
 
 class TestIncrementoSessionExit:
+    @pytest.mark.parametrize("refill_in_progress", [False, True])
+    def test_reopening_same_deck_refills_before_showing_first_card(self, monkeypatch, refill_in_progress):
+        session = _SESSION_MOD
+        hooks = types.SimpleNamespace(
+            reviewer_will_end=[], state_did_change=[], reviewer_did_show_question=[],
+            reviewer_did_show_answer=[], reviewer_did_answer_card=[],
+        )
+        events = []
+        timers = []
+        selected = 77
+        col = types.SimpleNamespace(decks=types.SimpleNamespace(
+            selected=lambda: selected,
+            name_if_exists=lambda did: "Incremento Session" if did == 77 else "Default",
+        ))
+        reviewer = types.SimpleNamespace(nextCard=lambda: events.append("question"))
+        window = types.SimpleNamespace(state="overview", col=col, reviewer=reviewer)
+
+        def move(new_state):
+            old_state, window.state = window.state, new_state
+            for hook in list(hooks.state_will_change):
+                hook(new_state, old_state)
+            if new_state == "review":
+                reviewer.nextCard()
+            for hook in list(hooks.state_did_change):
+                hook(new_state, old_state)
+
+        def flush_timers():
+            for _ in range(10):
+                if not timers:
+                    return
+                timers.pop(0)()
+            pytest.fail("Reviewer callbacks did not finish")
+
+        def refill(state, *, reason):
+            assert not state.refill_retry_pending
+            assert state.reviewed_ids == {101}
+            assert state.window_size == 50
+            events.append("refill")
+            state.refill_retry_pending = True
+            timers.append(lambda: setattr(state, "refill_retry_pending", False))
+
+        window.moveToState = move
+        hooks.state_will_change = [
+            getattr(session, "resume_incremento_session_on_review", lambda *_: None),
+        ]
+        monkeypatch.setattr(session, "gui_hooks", hooks)
+        monkeypatch.setattr(session, "mw", window)
+        monkeypatch.setattr(session, "_paused_incremento_session", None)
+        monkeypatch.setattr(session, "_active_incremento_session_state", None)
+        monkeypatch.setattr(session, "_review_transition", 0)
+        monkeypatch.setattr(session, "QTimer", types.SimpleNamespace(
+            singleShot=lambda _ms, callback: timers.append(callback),
+        ))
+        monkeypatch.setattr(session, "_schedule_deferred_auto_refill", refill)
+        stats = types.SimpleNamespace(session_time={})
+        cfg = types.SimpleNamespace(session_card_count=50, preserve_order=True, auto_refill_session=True)
+        result = session._SessionBuildOperationResult(object(), object(), stats, [101, 102], {}, {}, 77)
+        session._activate_incremento_session(result, cfg=cfg, branch_scope=None,
+                                            session_deck_name="Incremento Session")
+        flush_timers()
+        state = session._active_incremento_session_state
+        state.reviewed_ids.add(101)
+        hooks.reviewer_will_end[0]()
+        move("overview")
+
+        selected = 78
+        move("review")
+        flush_timers()
+        assert events == ["question", "question"]
+        assert hooks.reviewer_did_answer_card == []
+        move("overview")
+
+        selected = 77
+        state.refill_retry_pending = refill_in_progress
+        move("review")
+        if refill_in_progress:
+            timers.pop(0)()
+            assert events == ["question", "question"]
+            state.refill_retry_pending = False
+        flush_timers()
+        assert events == ["question", "question", "refill", "question"]
+        assert session._active_incremento_session_state is state
+        assert len(hooks.reviewer_did_answer_card) == 1
+        hooks.reviewer_will_end[0]()
+
     def test_exit_leaves_anki_managed_filtered_deck_untouched(self, monkeypatch):
         hooks = types.SimpleNamespace(
             reviewer_will_end=[],
@@ -2268,7 +2355,7 @@ class TestReviewTimeTrackerIncrementoSessions:
         monkeypatch.setattr(tracker, "_ADDON_DIR", str(tmp_path))
         monkeypatch.setattr(tracker, "_active_profile", lambda: "Synthetic")
         monkeypatch.setattr(tracker, "_card_stats_context", lambda *_args, **_kwargs: result)
-        monkeypatch.setattr(tracker, "_current_deck_is_incremento_session", lambda: False)
+        monkeypatch.setattr(tracker, "_session_owns_card", lambda _card_id: False)
         monkeypatch.setattr(tracker, "StatsManager", stats.StatsManager)
         monkeypatch.setattr(tracker, "record_tag_breakdown", stats.record_tag_breakdown)
         writes = []
@@ -2292,11 +2379,12 @@ class TestReviewTimeTrackerIncrementoSessions:
         assert writes[0]["time"]["lifetime"]["type"] == {"topics": 12.5}
         assert writes[0]["tag_breakdown"]["lifetime"]["seconds"]["topics"] == {"history": 12.5}
 
-    def test_review_elapsed_time_uses_ankis_per_card_idle_cap(self):
+    @pytest.mark.parametrize(("native_ms", "expected"), [(30_000, 30.0), (60_000, 60.0), (90_000, 60.0)])
+    def test_review_elapsed_time_uses_ankis_per_card_idle_cap(self, native_ms, expected):
         review_time_tracker = _load_review_time_tracker_module()
-        card = types.SimpleNamespace(time_taken=lambda: 60_000)
+        card = types.SimpleNamespace(time_limit=lambda: native_ms)
 
-        assert review_time_tracker._active_review_seconds(card, 460 * 60) == 60.0
+        assert review_time_tracker._active_review_seconds(card, 460 * 60) == expected
 
     def test_profile_scoped_incremento_session_decks_skip_duplicate_pdf_time(self):
         review_time_tracker = _load_review_time_tracker_module()
@@ -2400,8 +2488,11 @@ class TestReviewTimeTrackerIncrementoSessions:
         # Joint attribution is part of each durable aggregate event now.
         assert breakdown_calls == []
 
-    def test_incremento_session_skips_duplicate_totals_but_keeps_breakdown(self):
+    def test_incremento_session_skips_duplicate_totals_but_keeps_breakdown(self, monkeypatch):
         review_time_tracker = _load_review_time_tracker_module()
+        monkeypatch.setattr(_SESSION_MOD, "_active_incremento_session_state", types.SimpleNamespace(
+            session_closed=False, session_deck_name="Incremento Session (Focus)", picked_meta={8: {}},
+        ))
         breakdown_calls = []
         note = types.SimpleNamespace(mid=99, tags=["item", "law"])
         note.note_type = lambda: {"name": "Basic"}

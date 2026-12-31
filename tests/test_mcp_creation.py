@@ -34,6 +34,7 @@ def test_source_card_creation_and_document_import_undo_after_restart(tmp_path):
                 'source_card_id':str(source_id),'position':1,'quote':'Evidence about memory.'}], request_id='create-source-001')
             ids = created['note_ids']
             assert len(ids)==1
+            assert col.get_note(int(ids[0])).tags == []
             card_ids = col.find_cards(f'nid:{ids[0]}')
             assert col.get_note(int(ids[0]))['Incremento_Parent_Card_ID']==str(source_id)
             # Normal sync changes transport counters without changing user data.
@@ -68,7 +69,9 @@ def test_source_card_creation_and_document_import_undo_after_restart(tmp_path):
             library_list=call('create_list',name='Imported documents')
             imported=call('import_documents',documents=[{'kind':'epub','path':str(epub),'title':'Imported book'}],list_id=library_list['list_id'])
             imported_id=imported['note_ids'][0]
-            stored=col.get_note(int(imported_id))['EPUB_Filename']
+            imported_note=col.get_note(int(imported_id))
+            assert imported_note.tags == []
+            stored=imported_note['EPUB_Filename']
             copy=root/'user_files/A/epubs'/stored
             assert copy.read_bytes()==original
             svc=service()

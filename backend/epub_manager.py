@@ -1653,7 +1653,7 @@ def _create_new_epub_card(
         if source_metadata:
             # Source provenance may vary; the journal always owns identity.
             apply_incremento_metadata(note, {**source_metadata, INCREMENTO_CONTENT_ID_FIELD: operation.content_id})
-        for tag in ["Incremento"] + [t for t in (tags or []) if t != "Incremento"]:
+        for tag in tags or []:
             if not tag:
                 continue
             if hasattr(note, "add_tag"):

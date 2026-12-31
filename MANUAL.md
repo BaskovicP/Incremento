@@ -176,6 +176,8 @@ Selecting a named preset automatically loads its saved values in both Basic and 
 
 Basic and Advanced edit the same setup. Switching views does not reset anything, and Incremento remembers the last view you used. New users also receive a short versioned first-run guide; use **Incremento → Getting Started…** to reopen it at any time.
 
+Select **?** beside a session setting to open its help. When the help lists several topics, select one to read its explanation or examples. Close the help to return to the session setup.
+
 Good first-run defaults:
 
 - 50 cards
@@ -309,6 +311,8 @@ Open **Advanced** in the session dialog for a few session-behavior controls:
 - **PDF Daily Reading Limit**: select a PDF and set its daily page cap and enforcement mode. This panel is inside the collapsible Advanced section.
 - **Present cards in scheduler order** uses the selected order within Anki's queues. Cards due on day zero of the collection keep their native position so Anki can restore their home schedule. Within the same queue these cards can appear after cards you selected later.
 - **Auto-refill session deck to keep this many unreviewed cards** keeps the active **Incremento Session** deck topped up to your **Cards per session** count of not-yet-answered cards as you study. Learning and relearning repeats keep their scheduled times, including steps beyond Anki's learn-ahead window. Repeats can temporarily increase the visible queue above your target.
+
+  When you reopen the same deck through Anki, including after a restart, Incremento resumes auto-refill using the session's saved settings. It fills available slots before showing the next card. Older named decks use their matching preset. Older unnamed decks use the last saved session setup. In either case, the saved setup must have auto-refill enabled.
 - **Allow document/media picks outside selected tags**: restores the older fallback behavior where a PDF, EPUB, video, or webpage tag miss can be filled from any card of that content type. Leave this off when tag quotas should be strict.
 
 ### Debug mode
@@ -327,7 +331,7 @@ Closing a profile saves pending reader time. Opening a profile starts fresh sess
 
 ## 5. Adding Content Cards
 
-Incremento now supports several kinds of topic material.
+Incremento supports several kinds of topic material. New imports and browser captures no longer receive the generic `Incremento` tag by default. You can still add it explicitly.
 
 ### Import SuperMemo Collection
 
@@ -349,7 +353,7 @@ Use **Incremento → Add Content → Add PDF / DjVu** to import one or more PDF 
 
 When a queued filename matches an existing PDF title or filename, Incremento marks the file as a possible duplicate and clears its import checkbox. Select the checkbox to import the file anyway.
 
-This creates an **Incremento PDF** note and copies the PDF into `user_files/<ProfileName>/pdfs/`.
+This creates an **Incremento PDF** note with the `topic` tag and any tags you entered. The imported PDF is copied into `user_files/<ProfileName>/pdfs/`.
 
 ### Add EPUB
 
@@ -740,13 +744,15 @@ Choose **Preview PDF** to browse a reference in a separate, resizable window. Pa
 
 Choose **Open beside reading** in a preview to pin the same view beside the current reader without losing its page or scroll position. The divider is resizable. To compare two PDFs, open the first normally, reopen Document Bookshelf, then right-click the second PDF and choose **Open beside reading**. The Bookshelf closes before the reference opens, and the first PDF stays open. A floating main reader docks back into Anki so both PDFs share the divider. You can also use **Incremento → Open beside reading** to choose a second PDF. Two views may show different pages of the same PDF. The side pane uses the same **Navigation**, **Reading**, and **Annotation & capture** tools as the main PDF reader, including Contents, search, appearance, links, read markers, highlights, highlight notes, colors, bookmarks, and snapshots. Review and card-management controls are omitted. Highlights, notes, bookmarks, and explicit read markers are shared with the original document and refresh in its open panes; each pane keeps its own page, zoom, and scroll position. Simply browsing beside the main reader does not replace its saved reading position. Find opens its search field even when controls are minimized or the Reading group is hidden. Clearing the query keeps Find open for the next search. Choosing a result in the full search window keeps the complete result list available for Previous/Next. Highlights and Bookmarks lists stay above the toolbar in short windows. Right-click a passage for **Copy Link to This Place**; copied citations use that PDF’s own printed page labels and the configured citation numbering. One floating preview and one pinned reference are retained at a time; opening another replaces the corresponding reference view. Closing or switching profiles retires all reference views and pending requests. **Change linked PDF…** repairs a missing or outdated target while retaining its source association; **Remove link** removes only that association. Copying and extracting wait for the displayed page to finish rendering and recheck that its source document is still available. Legacy PDF commands remain readable. Linking from an ordinary browser tab through Companion is not part of this workflow.
 
+In PDF and EPUB readers, right-click anywhere on a saved text highlight and choose **Copy all of the highlighted text**. This copies the entire highlight as plain text, even when it spans several lines or paragraphs.
+
 To copy a clean embedded picture, right-click it and choose **Copy Embedded Image**. The action becomes available after a background check. Paste into an Anki field or another image-capable app to get the bitmap at its embedded pixel dimensions, including transparency, without page text, highlights, or Dark/Night display filters. Zoom does not affect the copied image. The action stays disabled when there is no bitmap under the pointer; hover over it for the reason. Vector drawings, figures assembled from several separate objects, and regions of scanned pages can still be captured with **Snapshot**. On a scanned page, the embedded picture may be the entire page. Copying requires PyMuPDF, available through **Incremento → Utils → Check Dependencies…**. Images above 16 million pixels, pages with more than 32 million embedded pixels or 2,048 image placements, PDFs above 512 MiB, and encoded images above 32 MiB are not copied.
 
 In **Annotate → Highlights**, click a snapshot image to open a larger view of the saved region. Use **+** and **−** to zoom, drag to pan, and press **0** to fit the image again. **Esc** returns to the list without moving the PDF. Click the page number to jump to the source. Previews use the current PDF, so older snapshots work without recapturing them.
 
 The PDF reader preserves more detail from scanned pages. At high zoom, use **Snapshot** and drag around the passage you want. The reader can render that region at a higher resolution than the full-page display, which has a separate memory limit.
 
-During review, newer extracted PDF text keeps the card template's normal color and retains source bold and italics when the PDF exposes that font information. A visible **Source page preview** control appears beneath the text and citation. Press it to reveal a cropped image of the real PDF page with the source passage highlighted yellow; press it again to hide the image. For a selection spanning multiple rows, the crop covers the entire selection plus five PDF text rows before its first row and five after its last by default; change both sides together under **Settings → Extraction → PDF context rows before and after**. Matching tolerates PDF line wrapping, typographic punctuation, compatibility ligatures, and small OCR differences. Older citations without a saved screenshot retain the indexed-text hover fallback until you run the Utils action. Disable that legacy page-link popup under **Settings → Extraction → Show PDF context when hovering page links**.
+During review, newer extracted PDF text keeps the card template's normal color and retains source bold and italics when the PDF exposes that font information. The page citation opens the PDF reader at the cited page. The **Source page preview** control appears below the citation. Press it to reveal a cropped image of the real PDF page with the source passage highlighted yellow; press it again to hide the image. For a selection spanning multiple rows, the crop covers the entire selection plus five PDF text rows before its first row and five after its last by default; change both sides together under **Settings → Extraction → PDF context rows before and after**. Matching tolerates PDF line wrapping, typographic punctuation, compatibility ligatures, and small OCR differences. Older citations without a saved screenshot retain the indexed-text hover fallback until you run the Utils action. Disable that legacy page-link popup under **Settings → Extraction → Show PDF context when hovering page links**.
 
 New PDF text and highlight extractions store the cropped screenshot in Anki media and add a closed **Source page preview** control below the citation in Add Card and during desktop and mobile review. The image and saved card HTML sync normally. If the screenshot cannot be created or saved, the same control shows surrounding indexed PDF text when the extracted passage can be matched; this saved text also syncs normally. Previously saved hover or always-visible previews also gain the control during desktop review without rewriting notes; rerun the Utils action to save that layout to the cards for mobile sync. If neither the screenshot nor matching indexed text is available, Incremento keeps the ordinary citation instead of attaching unrelated context.
 
@@ -767,7 +773,7 @@ Incremento remembers:
 
 If the target field already contains text, the new excerpt is appended rather than replacing the old content.
 
-PDF highlights can also be turned into cards from the **Highlights** panel. Incremento prefills the configured Add Card field, includes a citation that points back to the exact highlight when possible, and switches to **Preview Card** after that highlight already has a linked note.
+PDF highlights can also be turned into cards from the **Highlights** panel. **Create Card** fills the first Add Card field with the highlighted passage followed by its saved annotation note. Use **Settings → Extraction → PDF highlight card target field** to choose another field. The citation points back to the exact highlight when possible. Once a card is linked, the button switches to **Preview Card**.
 
 ### Reviewing all cards attached to media
 
@@ -818,6 +824,8 @@ Open **Annotate → Highlights**. Choose **Whole PDF** or **This page**, then us
 
 In the main reader, **Create Card** opens one highlight in Add Card. **Preview cards for whole PDF** opens the bulk creation preview for unlinked highlights across the entire document, even when filters are active. Enter optional space-separated tags in **Tags for all**. **Create Selected** adds them to every checked note alongside the usual extraction tags. Unchecked highlights and existing notes stay unchanged.
 
+
+Select text in a PDF or EPUB to show two actions beside the passage. **Mark selection** saves a highlight. **Add note** highlights the passage and opens the note editor immediately. If you cancel the editor, the highlight stays on the page.
 
 Both PDF and EPUB support six text-mark styles: **Highlight**, **Underline**,
 **Squiggly**, **Dashed**, **Dotted**, and **Strikethrough**. Open **Annotate**,
@@ -934,7 +942,7 @@ Legacy citation highlights without page rectangles stay in Incremento only.
 
 ### Card → documents → recordings
 
-**Settings → Review → Use study workspace during review** controls this presentation and defaults to on. Turn it off for Anki’s normal card layout, without the resource tabs or linked-resource summary. Saving Settings applies the choice immediately and returns an open study visit to the same card and question/answer side. Saved links are retained; **Study resources** in the card’s right-click menu still opens them explicitly. Turning the workspace back on restores its review navigation without answering or re-rendering the card. Normal-card mode also skips automatic resource availability queries.
+Review starts in Anki’s normal card layout. Enable **Settings → Review → Workspace → Use study workspace during review** to show the Card, Documents, and Videos views. Saving Settings applies the choice immediately and keeps your place on the current card and question or answer side. You can open saved links from **Study resources** in the card’s right-click menu in either mode.
 
 The review tabs, tree controls, and floating priority badge appear only on cards using Incremento: its note types, configured topics/items, or cards with saved Incremento provenance, tree membership, or resource links. Ordinary Anki cards keep their normal layout on both sides. **Study resources** remains available from the right-click menu to link resources explicitly.
 
@@ -1154,6 +1162,10 @@ Writing settings let you define default wrap mode, focus mode, preview visibilit
 If a writing card does not yet have a file path, Incremento generates one automatically the first time the card is opened.
 
 ### Multiple PDF windows and dragging
+
+Click **+ New tab** in a PDF or EPUB title bar, next to the down arrow. Search for a PDF, EPUB, or writing card by title. Press **Enter** or choose **Open in new tab** to add it to the current pane’s tabs. In reader focus mode, the tab group fills the reading area and Anki’s bottom controls stay visible. Choose **Open beside** to see it alongside the current document. In reader focus mode, Anki’s bottom controls span both panes. Close the side pane to reclaim the space, or choose **Workspace → Restore previous layout** to return to the previous arrangement. Each PDF pane keeps its own reading position.
+
+In the New tab dialog, choose **Open in Bookshelf** to browse the document covers. Use Cmd-click on macOS or Ctrl-click on Windows and Linux to select individual books, or Shift-click to select a range. Choose **Open in new tabs** to open one tab per selected PDF or EPUB. The same button is available when you open Document Bookshelf directly.
 
 Choose **Incremento → Workspace → Open PDF window…**, then select a PDF. Repeat to open more PDFs, or right-click a PDF in **Document Bookshelf** and choose **Open in new window**. The window opens at the PDF's saved reading position, subject to its reading limit. You can open different PDFs or several views of the same PDF. Each window keeps its own page and scroll position and shares highlights, notes, bookmarks, and explicit read markers with the main reader. These readers keep the reading tools without changing the main review card. Up to **eight additional PDF readers** can stay open, including temporary preview panes. Existing independent windows stay open until you close them.
 
@@ -1419,6 +1431,11 @@ It also supports fast actions inside the dialog:
 
 Choose **Incremento → Open Knowledge tree** to work in a card-backed topic tree.
 
+Branch lines connect each child row to its parent, including across nested levels.
+Use **Tree size** above the tree rows. **A−** and **A+** resize the row text and card icons.
+The tree and Mind Map remember their own folded and expanded branches for each Anki profile.
+Revealing a card from search or review can open its ancestors temporarily.
+
 The knowledge tree lets you:
 
 - inspect parent/child relationships between cards
@@ -1529,8 +1546,34 @@ The **Reading & video** panel appears in Today, 7 Days, 30 Days, Year, and All
 Time. It shows total pages read, separate PDF and EPUB page counts, distinct
 videos played in Incremento, and video watch time. The page totals count each
 document page once per logical day. Video watch time counts observed playback
-while an Anki window has focus, excluding pauses and seeks. Old resume positions
-and playback in an external browser are outside this measurement.
+in the focused Incremento video pane, excluding pauses and seeks. It stops
+after 60 seconds without input and resumes when you interact with the pane.
+Old resume positions and playback in an external browser are outside this
+measurement.
+
+**Statistics → Today → Priority Protection** shows the highest priority still
+due and unreviewed for **Items** and **Topics** across the profile. Click either
+cutoff to see every card tied at that priority. Use **Refresh** to recalculate
+the snapshot. Priorities follow your configured order, with 50 used for cards
+without an assigned priority.
+
+The pool includes overdue cards, learning steps that are now due, and cards
+in filtered decks at their original due dates. Due cards that are temporarily
+buried, skipped, or postponed remain visible as **Deferred**. New cards, future
+reviews, suspended cards, and books waiting on an earlier reading-plan entry
+are outside the pool. Actual answers from normal Anki review and rescheduling
+filtered decks count for the current **Day ends at** period, including **Again**.
+Preview answers and repeat steps on already answered cards do not change the
+cutoff. Session preset tags, quotas, sizes, and refill settings do not limit
+which due cards Statistics considers.
+
+Choose **Set Priority Goals…** in **Priority Protection** to set a separate
+target for Items and Topics. Enable either goal and enter a priority from 0 to
+100. **Reached today** means every due card at that priority or higher has been
+covered. **Still due** means at least one such card is outstanding, including
+cards exactly at the target. For example, with lower numbers most important, an
+Item goal of 10 is reached at a cutoff of 11.613. The goals are saved per
+profile and apply each day. Uncheck a goal to turn it off.
 
 **Statistics → Today** shows **Today’s learning results**: total answer attempts,
 **Again / Fail**, **Recalled**, and the recall
@@ -1568,11 +1611,24 @@ Scopes:
 - **Year**
 - **All Time**
 
-Free study in Anki is included: Incremento measures from question display to
-answer display and records the answer separately. Study time and page activity
-are counted while an Anki window has focus. Switching to another app or
-minimizing Anki pauses the measurement. Returning to Anki resumes it
-automatically, including during an Incremento session or in a PDF or EPUB reader.
+Free study in Anki is included. Incremento measures from question display to
+answer display and records the answer separately. Each card contributes up
+to 60 seconds of review time, or less if its Anki deck preset has a shorter
+**Maximum answer seconds** setting. This applies to regular reviews and
+Incremento sessions, including media cards.
+
+Study time and page activity are counted while the reviewer or an Incremento
+study pane has focus, including docked and floating PDF and EPUB readers.
+Opening the Browser, Settings, or an editor, switching to another app, or
+minimizing the study window pauses tracking. A study pane also pauses tracking
+after 60 seconds without input. Clicking, scrolling, or pressing a key
+resumes tracking without recording the idle gap. Outside review, time in the
+main PDF and EPUB readers is saved every 15 seconds and when you open
+Statistics. During an Incremento Session, opening Statistics also saves the
+focused study time for the current PDF or EPUB card, up to its review-time cap.
+This also applies when you reopen an existing Incremento Session deck after
+restarting Anki. The Statistics window shows a snapshot and pauses study
+tracking while it has focus.
 
 Current statistics include both count-based and time-based views:
 
@@ -1581,6 +1637,17 @@ Current statistics include both count-based and time-based views:
 - tags
 - review time by card type
 - review time by tag
+
+For newly recorded answers, **Mode Distribution** counts only reviews with a
+Priority or Random mode recorded by the Incremento session picker. Reviews
+without a picker mode still contribute to card, tag, and study-time totals.
+Older Random totals may include reviews recorded before this distinction.
+
+The **7 Days**, **30 Days**, and **Year** views show separate Topic and Item
+pie charts with review counts and percentages for the selected period,
+grouped by the reviewed cards’ current tags. They also show period totals by
+card type, selection mode, and tag, plus review time by card type and tag.
+Smaller tags are grouped when the charts have many entries.
 
 The 7- and 30-day views add daily stacked graphs for:
 
@@ -1618,7 +1685,7 @@ Features:
 - reset
 - end-of-session summary
 
-In **Incremento → Settings → Review**, you can also make the focus timer auto-start for selected card types and optional tag filters, and choose whether it plays a beep when the timer ends.
+In **Incremento → Settings → Review**, the **Focus Timer** section appears first. Set it to start automatically for selected card types and optional tag filters, and choose whether it beeps when it ends.
 
 The summary shows:
 
@@ -1628,6 +1695,18 @@ The summary shows:
 - number of PDFs touched during that timer session
 
 The cumulative **Today so far** line also uses the persisted unique-page history, so reading performed before starting the focus timer remains visible.
+
+### Reading timer
+
+The smaller **Reading** timer is centered under the focus countdown. It starts at zero whenever the reviewer shows any card and keeps counting across the question and answer sides. Outside the reviewer, it shows cumulative active time in Incremento’s PDF, EPUB, and webpage readers, including reference readers and Focus mode. Timing pauses when you leave the study view or after 60 seconds without input. The reader total resets when you close the Anki profile.
+
+In **Incremento → Settings → Review → Reading timer**, set **Remind me after this much active reading** to an interval from 1 to 1,440 minutes. A reminder dialog appears after each interval of reading time across documents. Select **Off** to disable reminders. Reminders also work when the timer toolbar is hidden.
+
+### Card timer
+
+In **Incremento → Settings → Review → Card timer**, choose a delay in minutes and check the Anki note types that should trigger a reminder. The delay defaults to **Off**. In the reminder, **Reset to zero** restarts the Reading timer for the current card and schedules another reminder after the same delay. **Continue** keeps the elapsed time and dismisses the reminder for the rest of that card.
+
+**Snooze 3 min**, **Snooze 5 min**, and **Snooze 10 min** keep the elapsed Reading time and postpone the reminder for the current card. If the study view loses focus, the reminder waits until you return to that card. Advancing to another card clears the snooze.
 
 ---
 
@@ -1681,7 +1760,7 @@ Both Anki's normal **Add** window and Incremento's persistent **Add Card** dock 
 
 Paste either alternating non-empty lines—question, answer, question, answer—or labeled `Q:` / `A:` blocks. Labeled blocks may contain multiline questions and answers. Click **Preview Cards** to see every proposed card before anything is created. You can edit questions and answers, delete unwanted rows, map question and answer text to any two visible note fields, and set each row's priority, Topic/Item/Other classification, and tags.
 
-The **Apply to all cards** controls copy one priority, classification, and tag set to every preview row; afterward, individual rows can still be adjusted. Tags may be separated with spaces, commas, or semicolons. Click **Extract Cards** only after the preview is ready. When the batch starts from an active Incremento extraction, its existing source metadata and lineage are retained; a standalone batch remains independent of any extraction open in another Add window.
+The **Apply to all cards** controls copy one priority, classification, and tag set to every preview row. Individual rows can still be adjusted. Tags may be separated with spaces, commas, or semicolons. Click **Extract Cards** after the preview is ready. A batch started during an Incremento extraction adds the source Topic to the Knowledge Tree if needed and places each generated card beneath it, including every card generated from a Cloze note. While reviewing one of those cards, choose **Incremento → Go To Parent In Knowledge Tree** to select its source. A standalone batch remains independent of any extraction open in another Add window.
 
 ### Extract Card from the current reviewer card
 
@@ -1739,6 +1818,8 @@ When recognition succeeds, **MathJax found** appears with editable LaTeX. Check 
 An **Extract composer** strip keeps the current source, priority, Topic/Item choice, tree-link choice, and batch action together. Non-empty extraction drafts autosave after edits under the active Anki profile. If Anki or the dock closes before the note is added, the next Add Card dock offers **Restore** or **Discard**. A successful add or explicit discard clears that saved draft.
 
 If you close an unfinished extract and confirm **Discard**, the Add Card dock closes with it and clears that draft's source context. The next extraction opens a fresh Add Card dock.
+
+Extracting selected text from a PDF or EPUB with `Cmd/Ctrl+1..4` or **Extract** marks the draft as a Topic, including in reference readers. Creating a card from an individual PDF highlight also defaults to Topic. To make the draft an Item, click **Item** before adding it.
 
 Each `Cmd/Ctrl+1..4` transfer refreshes Incremento-managed tags against the current source. When you move from one PDF or other source to another, source/topic tags that Incremento added and that no longer apply are removed, shared tags remain, and unrelated pre-existing tags are preserved. This cleanup also follows Anki's tags into the next blank Add note, because Anki normally carries tags forward after a note is added.
 
@@ -1804,7 +1885,7 @@ A folder synced by the Google Drive desktop app (or another cloud-sync app) can 
 
 Use **Search settings…** at the top of the **Language** tab to find a setting across all seven tabs. Type part of its name or open the dropdown to browse. Selecting a result opens its tab, scrolls to the setting, and highlights it for three seconds. Click **OK** when you are ready to save any edits.
 
-Choose **Incremento → Settings** to open seven tabs:
+Choose **Incremento → Settings** to open seven tabs. Each tab groups related controls under visible headings. The **Shortcuts** tab groups bindings by activity, including **Navigation**, **Documents**, and **Writing**.
 
 - **Language**: choose Automatic (follow Anki), English, Hrvatski, or 简体中文
 
@@ -1967,7 +2048,7 @@ Many menu actions have no default shortcut but can still be assigned here, inclu
 
 **Toggle Reviewer Buttons** also has no default key. Assign one here to collapse or restore Done, Postpone, and Extract together while reviewing; the saved individual choices return when the group is shown again.
 
-The shortcut editor flags conflicting assignments. A few defaults are shared across contexts. For example, `Cmd+K` / `Ctrl+K` inserts a link in the writing pane and opens the Command Palette from the main window. **Activity Center**, **Add Audio**, **Add Webpage as Document**, **Pin Reference**, and the backup tools can also be assigned a key.
+If a shortcut conflict blocks saving, **OK** opens the **Shortcuts** tab and shows the conflicting assignments. Default editor shortcuts take precedence when their editor has focus. For example, `Cmd+K` / `Ctrl+K` inserts a link in the writing pane and opens the Command Palette from the main window. **Activity Center**, **Add Audio**, **Add Webpage as Document**, **Pin Reference**, and the backup tools can also be assigned a key.
 
 Hover over Incremento buttons, tabs, and menu commands for help. Reader controls such as **Read to here**, reviewer choices such as **More / Same / Less**, and editor tools such as **T / I / P** describe what they do. When a control has a shortcut, the hint shows its current key binding. To turn these hints off, clear **Show button descriptions and shortcuts on hover** under **Incremento → Settings → Review**. The hints follow the add-on’s language choice.
 
@@ -1993,7 +2074,7 @@ Inside the quick-open dialog, use the buttons or their configured shortcuts. The
 
 ### Document Bookshelf
 
-Select one or more books and click **Quick Add Tags…** above the covers. Use **Cmd-click** on macOS (**Ctrl-click** on Windows/Linux) to select individual books, or **Shift-click** for a range. Pick tags from **Latest Used** at the top or search all Anki tags. To create a tag, type it and click **Add Typed**. **Apply** adds your choices to every selected PDF or EPUB and keeps each book's existing tags. The latest tags move to the front for your next use, and one Anki Undo reverses the batch.
+Select one or more books and click **Quick Edit Tags…** above the covers or right-click the selection and choose the same action. Use **Cmd-click** on macOS (**Ctrl-click** on Windows/Linux) to select individual books, or **Shift-click** for a range. A checked tag is on every selected book, and a dash means only some have it. Check a tag to add it to all selected books or clear it to remove it from all of them. Leave a dashed tag as it is to preserve each book's existing tags. Recently edited tags come first. Search for more Anki tags or type a new one and click **Add Typed**. **Apply** saves the edits in one Anki Undo step.
 
 To refresh document covers from Anki’s Browser, select the cards, right-click, and choose **Incremento → Regenerate PDF Covers** or **Regenerate EPUB Covers**. The command uses the rows selected when you opened the menu and regenerates each matching document’s cover once, even if you selected several cards for the same note.
 

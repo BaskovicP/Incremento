@@ -1088,6 +1088,10 @@ msgstr[1] "…and {count} more due cards."
 msgid "reader_copy_link_to_place"
 msgstr "Copy Link to This Place"
 
+#. Copy the entire saved highlight from the reader context menu
+msgid "reader_copy_highlight_text"
+msgstr "Copy all of the highlighted text"
+
 #. EPUB reader message: earlier sections
 msgid "reader_earlier_sections"
 msgstr "earlier sections"
@@ -5440,3 +5444,24 @@ msgstr "Text color"
 #. Annotation note editor toolbar.
 msgid "reader_note_math"
 msgstr "Insert inline math (MathJax)"
+
+msgid "reader_library_quick_edit_tags"
+msgstr "Quick Edit Tags…"
+
+msgid "reader_library_edit_tags_hint"
+msgstr "Check a tag to add it to all selected books or clear it to remove it. A dash means only some have the tag. Recently edited tags appear first."
+
+msgid "workspace_new_tab"
+msgstr "New tab"
+
+msgid "workspace_choose_tab_content"
+msgstr "Choose a PDF, EPUB, or writing card to open"
+
+msgid "workspace_open_in_new_tab"
+msgstr "Open in new tab"
+
+msgid "workspace_open_in_bookshelf"
+msgstr "Open in Bookshelf"
+
+msgid "workspace_open_in_new_tabs"
+msgstr "Open in new tabs"

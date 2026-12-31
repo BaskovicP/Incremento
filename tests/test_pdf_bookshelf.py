@@ -457,7 +457,7 @@ def test_bookshelf_reference_choice_accepts_dialog_with_a_distinct_open_mode(mon
     assert accepted == [True]
 
 
-@pytest.mark.parametrize("mode", ["preview", "beside", "window", "main", "queue", "queue-epub", "queue-error"])
+@pytest.mark.parametrize("mode", ["preview", "beside", "window", "main", "tabs", "queue", "queue-epub", "queue-error"])
 @pytest.mark.parametrize('stale_callback', [None, 'success', 'failure'])
 def test_bookshelf_root_opens_reference_only_after_modal_picker_exits(monkeypatch, mode, stale_callback):
     import ast
@@ -476,6 +476,7 @@ def test_bookshelf_root_opens_reference_only_after_modal_picker_exits(monkeypatc
         selected_card_id = 8
         selected_card_type = "EPUB" if mode == "queue-epub" else "PDF"
         reference_mode = "queue" if mode.startswith("queue") else mode
+        tab_cards = (("PDF", 8), ("EPUB", 9))
         open_card_to_study = True
         preserve_history = False
         def __init__(self, *args, **kwargs): pass
@@ -497,6 +498,7 @@ def test_bookshelf_root_opens_reference_only_after_modal_picker_exits(monkeypatc
         _last_opened_document_cid=7, _DocumentBookshelfDialog=Dialog, _t=lambda key, **kw: key,
         _refresh_reading_queue_controls=lambda: None,
         _open_pdf_card=open_pdf,
+        _open_workspace_cards=lambda cards, **kw: calls.append(("tabs", cards, kw["source"])),
         _open_epub_card=lambda cid, **kw: calls.append(("epub", cid, kw)),
         addPdfFunction=lambda: calls.append("import pdf"),
         addEpubFunction=lambda: calls.append("import epub"),
@@ -516,6 +518,8 @@ def test_bookshelf_root_opens_reference_only_after_modal_picker_exits(monkeypatc
         "modal exited", ((8,), {"beside": mode == 'beside', "owner": "primary"})]
     if mode == 'window':
         expected = ['modal exited', ((8,), {'new_window': True, 'owner': 'primary'})]
+    elif mode == 'tabs':
+        expected = ['modal exited', ('tabs', (('PDF', 8), ('EPUB', 9)), None)]
     elif mode == 'queue':
         expected = ['modal exited', ('primary replaced', 8, {'preserve_history': False,
                     'reading_queue': True}), ('advanced queue', 8)]
@@ -1675,6 +1679,8 @@ def bookshelf_reveal_menu(monkeypatch, tmp_path):
                 viewport=lambda: SimpleNamespace(mapToGlobal=lambda position: position),
             ),
             _duplicates_for_entry=lambda _entry: (),
+            _edit_tags_button=SimpleNamespace(isEnabled=lambda: True),
+            _edit_selected_tags=lambda *_args: None,
             _confirm_delete_entries=lambda *_args: pytest.fail("Reveal must not delete a book"),
             _reveal_entry=lambda target: pdf_bookshelf._DocumentBookshelfDialog._reveal_entry(dialog, target),
         )

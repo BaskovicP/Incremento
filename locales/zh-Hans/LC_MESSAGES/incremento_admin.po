@@ -821,3 +821,18 @@ msgstr "已用时：{seconds} 秒"
 
 msgid "hover_timer_preset"
 msgstr "将专注计时器设为 {minutes} 分钟"
+
+msgid "admin_reading_timer_elapsed"
+msgstr "阅读 {reading}"
+
+msgid "admin_reading_timer_reminder"
+msgstr "有效阅读已达到设定的 {minutes} 分钟。"
+
+msgid "admin_card_timer_reminder"
+msgstr "这张卡片的学习时间已达到提醒阈值（{seconds} 秒）。"
+
+msgid "admin_card_timer_reset"
+msgstr "归零"
+
+msgid "admin_card_timer_snooze"
+msgstr "延后 {minutes} 分钟"

@@ -1,4 +1,4 @@
-"""Exercise session tag entry with real Qt widgets, without opening Anki."""
+"""Exercise session setup with real Qt widgets, without opening Anki."""
 
 import os
 from pathlib import Path
@@ -364,3 +364,137 @@ def test_table_live_preview_and_session_share_counts_and_card_ids():
         capture_output=True, text=True, timeout=60, check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_session_question_mark_opens_topic_help_without_changing_setup():
+    script = dedent(
+        """
+        import sys
+        from types import SimpleNamespace
+        from aqt.qt import QApplication, QDialog, QLabel, QListWidget, QPushButton, QTextBrowser
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtTest import QTest
+
+        sys.path[:0] = ['backend', 'frontend']
+        import learn_dialog as learn
+        from backend.i18n import Translator
+
+        app = QApplication([])
+        learn.t = Translator('en').t
+        learn.mw = SimpleNamespace(
+            addonManager=object(), col=SimpleNamespace(tags=SimpleNamespace(all=lambda: [])),
+        )
+        learn._run_session_preview_query = lambda **_kwargs: None
+        learn.load_addon_config = lambda *_args: {'dialog': {'setup_mode': 'basic'}}
+        dialog = learn.SchedulerConfigDialog()
+        dialog.show()
+
+        def visible_questions():
+            return [button for button in dialog.findChildren(QPushButton)
+                    if button.text() == '?' and button.isVisible()]
+
+        setup_help = next(button for button in visible_questions()
+                          if button.accessibleName() == learn.t('session_setup_view_accessible'))
+        assert learn.t('session_basic_intro') not in [
+            label.text() for label in dialog.findChildren(QLabel) if label.isVisible()
+        ]
+        original = dialog.to_config()
+        setup_help.setFocus()
+        QTest.keyClick(setup_help, Qt.Key.Key_Space)
+        help_dialog = next(child for child in dialog.findChildren(QDialog) if child.isVisible())
+        topics = help_dialog.findChild(QListWidget)
+        detail = help_dialog.findChild(QTextBrowser)
+        assert detail.toPlainText() == learn.t('session_basic_intro')
+        QTest.keyClick(topics, Qt.Key.Key_Down)
+        assert detail.toPlainText() == learn.t('session_intro')
+        QTest.keyClick(help_dialog, Qt.Key.Key_Escape)
+        assert not help_dialog.isVisible()
+        assert dialog.isVisible()
+        assert dialog.to_config() == original
+
+        dialog._advanced_mode_button.click()
+        quotas = next(button for button in visible_questions()
+                      if button.accessibleName() == learn.t('session_tag_quotas'))
+        assert learn.t('session_tag_quotas_summary') not in [
+            label.text() for label in dialog.findChildren(QLabel) if label.isVisible()
+        ]
+        quotas.click()
+        help_dialog = next(child for child in dialog.findChildren(QDialog) if child.isVisible())
+        assert help_dialog.findChild(QTextBrowser).toPlainText() == learn.t('session_tag_quotas_help')
+        dialog.close()
+        """
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=Path(__file__).resolve().parents[1],
+        env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_session_help_button_draws_themed_circle_and_focus_ring():
+    script = dedent(
+        """
+        import sys
+        from aqt.qt import QApplication, QColor, QDialog, QPalette, QPushButton, QVBoxLayout
+
+        sys.path[:0] = ['backend', 'frontend']
+        import learn_dialog as learn
+
+        app = QApplication([])
+        app.setStyle('Fusion')
+        dialog = QDialog()
+        layout = QVBoxLayout(dialog)
+        button = learn._session_help_button(dialog, 'Session help', 'Explanation')
+        other_button = QPushButton('Other', dialog)
+        layout.addWidget(button)
+        layout.addWidget(other_button)
+        dialog.show()
+
+        def rendered_pixels():
+            image = dialog.grab().toImage()
+            scale = image.devicePixelRatio()
+            rect = button.geometry()
+            return [[image.pixelColor(round((rect.x() + x) * scale), round((rect.y() + y) * scale))
+                     for x in range(rect.width())] for y in range(rect.height())]
+
+        for background, ink in (('#ffffff', '#202020'), ('#202020', '#ffffff')):
+            background, ink, accent = QColor(background), QColor(ink), QColor('#487cdb')
+            palette = app.palette()
+            palette.setColor(QPalette.ColorRole.Window, background)
+            palette.setColor(QPalette.ColorRole.WindowText, ink)
+            palette.setColor(QPalette.ColorRole.Highlight, accent)
+            app.setPalette(palette)
+            other_button.setFocus()
+            app.processEvents()
+            pixels = rendered_pixels()
+            size = len(pixels)
+            assert size == len(pixels[0])
+            assert pixels[0][0] == pixels[-1][-1] == background, 'The corners should be transparent'
+            assert pixels[size // 2][5] == ink, 'The circle should use the theme foreground'
+            assert any(abs(color.red() - background.red()) < 50
+                       for row in pixels[6:-6] for color in row[6:-6]), (
+                'The question mark should use the theme background for contrast'
+            )
+            button.setFocus()
+            app.processEvents()
+            assert button.hasFocus()
+            assert accent in [color for row in rendered_pixels() for color in row], (
+                'Keyboard focus should draw a visible ring in the theme accent'
+            )
+        """
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=Path(__file__).resolve().parents[1],
+        env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr

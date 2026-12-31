@@ -115,6 +115,55 @@ def test_learning_results_empty_day_has_no_invented_recall_rate():
     assert _mod.learning_outcome_display(None) is None
 
 
+def test_refresh_hides_previous_dashboard_before_deferred_deletion():
+    script = dedent(r'''
+        import os
+        import sys
+        import types
+        package = types.ModuleType("incremento")
+        package.__path__ = [os.getcwd()]
+        sys.modules["incremento"] = package
+        from aqt.qt import QApplication
+        from incremento.frontend import stats_dialog
+        app = QApplication([])
+        stats_dialog._active_profile = lambda: "Synthetic"
+        stats_dialog._effective_date = lambda _: "2026-10-13"
+        stats_dialog.load_stats = lambda *_: {}
+        stats_dialog.load_daily_history = lambda *_, **__: []
+        stats_dialog.load_media_activity = lambda *_, **__: {}
+        stats_dialog.get_statistics_goals = lambda *_: {}
+        stats_dialog.mw = types.SimpleNamespace(col=None)
+        pending = []
+        stats_dialog.request_daily_learning_outcomes = lambda *args, **kwargs: pending.append(args[3])
+        stats_dialog.request_learning_outcome_history = lambda *args, **kwargs: None
+        stats_dialog.request_period_tag_breakdown = lambda *args, **kwargs: None
+        window = stats_dialog.StatsDialog("/unused-synthetic")
+
+        # A collection result can arrive before the first show or while the
+        # dialog is visible. Neither path should paint the retired dashboard.
+        pending[-1]({"cards": 1})
+        window.show()
+
+        def visible_dashboards():
+            return [panel for panel in window.findChildren(stats_dialog.ProgressDashboard)
+                    if panel.isVisible()]
+        assert len(visible_dashboards()) == 1
+        today = visible_dashboards()[0]
+        seven = next(button for button in window._scope_group.buttons() if button.property("scope_key") == "7d")
+        seven.click()
+        assert not today.isVisible()
+        app.processEvents()
+        assert len(visible_dashboards()) == 1
+        window.close()
+        ''')
+    result = subprocess.run(
+        [sys.executable, "-c", script], cwd=_ADDON_ROOT,
+        env={**os.environ, "QT_QPA_PLATFORM": "offscreen"}, capture_output=True,
+        text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_today_panel_renders_backfilled_anki_answers_in_each_language(tmp_path):
     script = dedent(r'''
         import os
@@ -513,6 +562,64 @@ def test_ordered_mode_items_includes_unknown_modes_without_crashing():
         ("Priority", 1.0),
         ("Custom Mode", 2.0),
     ]
+
+
+def test_longer_statistics_scopes_show_range_totals_and_topic_item_pies():
+    script = dedent(r'''
+        import os
+        import sys
+        import types
+        from datetime import date, timedelta
+        package = types.ModuleType("incremento")
+        package.__path__ = [os.getcwd()]
+        sys.modules["incremento"] = package
+        from aqt.qt import QApplication, QCoreApplication, QEvent, QLabel
+        from incremento.backend.i18n import initialize_language, t
+        from incremento.frontend import stats_dialog
+        app = QApplication([])
+        initialize_language("en")
+        stats_dialog._active_profile = lambda: "Synthetic"
+        stats_dialog._effective_date = lambda _: "2026-10-13"
+        stats_dialog.load_stats = lambda *_: {}
+        stats_dialog.get_statistics_goals = lambda *_: {}
+        stats_dialog.mw = types.SimpleNamespace(col=None)
+        stats_dialog.request_daily_learning_outcomes = lambda *args, **kwargs: None
+        stats_dialog.request_learning_outcome_history = lambda *args, **kwargs: None
+        history = [
+            {"date": (date(2026, 10, 13) - timedelta(days=364 - index)).isoformat(),
+             "counts": {"type": {"topics": 1, "items": 2}, "tags": {}, "mode": {}},
+             "seconds": {"type": {"items": 30}, "tags": {}}}
+            for index in range(365)
+        ]
+        stats_dialog.load_daily_history = lambda *_, **__: history
+        pending = []
+        stats_dialog.request_period_tag_breakdown = lambda *args, **kwargs: pending.append(args[3:])
+        window = stats_dialog.StatsDialog("/unused-synthetic")
+        for days in (7, 30, 365):
+            next(button for button in window._scope_group.buttons()
+                 if button.property("scope_key") == f"{days}d").click()
+            assert pending[-1][0] == days
+            pending[-1][1]({"counts": {"topics": {"history": days}, "items": {"words": days * 2}}})
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            pies = window.findChildren(stats_dialog._PieChart)
+            assert [pie._total for pie in pies] == [days, days * 2]
+            heading = next(label for label in window.findChildren(QLabel)
+                           if label.text() == t("stats_card_type_distribution"))
+            chart = heading.parentWidget().findChild(stats_dialog._BarChart)
+            assert f"Topics: {days}" in chart.accessibleDescription()
+            assert f"Items: {days * 2}" in chart.accessibleDescription()
+        next(button for button in window._scope_group.buttons() if button.property("scope_key") == "7d").click()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        assert len(pending) == 3
+        assert [pie._total for pie in window.findChildren(stats_dialog._PieChart)] == [7, 14]
+        window.close()
+        ''')
+    result = subprocess.run(
+        [sys.executable, "-c", script], cwd=_ADDON_ROOT,
+        env={**os.environ, "QT_QPA_PLATFORM": "offscreen"}, capture_output=True,
+        text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def _history_fixture():

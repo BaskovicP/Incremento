@@ -522,6 +522,38 @@ def _settings_search_targets(layout, section="", field_label=""):
                 yield from _settings_search_targets(nested, section, label)
 
 
+def _settings_section(parent: QVBoxLayout, title: str) -> QVBoxLayout:
+    section = QFrame()
+    section.setObjectName("settingsSection")
+    section.setAccessibleName(title)
+    section.setStyleSheet(
+        "QFrame#settingsSection { border: 1px solid palette(mid); border-radius: 6px; }"
+        "QLabel#settingsSectionHeading {"
+        "  background-color: palette(alternate-base); color: palette(text);"
+        "  border-bottom: 1px solid palette(mid);"
+        "  border-top-left-radius: 5px; border-top-right-radius: 5px;"
+        "  font-weight: bold; padding: 8px 12px;"
+        "}"
+    )
+
+    layout = QVBoxLayout(section)
+    layout.setContentsMargins(1, 1, 1, 1)
+    layout.setSpacing(0)
+    heading = QLabel(title)
+    heading.setTextFormat(Qt.TextFormat.PlainText)
+    heading.setObjectName("settingsSectionHeading")
+    heading.setWordWrap(True)
+    heading.setProperty("settingsSearchHeading", title)
+    layout.addWidget(heading)
+
+    body = QVBoxLayout()
+    body.setContentsMargins(12, 10, 12, 12)
+    body.setSpacing(8)
+    layout.addLayout(body)
+    parent.addWidget(section)
+    return body
+
+
 class IncrementoSettingsDialog(QDialog):
     def __init__(
         self,
@@ -570,6 +602,9 @@ class IncrementoSettingsDialog(QDialog):
         current_auto_timer_tags: list[str] | str | None = None,
         current_auto_timer_minutes: int = 30,
         current_timer_completion_beep: bool = True,
+        current_reading_reminder_minutes: int = 0,
+        current_card_reminder_seconds: int = 0,
+        current_card_reminder_note_types: list[str] | None = None,
         current_topic_card_types: dict[str, bool] | None = None,
         current_topic_card_tags: list[str] | str | None = None,
         current_default_topic_a_factor: float = 3.5,
@@ -606,7 +641,7 @@ class IncrementoSettingsDialog(QDialog):
         current_learning_leech_tag: str = DEFAULT_LEARNING_LEECH_TAG,
         current_day_end_time: str = "04:00",
         current_pdf_citation_page_numbering: str = "printed",
-        current_study_workspace_enabled: bool = True,
+        current_study_workspace_enabled: bool = False,
         current_bookshelf_caption_fields=None,
         current_workspace_restore_last_session: bool = True,
     ):
@@ -626,10 +661,11 @@ class IncrementoSettingsDialog(QDialog):
 
         language_tab = QWidget()
         language_layout = QVBoxLayout(language_tab)
-        language_label = QLabel(t("settings_language_label"))
+        language_layout.setContentsMargins(12, 12, 12, 12)
+        language_layout.setSpacing(14)
+        interface_layout = _settings_section(language_layout, t("settings_language_label").rstrip(":："))
         self._language_combo = QComboBox()
         self._language_combo.setAccessibleName(t("settings_language_label"))
-        language_label.setBuddy(self._language_combo)
         self._language_combo.addItem(t("settings_language_auto"), "auto")
         for code, label in LANGUAGES:
             self._language_combo.addItem(label, code)
@@ -638,11 +674,10 @@ class IncrementoSettingsDialog(QDialog):
             if self._language_combo.itemData(index) == selected_language:
                 self._language_combo.setCurrentIndex(index)
                 break
-        language_layout.addWidget(language_label)
-        language_layout.addWidget(self._language_combo)
+        interface_layout.addWidget(self._language_combo)
         self._language_restart_hint = QLabel(t("settings_language_restart"))
         self._language_restart_hint.setWordWrap(True)
-        language_layout.addWidget(self._language_restart_hint)
+        interface_layout.addWidget(self._language_restart_hint)
         self._language_pack_controls = None
         if language_pack_context is not None:
             from .language_pack_settings import LanguagePackControls
@@ -650,7 +685,7 @@ class IncrementoSettingsDialog(QDialog):
                 self._language_combo, *language_pack_context, parent=language_tab,
             )
             self._language_pack_controls.select_choice(selected_language)
-            language_layout.addWidget(self._language_pack_controls)
+            interface_layout.addWidget(self._language_pack_controls)
         language_layout.addStretch(1)
 
         def _scrollable_tab(content: QWidget) -> QScrollArea:
@@ -662,25 +697,11 @@ class IncrementoSettingsDialog(QDialog):
 
         tabs.addTab(_scrollable_tab(language_tab), t("settings_language_tab"))
 
-        def _section_title(text: str) -> QLabel:
-            lbl = QLabel(f"<b>{text}</b>")
-            lbl.setWordWrap(True)
-            lbl.setProperty("settingsSearchHeading", text)
-            return lbl
-
-        _subsection_title = _section_title
-
         def _section_form() -> QFormLayout:
             form = QFormLayout()
             form.setHorizontalSpacing(16)
             form.setVerticalSpacing(8)
             return form
-
-        def _section_body() -> QVBoxLayout:
-            layout = QVBoxLayout()
-            layout.setContentsMargins(12, 0, 0, 0)
-            layout.setSpacing(8)
-            return layout
 
         def _note_label(text: str) -> QLabel:
             lbl = QLabel(text)
@@ -723,7 +744,8 @@ class IncrementoSettingsDialog(QDialog):
 
         extraction_tab = QWidget()
         extraction_layout = QVBoxLayout(extraction_tab)
-        extraction_layout.setSpacing(8)
+        extraction_layout.setContentsMargins(12, 12, 12, 12)
+        extraction_layout.setSpacing(14)
 
         extraction_hint = QLabel(
             t('settings_choose_how_extracted_content_opens_by_default_how_its')
@@ -731,10 +753,10 @@ class IncrementoSettingsDialog(QDialog):
         extraction_hint.setWordWrap(True)
         extraction_layout.addWidget(extraction_hint)
 
-        extraction_layout.addWidget(_section_title(t("settings_math_local_title")))
-        extraction_layout.addWidget(_note_label(t("settings_math_local_help")))
+        math_layout = _settings_section(extraction_layout, t('settings_math_local_title'))
+        math_layout.addWidget(_note_label(t("settings_math_local_help")))
 
-        extraction_layout.addWidget(_section_title(t('settings_card_creation')))
+        card_creation_layout = _settings_section(extraction_layout, t('settings_card_creation'))
 
         extraction_form = _section_form()
 
@@ -824,11 +846,15 @@ class IncrementoSettingsDialog(QDialog):
         self._extract_copy_source_tags_cb.setChecked(bool(current_extract_copy_source_tags))
         extraction_form.addRow("", self._extract_copy_source_tags_cb)
 
+        card_creation_layout.addLayout(extraction_form)
+
+        annotation_layout = _settings_section(extraction_layout, t('reader_annotation_capture'))
+        annotation_form = _section_form()
         self._extract_highlight_when_extracting_cb = QCheckBox(t('settings_highlight_when_extracting'))
         self._extract_highlight_when_extracting_cb.setChecked(
             bool(current_extract_highlight_when_extracting)
         )
-        extraction_form.addRow("", self._extract_highlight_when_extracting_cb)
+        annotation_form.addRow("", self._extract_highlight_when_extracting_cb)
 
         try:
             initial_color = normalize_highlight_color(current_reader_default_highlight_color)
@@ -848,7 +874,7 @@ class IncrementoSettingsDialog(QDialog):
         color_button.setEnabled(language_pack_context is not None)
         color_button.clicked.connect(self._choose_reader_default_highlight_color)
         color_row.addWidget(color_button)
-        extraction_form.addRow(
+        annotation_form.addRow(
             _label_with_info(t('reader_default_annotation_color'), t('reader_default_annotation_color_help')),
             color_row,
         )
@@ -859,7 +885,7 @@ class IncrementoSettingsDialog(QDialog):
         self._pdf_show_highlight_delete_buttons_cb.setChecked(
             bool(current_pdf_show_highlight_delete_buttons)
         )
-        extraction_form.addRow("", self._pdf_show_highlight_delete_buttons_cb)
+        annotation_form.addRow("", self._pdf_show_highlight_delete_buttons_cb)
 
         self._pdf_highlight_extract_field_spin = QSpinBox()
         self._pdf_highlight_extract_field_spin.setRange(1, 20)
@@ -868,7 +894,7 @@ class IncrementoSettingsDialog(QDialog):
         except Exception:
             highlight_field = 1
         self._pdf_highlight_extract_field_spin.setValue(max(1, min(20, highlight_field)))
-        extraction_form.addRow(
+        annotation_form.addRow(
             _label_with_info(
                 t('settings_pdf_highlight_card_target_field'),
                 t('settings_when_you_create_a_card_from_a_pdf_highlight'),
@@ -882,15 +908,16 @@ class IncrementoSettingsDialog(QDialog):
         self._pdf_snapshot_auto_field_enabled_cb.setChecked(
             bool(current_pdf_snapshot_auto_field_enabled)
         )
-        extraction_form.addRow("", self._pdf_snapshot_auto_field_enabled_cb)
+        annotation_form.addRow("", self._pdf_snapshot_auto_field_enabled_cb)
 
-        extraction_layout.addLayout(extraction_form)
-        extraction_layout.addWidget(_subsection_title(t('settings_saved_provenance')))
+        annotation_layout.addLayout(annotation_form)
+
+        provenance_layout = _settings_section(extraction_layout, t('settings_saved_provenance'))
 
         provenance_hint = _note_label(
             t('settings_these_links_are_stored_in_dedicated_incremento_metadata_fields')
         )
-        extraction_layout.addWidget(provenance_hint)
+        provenance_layout.addWidget(provenance_hint)
 
         provenance_form = _section_form()
 
@@ -925,7 +952,7 @@ class IncrementoSettingsDialog(QDialog):
         self._pdf_link_hover_preview_enabled_cb.setChecked(
             bool(current_pdf_link_hover_preview_enabled)
         )
-        provenance_form.addRow("", self._pdf_link_hover_preview_enabled_cb)
+        provenance_form.addRow(self._pdf_link_hover_preview_enabled_cb)
 
         self._pdf_citation_page_numbering_combo = QComboBox()
         for mode, label in (
@@ -967,37 +994,177 @@ class IncrementoSettingsDialog(QDialog):
         self._extract_parent_links_cb.setChecked(source_link_cfg["parent"])
         provenance_form.addRow("", self._extract_parent_links_cb)
 
-        extraction_layout.addLayout(provenance_form)
+        provenance_layout.addLayout(provenance_form)
         extraction_layout.addStretch(1)
         tabs.addTab(_scrollable_tab(extraction_tab), t('settings_extraction'))
 
         review_tab = QWidget()
         review_layout = QVBoxLayout(review_tab)
-        review_layout.setSpacing(8)
+        review_layout.setContentsMargins(12, 12, 12, 12)
+        review_layout.setSpacing(14)
 
-        review_hint = QLabel(
-            t('settings_review_settings_control_how_priority_numbers_are_interpreted_which')
+        timer_layout = _settings_section(review_layout, t('settings_focus_timer'))
+        timer_hint = QLabel(
+            t('settings_automatically_start_the_focus_timer_when_a_matching_card')
         )
-        review_hint.setWordWrap(True)
-        review_layout.addWidget(review_hint)
+        timer_hint.setWordWrap(True)
+        timer_layout.addWidget(timer_hint)
 
-        review_layout.addWidget(_section_title(t('settings_review_flow')))
+        timer_form = _section_form()
+        self._auto_timer_enabled_cb = QCheckBox(
+            t('settings_automatically_start_focus_timer_on_matching_cards')
+        )
+        self._auto_timer_enabled_cb.setChecked(bool(current_auto_timer_enabled))
+        timer_form.addRow(self._auto_timer_enabled_cb)
 
+        self._timer_completion_beep_cb = QCheckBox(
+            t('settings_play_a_beep_when_the_focus_timer_finishes')
+        )
+        self._timer_completion_beep_cb.setChecked(bool(current_timer_completion_beep))
+        timer_form.addRow(self._timer_completion_beep_cb)
+
+        timer_types = {
+            "pdf": True,
+            "epub": True,
+            "video": False,
+            "web": False,
+            "writing": False,
+            "local_file": False,
+        }
+        if isinstance(current_auto_timer_card_types, dict):
+            for key in timer_types:
+                if key in current_auto_timer_card_types:
+                    timer_types[key] = bool(current_auto_timer_card_types.get(key))
+
+        timer_types_wrap = QWidget()
+        timer_types_layout = QGridLayout(timer_types_wrap)
+        timer_types_layout.setContentsMargins(0, 0, 0, 0)
+        timer_types_layout.setVerticalSpacing(4)
+        timer_types_layout.setHorizontalSpacing(16)
+        timer_types_layout.setColumnStretch(2, 1)
+
+        self._auto_timer_pdf_cb = QCheckBox("PDF")
+        self._auto_timer_pdf_cb.setChecked(timer_types["pdf"])
+        timer_types_layout.addWidget(self._auto_timer_pdf_cb, 0, 0)
+
+        self._auto_timer_epub_cb = QCheckBox("EPUB")
+        self._auto_timer_epub_cb.setChecked(timer_types["epub"])
+        timer_types_layout.addWidget(self._auto_timer_epub_cb, 0, 1)
+
+        self._auto_timer_video_cb = QCheckBox(t('settings_video'))
+        self._auto_timer_video_cb.setChecked(timer_types["video"])
+        timer_types_layout.addWidget(self._auto_timer_video_cb, 1, 0)
+
+        self._auto_timer_web_cb = QCheckBox(t('settings_web'))
+        self._auto_timer_web_cb.setChecked(timer_types["web"])
+        timer_types_layout.addWidget(self._auto_timer_web_cb, 1, 1)
+
+        self._auto_timer_writing_cb = QCheckBox(t('settings_writing'))
+        self._auto_timer_writing_cb.setChecked(timer_types["writing"])
+        timer_types_layout.addWidget(self._auto_timer_writing_cb, 2, 0)
+
+        self._auto_timer_local_file_cb = QCheckBox(t('settings_local_file'))
+        self._auto_timer_local_file_cb.setChecked(timer_types["local_file"])
+        timer_types_layout.addWidget(self._auto_timer_local_file_cb, 2, 1)
+
+        timer_form.addRow(t("settings_card_types"), timer_types_wrap)
+
+        self._auto_timer_tags_edit = QLineEdit()
+        self._auto_timer_tags_edit.setPlaceholderText("tag1, tag2")
+        self._auto_timer_tags_edit.setText(_tag_list_text(current_auto_timer_tags))
+        timer_form.addRow(
+            _label_with_info(
+                t('settings_tags'),
+                t('settings_optional_extra_filter_if_you_fill_this_in_the'),
+            ),
+            self._auto_timer_tags_edit,
+        )
+
+        self._auto_timer_minutes_spin = QSpinBox()
+        self._auto_timer_minutes_spin.setRange(1, 1440)
+        try:
+            auto_timer_minutes = int(current_auto_timer_minutes)
+        except Exception:
+            auto_timer_minutes = 30
+        self._auto_timer_minutes_spin.setValue(max(1, min(1440, auto_timer_minutes)))
+        self._auto_timer_minutes_spin.setSuffix(t('settings_min'))
+        timer_form.addRow(
+            _label_with_info(
+                t('settings_auto_start_duration'),
+                t('settings_when_incremento_automatically_starts_the_focus_timer_for_a'),
+            ),
+            self._auto_timer_minutes_spin,
+        )
+
+        def _sync_auto_timer_widgets() -> None:
+            enabled = bool(self._auto_timer_enabled_cb.isChecked())
+            for widget in (
+                self._auto_timer_pdf_cb,
+                self._auto_timer_epub_cb,
+                self._auto_timer_video_cb,
+                self._auto_timer_web_cb,
+                self._auto_timer_writing_cb,
+                self._auto_timer_local_file_cb,
+                self._auto_timer_tags_edit,
+                self._auto_timer_minutes_spin,
+            ):
+                widget.setEnabled(enabled)
+
+        self._auto_timer_enabled_cb.toggled.connect(
+            lambda _checked: _sync_auto_timer_widgets()
+        )
+        _sync_auto_timer_widgets()
+        timer_layout.addLayout(timer_form)
+
+        reading_layout = _settings_section(review_layout, t("settings_reading_timer"))
+        reading_form = _section_form()
+        self._reading_reminder_minutes_spin = QSpinBox()
+        self._reading_reminder_minutes_spin.setRange(0, 1440)
+        self._reading_reminder_minutes_spin.setSpecialValueText(t("settings_reading_reminder_off"))
+        self._reading_reminder_minutes_spin.setSuffix(t("settings_min"))
+        self._reading_reminder_minutes_spin.setValue(current_reading_reminder_minutes)
+        reading_form.addRow(t("settings_reading_reminder_interval"), self._reading_reminder_minutes_spin)
+        reading_layout.addLayout(reading_form)
+
+        card_timer_layout = _settings_section(review_layout, t("settings_card_timer"))
+        card_timer_form = _section_form()
+        self._card_reminder_minutes_spin = QDoubleSpinBox()
+        self._card_reminder_minutes_spin.setDecimals(2)
+        self._card_reminder_minutes_spin.setRange(0, 60)
+        self._card_reminder_minutes_spin.setSingleStep(1)
+        self._card_reminder_minutes_spin.setSpecialValueText(t("settings_reading_reminder_off"))
+        self._card_reminder_minutes_spin.setValue(current_card_reminder_seconds / 60)
+        card_timer_form.addRow(t("settings_card_reminder_minutes"), self._card_reminder_minutes_spin)
+        note_types = QWidget()
+        note_types_layout = QVBoxLayout(note_types)
+        note_types_layout.setContentsMargins(0, 0, 0, 0)
+        selected_note_types = set(current_card_reminder_note_types or [])
+        self._card_reminder_note_type_boxes = {}
+        for name in sorted(set(note_type_names or []) | selected_note_types, key=str.casefold):
+            checkbox = QCheckBox(name.replace("&", "&&"))
+            checkbox.setChecked(name in selected_note_types)
+            note_types_layout.addWidget(checkbox)
+            self._card_reminder_note_type_boxes[name] = checkbox
+        card_timer_form.addRow(t("settings_card_reminder_note_types"), note_types)
+        card_timer_layout.addLayout(card_timer_form)
+
+        workspace_layout = _settings_section(review_layout, t('workspace_title'))
         self._study_workspace_enabled_cb = QCheckBox(t('settings_study_workspace_enabled'))
         self._study_workspace_enabled_cb.setChecked(configured_study_workspace_enabled(
             {'study_workspace_enabled': current_study_workspace_enabled}))
         self._study_workspace_enabled_cb.setAccessibleName(t('settings_study_workspace_enabled'))
         self._study_workspace_enabled_cb.setAccessibleDescription(t('settings_study_workspace_hint'))
         self._study_workspace_enabled_cb.setToolTip(t('settings_study_workspace_hint'))
-        review_layout.addWidget(self._study_workspace_enabled_cb)
+        workspace_layout.addWidget(self._study_workspace_enabled_cb)
         study_workspace_hint = QLabel(t('settings_study_workspace_hint'))
         study_workspace_hint.setWordWrap(True)
-        review_layout.addWidget(study_workspace_hint)
+        workspace_layout.addWidget(study_workspace_hint)
         self._restore_tabs_cb = QCheckBox(t('workspace_restore_on_startup'))
         self._restore_tabs_cb.setChecked(current_workspace_restore_last_session is not False)
         self._restore_tabs_cb.setAccessibleName(t('workspace_restore_on_startup'))
-        review_layout.addWidget(self._restore_tabs_cb)
+        workspace_layout.addWidget(self._restore_tabs_cb)
 
+        priority_layout = _settings_section(review_layout, t('imports_table_priority'))
         review_priority_form = _section_form()
 
         priority_direction_wrap = QWidget()
@@ -1037,7 +1204,7 @@ class IncrementoSettingsDialog(QDialog):
         self._show_priority_dialog_after_answer_cb.setChecked(
             bool(current_show_priority_dialog_after_answer)
         )
-        review_priority_form.addRow("", self._show_priority_dialog_after_answer_cb)
+        review_priority_form.addRow(self._show_priority_dialog_after_answer_cb)
 
         badge_types = current_reviewer_priority_badge_card_types or {}
         badge_visibility = QWidget()
@@ -1062,9 +1229,9 @@ class IncrementoSettingsDialog(QDialog):
             badge_visibility,
         )
 
-        review_layout.addLayout(review_priority_form)
+        priority_layout.addLayout(review_priority_form)
 
-        review_layout.addWidget(_subsection_title(t("settings_learning_leech")))
+        leech_layout = _settings_section(review_layout, t('settings_learning_leech'))
         leech_form = _section_form()
         enabled, threshold, tag = configured_learning_leech({
             "learning_leech_enabled": current_learning_leech_enabled,
@@ -1099,10 +1266,9 @@ class IncrementoSettingsDialog(QDialog):
 
         self._learning_leech_enabled_cb.toggled.connect(_sync_learning_leech_widgets)
         _sync_learning_leech_widgets()
-        review_layout.addLayout(leech_form)
+        leech_layout.addLayout(leech_form)
 
-        review_layout.addWidget(_subsection_title(t('settings_reviewer_controls')))
-        reviewer_controls_layout = _section_body()
+        reviewer_controls_layout = _settings_section(review_layout, t('settings_reviewer_controls'))
 
         button_visibility = configured_reviewer_button_visibility(
             {"reviewer_button_visibility": current_reviewer_button_visibility}
@@ -1158,31 +1324,24 @@ class IncrementoSettingsDialog(QDialog):
         self._reviewer_parent_context_cb.setToolTip(t('settings_show_parent_context_icon_hint'))
         reviewer_controls_layout.addWidget(self._reviewer_parent_context_cb)
 
-        self._remember_browser_card_scroll_cb = QCheckBox(
-            t('settings_remember_scrolling_position_in_browser_cards')
-        )
-        self._remember_browser_card_scroll_cb.setChecked(
-            bool(current_remember_browser_card_scroll)
-        )
-        reviewer_controls_layout.addWidget(self._remember_browser_card_scroll_cb)
-
+        documents_layout = _settings_section(review_layout, t('session_documents'))
         self._pdf_scroll_to_top_on_page_change_cb = QCheckBox(
             t('settings_scroll_to_top_when_going_to_the_next_pdf')
         )
         self._pdf_scroll_to_top_on_page_change_cb.setChecked(
             bool(current_pdf_scroll_to_top_on_page_change)
         )
-        reviewer_controls_layout.addWidget(self._pdf_scroll_to_top_on_page_change_cb)
+        documents_layout.addWidget(self._pdf_scroll_to_top_on_page_change_cb)
 
         # Focus is the startup preference; each reader saves its toolbar visibility automatically.
         self._pdf_focus_mode_cb = QCheckBox(t('reader_pdf_focus_mode'))
         self._pdf_focus_mode_cb.setChecked(bool(current_pdf_focus_mode))
         self._pdf_focus_mode_cb.setToolTip(t('reader_pdf_focus_mode_hint'))
-        reviewer_controls_layout.addWidget(self._pdf_focus_mode_cb)
+        documents_layout.addWidget(self._pdf_focus_mode_cb)
         self._epub_focus_mode_cb = QCheckBox(t('reader_epub_focus_mode'))
         self._epub_focus_mode_cb.setChecked(bool(current_epub_focus_mode))
         self._epub_focus_mode_cb.setToolTip(t('reader_epub_focus_mode_hint'))
-        reviewer_controls_layout.addWidget(self._epub_focus_mode_cb)
+        documents_layout.addWidget(self._epub_focus_mode_cb)
 
         pdf_appearance_row = QWidget()
         pdf_appearance_layout = QHBoxLayout(pdf_appearance_row)
@@ -1205,7 +1364,7 @@ class IncrementoSettingsDialog(QDialog):
                 break
         pdf_appearance_layout.addWidget(self._pdf_default_appearance_combo)
         pdf_appearance_layout.addStretch(1)
-        reviewer_controls_layout.addWidget(pdf_appearance_row)
+        documents_layout.addWidget(pdf_appearance_row)
 
         self._pdf_force_default_appearance_cb = QCheckBox(
             t("settings_pdf_appearance_force")
@@ -1213,10 +1372,10 @@ class IncrementoSettingsDialog(QDialog):
         self._pdf_force_default_appearance_cb.setChecked(
             bool(current_pdf_force_default_appearance)
         )
-        reviewer_controls_layout.addWidget(self._pdf_force_default_appearance_cb)
+        documents_layout.addWidget(self._pdf_force_default_appearance_cb)
         pdf_appearance_hint = QLabel(t("settings_pdf_appearance_hint"))
         pdf_appearance_hint.setWordWrap(True)
-        reviewer_controls_layout.addWidget(pdf_appearance_hint)
+        documents_layout.addWidget(pdf_appearance_hint)
 
         self._pdf_link_preview_zoom_spin = QSpinBox()
         self._pdf_link_preview_zoom_spin.setRange(100, 400)
@@ -1228,15 +1387,16 @@ class IncrementoSettingsDialog(QDialog):
         preview_zoom_layout.addWidget(QLabel(t("settings_pdf_link_preview_zoom")))
         preview_zoom_layout.addWidget(self._pdf_link_preview_zoom_spin)
         preview_zoom_layout.addStretch(1)
-        reviewer_controls_layout.addLayout(preview_zoom_layout)
+        documents_layout.addLayout(preview_zoom_layout)
 
+        web_layout = _settings_section(review_layout, t('settings_web'))
         self._prefer_web_card_resume_in_original_page_cb = QCheckBox(
             t('settings_prefer_resuming_embedded_web_card_media_in_the_original')
         )
         self._prefer_web_card_resume_in_original_page_cb.setChecked(
             bool(current_prefer_web_card_resume_in_original_page)
         )
-        reviewer_controls_layout.addWidget(self._prefer_web_card_resume_in_original_page_cb)
+        web_layout.addWidget(self._prefer_web_card_resume_in_original_page_cb)
 
         browser_row = QHBoxLayout()
         browser_label = QLabel(t("settings_companion_browser"))
@@ -1256,10 +1416,10 @@ class IncrementoSettingsDialog(QDialog):
         self._companion_setup_button.clicked.connect(self._open_companion_setup)
         browser_row.addWidget(self._companion_setup_button)
         browser_row.addStretch(1)
-        reviewer_controls_layout.addLayout(browser_row)
+        web_layout.addLayout(browser_row)
         browser_hint = QLabel(t("settings_companion_browser_hint"))
         browser_hint.setWordWrap(True)
-        reviewer_controls_layout.addWidget(browser_hint)
+        web_layout.addWidget(browser_hint)
 
         search_row = QHBoxLayout()
         search_label = QLabel(t("settings_web_search_engine"))
@@ -1274,15 +1434,15 @@ class IncrementoSettingsDialog(QDialog):
         search_row.addWidget(search_label)
         search_row.addWidget(self._web_search_engine_combo)
         search_row.addStretch(1)
-        reviewer_controls_layout.addLayout(search_row)
+        web_layout.addLayout(search_row)
         self._search_remember_logins_cb = QCheckBox(t("settings_search_remember_logins"))
         self._search_remember_logins_cb.setChecked(configured_search_remember_logins(
             {"search_remember_logins": current_search_remember_logins}
         ))
-        reviewer_controls_layout.addWidget(self._search_remember_logins_cb)
+        web_layout.addWidget(self._search_remember_logins_cb)
         search_hint = QLabel(t("settings_search_remember_logins_hint"))
         search_hint.setWordWrap(True)
-        reviewer_controls_layout.addWidget(search_hint)
+        web_layout.addWidget(search_hint)
 
         self._track_web_window_with_extension_cb = QCheckBox(
             t('settings_track_web_card_external_pages_via_chrome_extension_by')
@@ -1290,7 +1450,30 @@ class IncrementoSettingsDialog(QDialog):
         self._track_web_window_with_extension_cb.setChecked(
             bool(current_track_web_window_with_extension)
         )
-        reviewer_controls_layout.addWidget(self._track_web_window_with_extension_cb)
+        web_layout.addWidget(self._track_web_window_with_extension_cb)
+
+        browser_layout = _settings_section(review_layout, t('reader_browser'))
+        self._remember_browser_card_scroll_cb = QCheckBox(
+            t('settings_remember_scrolling_position_in_browser_cards')
+        )
+        self._remember_browser_card_scroll_cb.setChecked(
+            bool(current_remember_browser_card_scroll)
+        )
+        browser_layout.addWidget(self._remember_browser_card_scroll_cb)
+
+        self._show_incremento_fields_cb = QCheckBox(
+            t('settings_show_incremento_metadata_ocr_fields_in_browser_and_note')
+        )
+        self._show_incremento_fields_cb.setChecked(bool(current_show_incremento_fields))
+        browser_layout.addWidget(self._show_incremento_fields_cb)
+
+
+        bookshelf_layout = _settings_section(review_layout, t('reader_bookshelf_display_title'))
+        self._initial_bookshelf_caption_fields = normalize_bookshelf_caption_fields(current_bookshelf_caption_fields)
+        self._bookshelf_display_options = BookshelfDisplayOptions(self._initial_bookshelf_caption_fields)
+        bookshelf_layout.addWidget(self._bookshelf_display_options)
+
+        item_skip_layout = _settings_section(review_layout, t('reader_items'))
 
         self._use_fail_pass_on_items_cb = QCheckBox(
             t('settings_use_fail_pass_buttons_on_items')
@@ -1298,25 +1481,7 @@ class IncrementoSettingsDialog(QDialog):
         self._use_fail_pass_on_items_cb.setChecked(
             bool(current_use_fail_pass_on_items)
         )
-        reviewer_controls_layout.addWidget(self._use_fail_pass_on_items_cb)
-
-        self._show_incremento_fields_cb = QCheckBox(
-            t('settings_show_incremento_metadata_ocr_fields_in_browser_and_note')
-        )
-        self._show_incremento_fields_cb.setChecked(bool(current_show_incremento_fields))
-        reviewer_controls_layout.addWidget(self._show_incremento_fields_cb)
-
-        review_layout.addLayout(reviewer_controls_layout)
-
-        review_layout.addWidget(_subsection_title(t("reader_bookshelf_display_title")))
-        self._initial_bookshelf_caption_fields = normalize_bookshelf_caption_fields(current_bookshelf_caption_fields)
-        self._bookshelf_display_options = BookshelfDisplayOptions(self._initial_bookshelf_caption_fields)
-        bookshelf_layout = _section_body()
-        bookshelf_layout.addWidget(self._bookshelf_display_options)
-        review_layout.addLayout(bookshelf_layout)
-
-        review_layout.addWidget(_subsection_title(t('settings_item_skip')))
-        item_skip_layout = _section_body()
+        item_skip_layout.addWidget(self._use_fail_pass_on_items_cb)
 
         self._item_skip_enabled_cb = QCheckBox(t('settings_enable_timed_skip_button_on_items'))
         self._item_skip_enabled_cb.setChecked(bool(current_item_skip_enabled))
@@ -1353,10 +1518,8 @@ class IncrementoSettingsDialog(QDialog):
             lambda _checked: _sync_item_skip_widgets()
         )
         _sync_item_skip_widgets()
-        review_layout.addLayout(item_skip_layout)
 
-        review_layout.addWidget(_section_title(t('settings_statistics')))
-        statistics_layout = _section_body()
+        statistics_layout = _settings_section(review_layout, t('settings_statistics'))
         day_end_form = _section_form()
         self._day_end_edit = QTimeEdit()
         self._day_end_edit.setDisplayFormat("HH:mm")
@@ -1369,125 +1532,13 @@ class IncrementoSettingsDialog(QDialog):
         self._day_end_edit.setToolTip(t("session_day_end_tooltip"))
         day_end_form.addRow(t("session_day_ends_at"), self._day_end_edit)
         statistics_layout.addLayout(day_end_form)
-        review_layout.addLayout(statistics_layout)
 
-        review_layout.addWidget(_section_title(t('settings_focus_timer')))
-        timer_hint = QLabel(
-            t('settings_automatically_start_the_focus_timer_when_a_matching_card')
-        )
-        timer_hint.setWordWrap(True)
-        review_layout.addWidget(timer_hint)
-
-        timer_form = _section_form()
-        self._auto_timer_enabled_cb = QCheckBox(
-            t('settings_automatically_start_focus_timer_on_matching_cards')
-        )
-        self._auto_timer_enabled_cb.setChecked(bool(current_auto_timer_enabled))
-        timer_form.addRow("", self._auto_timer_enabled_cb)
-
-        self._timer_completion_beep_cb = QCheckBox(
-            t('settings_play_a_beep_when_the_focus_timer_finishes')
-        )
-        self._timer_completion_beep_cb.setChecked(bool(current_timer_completion_beep))
-        timer_form.addRow("", self._timer_completion_beep_cb)
-
-        timer_types = {
-            "pdf": True,
-            "epub": True,
-            "video": False,
-            "web": False,
-            "writing": False,
-            "local_file": False,
-        }
-        if isinstance(current_auto_timer_card_types, dict):
-            for key in timer_types:
-                if key in current_auto_timer_card_types:
-                    timer_types[key] = bool(current_auto_timer_card_types.get(key))
-
-        timer_types_wrap = QWidget()
-        timer_types_layout = QVBoxLayout(timer_types_wrap)
-        timer_types_layout.setContentsMargins(0, 0, 0, 0)
-        timer_types_layout.setSpacing(4)
-
-        self._auto_timer_pdf_cb = QCheckBox("PDF")
-        self._auto_timer_pdf_cb.setChecked(timer_types["pdf"])
-        timer_types_layout.addWidget(self._auto_timer_pdf_cb)
-
-        self._auto_timer_epub_cb = QCheckBox("EPUB")
-        self._auto_timer_epub_cb.setChecked(timer_types["epub"])
-        timer_types_layout.addWidget(self._auto_timer_epub_cb)
-
-        self._auto_timer_video_cb = QCheckBox(t('settings_video'))
-        self._auto_timer_video_cb.setChecked(timer_types["video"])
-        timer_types_layout.addWidget(self._auto_timer_video_cb)
-
-        self._auto_timer_web_cb = QCheckBox(t('settings_web'))
-        self._auto_timer_web_cb.setChecked(timer_types["web"])
-        timer_types_layout.addWidget(self._auto_timer_web_cb)
-
-        self._auto_timer_writing_cb = QCheckBox(t('settings_writing'))
-        self._auto_timer_writing_cb.setChecked(timer_types["writing"])
-        timer_types_layout.addWidget(self._auto_timer_writing_cb)
-
-        self._auto_timer_local_file_cb = QCheckBox(t('settings_local_file'))
-        self._auto_timer_local_file_cb.setChecked(timer_types["local_file"])
-        timer_types_layout.addWidget(self._auto_timer_local_file_cb)
-
-        timer_form.addRow(t("settings_card_types"), timer_types_wrap)
-
-        self._auto_timer_tags_edit = QLineEdit()
-        self._auto_timer_tags_edit.setPlaceholderText("tag1, tag2")
-        self._auto_timer_tags_edit.setText(_tag_list_text(current_auto_timer_tags))
-        timer_form.addRow(
-            _label_with_info(
-                t('settings_tags'),
-                t('settings_optional_extra_filter_if_you_fill_this_in_the'),
-            ),
-            self._auto_timer_tags_edit,
-        )
-
-        self._auto_timer_minutes_spin = QSpinBox()
-        self._auto_timer_minutes_spin.setRange(1, 1440)
-        try:
-            auto_timer_minutes = int(current_auto_timer_minutes)
-        except Exception:
-            auto_timer_minutes = 30
-        self._auto_timer_minutes_spin.setValue(max(1, min(1440, auto_timer_minutes)))
-        self._auto_timer_minutes_spin.setSuffix(t('settings_min'))
-        timer_form.addRow(
-            _label_with_info(
-                t('settings_auto_start_duration'),
-                t('settings_when_incremento_automatically_starts_the_focus_timer_for_a'),
-            ),
-            self._auto_timer_minutes_spin,
-        )
-
-        def _sync_auto_timer_widgets() -> None:
-            enabled = bool(self._auto_timer_enabled_cb.isChecked())
-            for widget in (
-                self._auto_timer_pdf_cb,
-                self._auto_timer_epub_cb,
-                self._auto_timer_video_cb,
-                self._auto_timer_web_cb,
-                self._auto_timer_writing_cb,
-                self._auto_timer_local_file_cb,
-                self._auto_timer_tags_edit,
-                self._auto_timer_minutes_spin,
-            ):
-                widget.setEnabled(enabled)
-
-        self._auto_timer_enabled_cb.toggled.connect(
-            lambda _checked: _sync_auto_timer_widgets()
-        )
-        _sync_auto_timer_widgets()
-        review_layout.addLayout(timer_form)
-
-        review_layout.addWidget(_section_title(t('settings_custom_scheduling')))
+        custom_schedule_layout = _settings_section(review_layout, t('settings_custom_scheduling'))
         custom_schedule_hint = QLabel(
             t('settings_browser_right_click_can_apply_repeating_schedule_rules_such')
         )
         custom_schedule_hint.setWordWrap(True)
-        review_layout.addWidget(custom_schedule_hint)
+        custom_schedule_layout.addWidget(custom_schedule_hint)
 
         custom_schedule_form = _section_form()
 
@@ -1546,31 +1597,32 @@ class IncrementoSettingsDialog(QDialog):
             "",
             QLabel(t('settings_units_days_weeks_months_lines_with_invalid_values_are')),
         )
-        review_layout.addLayout(custom_schedule_form)
+        custom_schedule_layout.addLayout(custom_schedule_form)
         review_layout.addStretch(1)
         tabs.addTab(_scrollable_tab(review_tab), t('settings_review'))
 
         advanced_tab = QWidget()
         advanced_layout = QVBoxLayout(advanced_tab)
-        advanced_layout.setSpacing(8)
+        advanced_layout.setContentsMargins(12, 12, 12, 12)
+        advanced_layout.setSpacing(14)
 
         advanced_hint = QLabel(
             t('settings_advanced_tools_expose_internal_incremento_runtime_data_for_inspection')
         )
         advanced_hint.setWordWrap(True)
         advanced_layout.addWidget(advanced_hint)
-        advanced_layout.addWidget(_section_title(t("mcp_connections_title")))
+        mcp_layout = _settings_section(advanced_layout, t('mcp_connections_title').rstrip('…'))
         self._mcp_enabled_cb = QCheckBox(t("mcp_connections_enable"))
         self._mcp_enabled_cb.setChecked(current_mcp_enabled)
-        advanced_layout.addWidget(self._mcp_enabled_cb)
+        mcp_layout.addWidget(self._mcp_enabled_cb)
         self._mcp_writes_cb = QCheckBox(t("mcp_connections_writes"))
         self._mcp_writes_cb.setChecked(current_mcp_allow_writes)
-        advanced_layout.addWidget(self._mcp_writes_cb)
+        mcp_layout.addWidget(self._mcp_writes_cb)
         mcp_hint = QLabel(t("mcp_connections_settings_hint"))
         mcp_hint.setWordWrap(True)
-        advanced_layout.addWidget(mcp_hint)
+        mcp_layout.addWidget(mcp_hint)
 
-        advanced_layout.addWidget(_section_title(t('settings_profile_sqlite_database')))
+        database_layout = _settings_section(advanced_layout, t('settings_profile_sqlite_database'))
 
         warning_row = QHBoxLayout()
         warning_row.setSpacing(10)
@@ -1588,7 +1640,7 @@ class IncrementoSettingsDialog(QDialog):
         )
         warning_copy.setWordWrap(True)
         warning_row.addWidget(warning_copy, 1)
-        advanced_layout.addLayout(warning_row)
+        database_layout.addLayout(warning_row)
 
         advanced_button_row = QHBoxLayout()
         advanced_button_row.setSpacing(8)
@@ -1603,14 +1655,15 @@ class IncrementoSettingsDialog(QDialog):
         )
         advanced_note.setWordWrap(True)
         advanced_button_row.addWidget(advanced_note, 1)
-        advanced_layout.addLayout(advanced_button_row)
+        database_layout.addLayout(advanced_button_row)
 
         advanced_layout.addStretch(1)
         tabs.addTab(_scrollable_tab(advanced_tab), t('settings_advanced'))
 
         topics_tab = QWidget()
         topics_layout = QVBoxLayout(topics_tab)
-        topics_layout.setSpacing(8)
+        topics_layout.setContentsMargins(12, 12, 12, 12)
+        topics_layout.setSpacing(14)
 
         topics_hint = QLabel(
             t('settings_topic_settings_control_which_cards_are_treated_as_topics')
@@ -1618,13 +1671,7 @@ class IncrementoSettingsDialog(QDialog):
         topics_hint.setWordWrap(True)
         topics_layout.addWidget(topics_hint)
 
-        topics_layout.addWidget(_section_title(t('settings_topic_identity')))
-        topic_section_hint = QLabel(
-            t('settings_topic_cards_use_more_same_less_buttons_and_a')
-        )
-        topic_section_hint.setWordWrap(True)
-        topics_layout.addWidget(topic_section_hint)
-
+        topic_identity_layout = _settings_section(topics_layout, t('settings_topic_identity'))
         topic_form = _section_form()
 
         self._topic_done_tag_edit = QLineEdit()
@@ -1639,102 +1686,6 @@ class IncrementoSettingsDialog(QDialog):
         self._topic_done_tag_error.setWordWrap(True)
         self._topic_done_tag_error.setVisible(False)
         topic_form.addRow("", self._topic_done_tag_error)
-
-        self._default_topic_a_factor_spin = QDoubleSpinBox()
-        self._default_topic_a_factor_spin.setRange(1.1, 100.0)
-        self._default_topic_a_factor_spin.setDecimals(3)
-        self._default_topic_a_factor_spin.setSingleStep(0.1)
-        try:
-            default_topic_a_factor = float(current_default_topic_a_factor)
-        except Exception:
-            default_topic_a_factor = 3.5
-        self._default_topic_a_factor_spin.setValue(
-            max(1.1, min(100.0, default_topic_a_factor))
-        )
-        self._default_topic_a_factor_spin.setToolTip(
-            t('settings_starting_a_factor_for_topic_cards_before_they_build')
-        )
-        topic_form.addRow(
-            _label_with_info(
-                t('settings_default_topic_a_factor'),
-                t('settings_used_when_a_topic_card_has_no_stored_topic'),
-            ),
-            self._default_topic_a_factor_spin,
-        )
-        topic_form.addRow(
-            "",
-            QLabel(
-                t('settings_used_only_when_a_topic_card_does_not_yet')
-            ),
-        )
-
-        self._topic_maximum_interval_days_spin = QSpinBox()
-        self._topic_maximum_interval_days_spin.setRange(1, 36500)
-        try:
-            topic_maximum_interval_days = int(current_topic_maximum_interval_days)
-        except Exception:
-            topic_maximum_interval_days = 36500
-        self._topic_maximum_interval_days_spin.setValue(
-            max(1, min(36500, topic_maximum_interval_days))
-        )
-        self._topic_maximum_interval_days_spin.setSuffix(t('settings_days'))
-        self._topic_maximum_interval_days_spin.setToolTip(
-            t('settings_hard_cap_for_topic_intervals_the_deck_preset_s')
-        )
-        topic_form.addRow(
-            _label_with_info(
-                t('settings_maximum_topic_interval'),
-                t('settings_topic_a_factor_and_custom_schedules_cannot_exceed_this'),
-            ),
-            self._topic_maximum_interval_days_spin,
-        )
-
-        def _topic_adjustment_spin(value) -> QDoubleSpinBox:
-            spin = QDoubleSpinBox()
-            spin.setRange(0.0, 100.0)
-            spin.setDecimals(1)
-            spin.setSingleStep(1.0)
-            spin.setSuffix(" %")
-            try:
-                parsed = float(value)
-            except Exception:
-                parsed = 10.0
-            spin.setValue(max(0.0, min(100.0, parsed)))
-            return spin
-
-        self._topic_more_adjustment_percent_spin = _topic_adjustment_spin(
-            current_topic_more_adjustment_percent
-        )
-        self._topic_more_adjustment_percent_spin.setToolTip(
-            t('settings_how_strongly_more_shortens_the_immediate_interval_and_reduces')
-        )
-        topic_form.addRow(
-            _label_with_info(
-                t('settings_more_adjustment'),
-                t('settings_for_example_10_schedules_90_of_the_normal_next'),
-            ),
-            self._topic_more_adjustment_percent_spin,
-        )
-
-        self._topic_less_adjustment_percent_spin = _topic_adjustment_spin(
-            current_topic_less_adjustment_percent
-        )
-        self._topic_less_adjustment_percent_spin.setToolTip(
-            t('settings_how_strongly_less_lengthens_the_immediate_interval_and_increases')
-        )
-        topic_form.addRow(
-            _label_with_info(
-                t('settings_less_adjustment'),
-                t('settings_for_example_10_schedules_110_of_the_normal_next'),
-            ),
-            self._topic_less_adjustment_percent_spin,
-        )
-
-        fsrs_note = QLabel(
-            t('settings_anki_still_records_each_topic_answer_as_good_and')
-        )
-        fsrs_note.setWordWrap(True)
-        topic_form.addRow("", fsrs_note)
 
         topic_types = {
             "pdf_epub": True,
@@ -1809,10 +1760,116 @@ class IncrementoSettingsDialog(QDialog):
             self._add_card_item_tags_edit,
         )
 
-        topics_layout.addLayout(topic_form)
-        topics_layout.addWidget(_subsection_title(t('settings_topics_deck')))
+        topic_identity_layout.addLayout(topic_form)
+        topic_schedule_layout = _settings_section(topics_layout, t('settings_review_flow'))
+        topic_section_hint = QLabel(
+            t('settings_topic_cards_use_more_same_less_buttons_and_a')
+        )
+        topic_section_hint.setWordWrap(True)
+        topic_schedule_layout.addWidget(topic_section_hint)
 
-        topics_deck_layout = _section_body()
+        topic_schedule_form = _section_form()
+
+        self._default_topic_a_factor_spin = QDoubleSpinBox()
+        self._default_topic_a_factor_spin.setRange(1.1, 100.0)
+        self._default_topic_a_factor_spin.setDecimals(3)
+        self._default_topic_a_factor_spin.setSingleStep(0.1)
+        try:
+            default_topic_a_factor = float(current_default_topic_a_factor)
+        except Exception:
+            default_topic_a_factor = 3.5
+        self._default_topic_a_factor_spin.setValue(
+            max(1.1, min(100.0, default_topic_a_factor))
+        )
+        self._default_topic_a_factor_spin.setToolTip(
+            t('settings_starting_a_factor_for_topic_cards_before_they_build')
+        )
+        topic_schedule_form.addRow(
+            _label_with_info(
+                t('settings_default_topic_a_factor'),
+                t('settings_used_when_a_topic_card_has_no_stored_topic'),
+            ),
+            self._default_topic_a_factor_spin,
+        )
+        topic_schedule_form.addRow(
+            "",
+            QLabel(
+                t('settings_used_only_when_a_topic_card_does_not_yet')
+            ),
+        )
+
+        self._topic_maximum_interval_days_spin = QSpinBox()
+        self._topic_maximum_interval_days_spin.setRange(1, 36500)
+        try:
+            topic_maximum_interval_days = int(current_topic_maximum_interval_days)
+        except Exception:
+            topic_maximum_interval_days = 36500
+        self._topic_maximum_interval_days_spin.setValue(
+            max(1, min(36500, topic_maximum_interval_days))
+        )
+        self._topic_maximum_interval_days_spin.setSuffix(t('settings_days'))
+        self._topic_maximum_interval_days_spin.setToolTip(
+            t('settings_hard_cap_for_topic_intervals_the_deck_preset_s')
+        )
+        topic_schedule_form.addRow(
+            _label_with_info(
+                t('settings_maximum_topic_interval'),
+                t('settings_topic_a_factor_and_custom_schedules_cannot_exceed_this'),
+            ),
+            self._topic_maximum_interval_days_spin,
+        )
+
+        def _topic_adjustment_spin(value) -> QDoubleSpinBox:
+            spin = QDoubleSpinBox()
+            spin.setRange(0.0, 100.0)
+            spin.setDecimals(1)
+            spin.setSingleStep(1.0)
+            spin.setSuffix(" %")
+            try:
+                parsed = float(value)
+            except Exception:
+                parsed = 10.0
+            spin.setValue(max(0.0, min(100.0, parsed)))
+            return spin
+
+        self._topic_more_adjustment_percent_spin = _topic_adjustment_spin(
+            current_topic_more_adjustment_percent
+        )
+        self._topic_more_adjustment_percent_spin.setToolTip(
+            t('settings_how_strongly_more_shortens_the_immediate_interval_and_reduces')
+        )
+        topic_schedule_form.addRow(
+            _label_with_info(
+                t('settings_more_adjustment'),
+                t('settings_for_example_10_schedules_90_of_the_normal_next'),
+            ),
+            self._topic_more_adjustment_percent_spin,
+        )
+
+        self._topic_less_adjustment_percent_spin = _topic_adjustment_spin(
+            current_topic_less_adjustment_percent
+        )
+        self._topic_less_adjustment_percent_spin.setToolTip(
+            t('settings_how_strongly_less_lengthens_the_immediate_interval_and_increases')
+        )
+        topic_schedule_form.addRow(
+            _label_with_info(
+                t('settings_less_adjustment'),
+                t('settings_for_example_10_schedules_110_of_the_normal_next'),
+            ),
+            self._topic_less_adjustment_percent_spin,
+        )
+
+        fsrs_note = QLabel(
+            t('settings_anki_still_records_each_topic_answer_as_good_and')
+        )
+        fsrs_note.setWordWrap(True)
+        topic_schedule_form.addRow("", fsrs_note)
+
+        topic_schedule_layout.addLayout(topic_schedule_form)
+
+        topics_deck_layout = _settings_section(topics_layout, t('settings_topics_deck'))
+
 
         self._auto_create_topics_deck_cb = QCheckBox(
             t('settings_create_the_topics_deck_automatically_when_a_selected_profile')
@@ -1844,10 +1901,8 @@ class IncrementoSettingsDialog(QDialog):
         )
         topics_deck_form.addRow("", QLabel(known_profiles_text))
         topics_deck_layout.addLayout(topics_deck_form)
-        topics_layout.addLayout(topics_deck_layout)
-        topics_layout.addWidget(_subsection_title(t('settings_postpone_button')))
+        postpone_layout = _settings_section(topics_layout, t('settings_postpone_button'))
 
-        postpone_layout = _section_body()
 
         self._topic_postpone_enabled_cb = QCheckBox(
             t('settings_enable_red_postpone_button_on_topic_cards')
@@ -1918,13 +1973,13 @@ class IncrementoSettingsDialog(QDialog):
         _sync_topics_deck_widgets()
 
         postpone_layout.addLayout(postpone_form)
-        topics_layout.addLayout(postpone_layout)
         topics_layout.addStretch(1)
         tabs.addTab(_scrollable_tab(topics_tab), t('settings_topics'))
 
         writing_tab = QWidget()
         writing_layout = QVBoxLayout(writing_tab)
-        writing_layout.setSpacing(8)
+        writing_layout.setContentsMargins(12, 12, 12, 12)
+        writing_layout.setSpacing(14)
 
         writing_hint = QLabel(
             t('settings_choose_the_default_behavior_for_markdown_writing_cards_after')
@@ -1932,8 +1987,7 @@ class IncrementoSettingsDialog(QDialog):
         writing_hint.setWordWrap(True)
         writing_layout.addWidget(writing_hint)
 
-        writing_layout.addWidget(_section_title(t('settings_editor_defaults')))
-        writing_editor_layout = _section_body()
+        writing_editor_layout = _settings_section(writing_layout, t('settings_editor_defaults'))
 
         self._writing_wrap_enabled_cb = QCheckBox(t('settings_wrap_long_lines_in_writing_cards'))
         self._writing_wrap_enabled_cb.setChecked(bool(current_writing_wrap_enabled))
@@ -1956,10 +2010,8 @@ class IncrementoSettingsDialog(QDialog):
         )
         self._writing_restore_bookmark_cb.setChecked(bool(current_writing_restore_bookmark))
         writing_editor_layout.addWidget(self._writing_restore_bookmark_cb)
-        writing_layout.addLayout(writing_editor_layout)
 
-        writing_layout.addWidget(_section_title(t('settings_backups')))
-        writing_backup_layout = _section_body()
+        writing_backup_layout = _settings_section(writing_layout, t('settings_backups'))
 
         self._writing_backups_enabled_cb = QCheckBox(t('settings_create_automatic_writing_backups'))
         self._writing_backups_enabled_cb.setChecked(bool(current_writing_backups_enabled))
@@ -1993,10 +2045,8 @@ class IncrementoSettingsDialog(QDialog):
         writing_backup_layout.addWidget(self._writing_backup_details)
         self._writing_backups_enabled_cb.toggled.connect(self._sync_writing_backup_controls)
         self._sync_writing_backup_controls(self._writing_backups_enabled_cb.isChecked())
-        writing_layout.addLayout(writing_backup_layout)
 
-        writing_layout.addWidget(_section_title(t('settings_progress')))
-        writing_progress_layout = _section_body()
+        writing_progress_layout = _settings_section(writing_layout, t('settings_progress'))
 
         self._writing_progress_visible_cb = QCheckBox(t('settings_show_the_writing_progress_counter_in_the_dock'))
         self._writing_progress_visible_cb.setChecked(bool(current_writing_progress_visible))
@@ -2058,13 +2108,13 @@ class IncrementoSettingsDialog(QDialog):
         writing_progress_layout.addWidget(self._writing_progress_details)
         self._writing_progress_visible_cb.toggled.connect(self._sync_writing_progress_controls)
         self._sync_writing_progress_controls(self._writing_progress_visible_cb.isChecked())
-        writing_layout.addLayout(writing_progress_layout)
         writing_layout.addStretch(1)
         tabs.addTab(_scrollable_tab(writing_tab), t('settings_writing'))
 
         shortcuts_tab = QWidget()
         shortcuts_layout = QVBoxLayout(shortcuts_tab)
-        shortcuts_layout.setSpacing(8)
+        shortcuts_layout.setContentsMargins(12, 12, 12, 12)
+        shortcuts_layout.setSpacing(14)
 
         hint = QLabel(
             t('settings_assign_keyboard_shortcuts_for_incremento_actions_leave_a_field')
@@ -2081,38 +2131,76 @@ class IncrementoSettingsDialog(QDialog):
         self._shortcut_conflict_label.setVisible(False)
         shortcuts_layout.addWidget(self._shortcut_conflict_label)
 
-        form = QFormLayout()
-        form.setHorizontalSpacing(16)
-        form.setVerticalSpacing(8)
-        runtime_shortcuts = resolved_runtime_shortcuts(current_shortcuts)
+        shortcut_scope_titles = {
+            "reader": t("session_documents"),
+            "browser": t("reader_browser"),
+            "quick_open": t("shortcut_quick_open_pdf"),
+            "writing": t("settings_writing"),
+            "highlight_note": t("reader_pdf_highlight_note_title"),
+            "google_search": t("selection_search_title"),
+        }
+        shortcut_menu_titles = {
+            action_id: title
+            for title, action_ids in (
+                (t("shortcut_group_study"), ("toggle_focus_timer", "statistics")),
+                (t("shortcut_group_navigation"), ("search_all", "document_bookshelf", "pin_reference")),
+                (t("shortcut_group_review"), ("set_priority", "extract_card", "append_tags_reviewer")),
+                (t("shortcut_quick_open_pdf"), ("quick_open_pdf",)),
+                (t("knowledge_tree_mind_map_center"), (
+                    "open_knowledge_tree", "reveal_current_knowledge_tree", "go_to_parent_knowledge_tree",
+                )),
+                (t("session_documents"), (
+                    "search_current_document", "document_contents", "edit_markdown_document", "export_markdown_document",
+                )),
+                (t("settings_video"), ("download_current_video", "configure_current_video_captions")),
+                (t("settings_backups"), ("export_user_data", "restore_full_backup", "configure_auto_backups")),
+            )
+            for action_id in action_ids
+        }
+        shortcut_sections = {}
         for spec in localized_shortcut_action_specs():
             action_id = spec["id"]
-            editor = QKeySequenceEdit()
-            configured = runtime_shortcuts.get(
-                action_id, self._defaults[action_id]
-            )
-            editor.setKeySequence(QKeySequence(configured))
-            editor.setAccessibleName(t("settings_shortcut_for", action=spec["label"]))
-            self._editors[action_id] = editor
-            key_sequence_changed = getattr(editor, "keySequenceChanged", None)
-            if hasattr(key_sequence_changed, "connect"):
-                key_sequence_changed.connect(self._refresh_shortcut_conflicts)
+            title = spec["group"] or shortcut_scope_titles.get(spec.get("scope")) or shortcut_menu_titles.get(action_id)
+            if not title:
+                if action_id.startswith("add_") or action_id in {"webpage_to_pdf", "youtube_video"}:
+                    title = t("root_menu_add_content")
+                elif action_id.startswith("pdf_"):
+                    title = t("session_documents")
+                else:
+                    title = t("backend_activity_general")
+            shortcut_sections.setdefault(title, []).append(spec)
 
-            row_wrap = QWidget()
-            row_layout = QHBoxLayout(row_wrap)
-            row_layout.setContentsMargins(0, 0, 0, 0)
-            row_layout.setSpacing(6)
-            row_layout.addWidget(editor)
+        runtime_shortcuts = resolved_runtime_shortcuts(current_shortcuts)
+        for title, specs in shortcut_sections.items():
+            section = _settings_section(shortcuts_layout, title)
+            form = _section_form()
+            section.addLayout(form)
+            for spec in specs:
+                action_id = spec["id"]
+                editor = QKeySequenceEdit()
+                configured = runtime_shortcuts.get(
+                    action_id, self._defaults[action_id]
+                )
+                editor.setKeySequence(QKeySequence(configured))
+                editor.setAccessibleName(t("settings_shortcut_for", action=spec["label"]))
+                self._editors[action_id] = editor
+                key_sequence_changed = getattr(editor, "keySequenceChanged", None)
+                if hasattr(key_sequence_changed, "connect"):
+                    key_sequence_changed.connect(self._refresh_shortcut_conflicts)
 
-            clear_btn = QPushButton(t('settings_clear'))
-            clear_btn.setProperty("settingsSearchExcluded", True)
-            clear_btn.setMaximumWidth(64)
-            clear_btn.clicked.connect(lambda _, e=editor: e.clear())
-            row_layout.addWidget(clear_btn)
+                row_wrap = QWidget()
+                row_layout = QHBoxLayout(row_wrap)
+                row_layout.setContentsMargins(0, 0, 0, 0)
+                row_layout.setSpacing(6)
+                row_layout.addWidget(editor)
 
-            form.addRow(spec["label"] + ":", row_wrap)
+                clear_btn = QPushButton(t('settings_clear'))
+                clear_btn.setProperty("settingsSearchExcluded", True)
+                clear_btn.setMaximumWidth(64)
+                clear_btn.clicked.connect(lambda _, e=editor: e.clear())
+                row_layout.addWidget(clear_btn)
 
-        shortcuts_layout.addLayout(form)
+                form.addRow(spec["label"] + ":", row_wrap)
 
         action_row = QHBoxLayout()
         action_row.addStretch(1)
@@ -2129,7 +2217,8 @@ class IncrementoSettingsDialog(QDialog):
         shortcuts_layout.addStretch(1)
         self._refresh_shortcut_conflicts()
 
-        tabs.addTab(_scrollable_tab(shortcuts_tab), t('settings_shortcuts'))
+        self._shortcuts_scroll = _scrollable_tab(shortcuts_tab)
+        tabs.addTab(self._shortcuts_scroll, t('settings_shortcuts'))
 
         self._settings_search = self._make_settings_search()
         language_layout.insertWidget(0, self._settings_search)
@@ -2222,12 +2311,23 @@ class IncrementoSettingsDialog(QDialog):
         aliases = {action_id: shortcut_default_aliases(action_id, key, self._defaults[action_id])
                    for action_id, key in shortcuts.items()}
         conflicts = find_shortcut_conflicts(shortcuts, aliases=aliases, include_prefixes=True)
-        # Existing defaults such as Ctrl+K continue to work in their own contexts.
-        return [conflict for conflict in conflicts if
-                len({scopes[action_id] for action_id in conflict.action_ids}) != len(conflict.action_ids)
-                or any(normalize_shortcut_identity(shortcuts[action_id])
-                       != normalize_shortcut_identity(self._defaults[action_id])
-                       for action_id in conflict.action_ids)]
+        blocking = []
+        for conflict in conflicts:
+            action_ids = conflict.action_ids
+            shared_scope = len({scopes[action_id] for action_id in action_ids}) != len(action_ids)
+            changed = [
+                action_id for action_id in action_ids
+                if normalize_shortcut_identity(shortcuts[action_id])
+                != normalize_shortcut_identity(self._defaults[action_id])
+            ]
+            # Default scoped bindings take precedence over a menu key in their
+            # own contexts. This precedence applies only to single chords.
+            scoped_precedence = all(not scopes[action_id] for action_id in changed) and all(
+                "," not in shortcuts[action_id] for action_id in action_ids
+            )
+            if shared_scope or (changed and not scoped_precedence):
+                blocking.append(conflict)
+        return blocking
 
     def _refresh_shortcut_conflicts(self, *_args) -> bool:
         conflicts = self._shortcut_conflicts()
@@ -2268,6 +2368,8 @@ class IncrementoSettingsDialog(QDialog):
         self._topic_done_tag_error.setText("")
         self._topic_done_tag_error.setVisible(False)
         if self._refresh_shortcut_conflicts():
+            self._tabs.setCurrentWidget(self._shortcuts_scroll)
+            self._shortcuts_scroll.ensureWidgetVisible(self._shortcut_conflict_label)
             return False
         self.accept()
         return True
@@ -2556,6 +2658,18 @@ class IncrementoSettingsDialog(QDialog):
     @property
     def timer_completion_beep(self) -> bool:
         return bool(self._timer_completion_beep_cb.isChecked())
+
+    @property
+    def reading_reminder_minutes(self) -> int:
+        return int(self._reading_reminder_minutes_spin.value())
+
+    @property
+    def card_reminder_seconds(self) -> int:
+        return round(self._card_reminder_minutes_spin.value() * 60)
+
+    @property
+    def card_reminder_note_types(self) -> list[str]:
+        return [name for name, checkbox in self._card_reminder_note_type_boxes.items() if checkbox.isChecked()]
 
     @property
     def topic_card_types(self) -> dict[str, bool]:

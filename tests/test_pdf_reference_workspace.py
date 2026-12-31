@@ -534,6 +534,30 @@ def test_independent_pdf_requests_both_open_and_survive_later_previews(workspace
     assert module._windows == []
 
 
+def test_workspace_pdf_is_placed_before_it_is_shown(workspace, monkeypatch):
+    module = workspace.module
+    opened = []
+
+    class Window:
+        def __init__(self, _snapshot, **options):
+            self.managed = options.get('workspace_managed', False)
+            self.visible = False
+
+        def show(self):
+            self.visible = True
+
+    def place(window):
+        assert window.managed and not window.visible
+        window.show()
+        opened.append(window)
+        return True
+
+    monkeypatch.setattr(module, 'ReferenceWindow', Window)
+    module.open_reference(7, new_window=True, on_opened=place)
+    workspace.pending[0].options['success'](({'card_id': 7}, 10, 1, 0))
+    assert opened == module._windows and opened[0].visible
+
+
 def test_pending_pdf_windows_are_bounded_and_profile_close_cancels_all(workspace, monkeypatch):
     module = workspace.module
     messages, opened = [], []

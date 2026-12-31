@@ -9,7 +9,7 @@ import os
 import sqlite3
 from types import SimpleNamespace
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from unittest.mock import MagicMock
 
 import pytest
@@ -916,6 +916,35 @@ class TestTopicItemTagBreakdown:
             },
             "seconds": {"topics": {}, "items": {}},
         }
+
+    @pytest.mark.parametrize("days", [7, 30, 365])
+    def test_period_pies_count_reviews_within_the_selected_logical_days(self, monkeypatch, days):
+        today = date(2026, 10, 13)
+        monkeypatch.setattr(_mod, "_effective_date", lambda _: today.isoformat())
+        monkeypatch.setattr(_mod, "_PERIOD_REVIEW_BATCH_SIZE", 2)
+        start, _ = _mod._logical_date_bounds_ms(today - timedelta(days=days - 1), "04:00")
+        _, end = _mod._logical_date_bounds_ms(today, "04:00")
+        cards = {
+            10: SimpleNamespace(id=10, note=lambda: SimpleNamespace(tags=["topic", "history"])),
+            20: SimpleNamespace(id=20, note=lambda: SimpleNamespace(tags=["item"])),
+        }
+        with sqlite3.connect(":memory:") as conn:
+            conn.execute("CREATE TABLE revlog (id INTEGER PRIMARY KEY, cid INTEGER)")
+            conn.executemany("INSERT INTO revlog VALUES (?, ?)", [
+                (start - 1, 10), (start, 10), (start + 1, 20),
+                (start + 2, 99), (end - 1, 10), (end, 20),
+            ])
+            collection = SimpleNamespace(
+                db=SimpleNamespace(all=lambda sql, *params: conn.execute(sql, params).fetchall()),
+                get_card=cards.__getitem__,
+            )
+            result = _mod.period_tag_breakdown_from_collection(
+                collection, "04:00", days=days,
+                classifier=SimpleNamespace(topic_tags={"topic"}, item_tags={"item"}),
+                topic_predicate=lambda card, **_: card.id == 10,
+            )
+
+        assert result["counts"] == {"topics": {"history": 2}, "items": {_mod.UNTAGGED_STATS_TAG: 1}}
 
     def test_rejects_unknown_kind_and_normalizes_hostile_breakdown_values(
         self, tmp_path

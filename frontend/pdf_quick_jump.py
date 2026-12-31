@@ -83,13 +83,16 @@ def _load_doc_quick_open_entries(
     addon_dir: str,
     *,
     collection=None,
+    profile=None,
+    include_suspended=False,
 ) -> list[_QuickOpenEntry]:
-    col = collection or mw.col
-    all_prios = get_all_priorities(addon_dir, _active_profile())
+    col = mw.col if collection is None else collection
+    all_prios = get_all_priorities(addon_dir, _active_profile() if profile is None else profile)
     entries: list[_QuickOpenEntry] = []
+    scope = "" if include_suspended else " -is:suspended"
     try:
         for note_type_name, kind in ((PDF_NOTE_TYPE, _TYPE_PDF), (EPUB_NOTE_TYPE, _TYPE_EPUB)):
-            note_ids = col.find_notes(f'note:"{note_type_name}" -is:suspended')
+            note_ids = col.find_notes(f'note:"{note_type_name}"{scope}')
             for nid in note_ids:
                 try:
                     note = col.get_note(nid)
@@ -116,12 +119,15 @@ def _load_writing_quick_open_entries(
     addon_dir: str,
     *,
     collection=None,
+    profile=None,
+    include_suspended=False,
 ) -> list[_QuickOpenEntry]:
-    col = collection or mw.col
-    all_prios = get_all_priorities(addon_dir, _active_profile())
+    col = mw.col if collection is None else collection
+    all_prios = get_all_priorities(addon_dir, _active_profile() if profile is None else profile)
     entries: list[_QuickOpenEntry] = []
+    scope = "" if include_suspended else " -is:suspended"
     try:
-        note_ids = col.find_notes(f'note:"{WRITING_NOTE_TYPE}" -is:suspended')
+        note_ids = col.find_notes(f'note:"{WRITING_NOTE_TYPE}"{scope}')
         for nid in note_ids:
             try:
                 note = col.get_note(nid)
@@ -148,6 +154,14 @@ def _load_writing_quick_open_entries(
     return sorted(entries, key=lambda entry: entry.title.lower())
 
 
+def load_workspace_tab_entries(addon_dir, *, collection, profile):
+    options = dict(collection=collection, profile=profile, include_suspended=True)
+    return {
+        _MODE_DOCS: _load_doc_quick_open_entries(addon_dir, **options),
+        _MODE_WRITING: _load_writing_quick_open_entries(addon_dir, **options),
+    }
+
+
 class _PdfQuickJumpDialog(QDialog):
     """Quick Open dialog: fuzzy-search docs and writing cards by title."""
 
@@ -158,6 +172,7 @@ class _PdfQuickJumpDialog(QDialog):
         addon_dir: str,
         last_opened_pdf_cid: int | None,
         last_opened_writing_cid: int | None,
+        workspace_entries: dict[str, list[_QuickOpenEntry]] | None = None,
     ):
         super().__init__(parent)
         try:
@@ -167,13 +182,16 @@ class _PdfQuickJumpDialog(QDialog):
         self._addon_dir = addon_dir
         self._last_opened_pdf_cid = last_opened_pdf_cid
         self._last_opened_writing_cid = last_opened_writing_cid
-        self._entries_by_mode = {
+        self._workspace_picker = workspace_entries is not None
+        self.open_beside = False
+        self.open_in_bookshelf = False
+        self._entries_by_mode = workspace_entries if self._workspace_picker else {
             _MODE_DOCS: _load_doc_quick_open_entries(addon_dir),
             _MODE_WRITING: _load_writing_quick_open_entries(addon_dir),
         }
         self._visible_entries: list[_QuickOpenEntry] = []
 
-        self.setWindowTitle(t("reader_quick_open_content"))
+        self.setWindowTitle(t("workspace_new_tab") if self._workspace_picker else t("reader_quick_open_content"))
         self.resize(860, 580)
 
         layout = QVBoxLayout(self)
@@ -197,6 +215,8 @@ class _PdfQuickJumpDialog(QDialog):
         layout.addSpacing(10)
 
         self._search = QLineEdit()
+        self._search.setPlaceholderText(t("reader_bookshelf_search_titles"))
+        self._search.setAccessibleName(t("reader_bookshelf_search_titles"))
         self._search.setStyleSheet(
             "QLineEdit { border: 2px solid #2979ff; border-radius: 3px;"
             " padding: 6px 10px; font-size: 15px; }"
@@ -222,39 +242,36 @@ class _PdfQuickJumpDialog(QDialog):
         layout.addWidget(self._table)
         layout.addSpacing(10)
 
-        open_row = QHBoxLayout()
-        for action_id, label_key, callback in (
-            ("quick_open_first", "reader_open_first_queue", self._open_first),
-            ("quick_open_random", "reader_open_random_note", self._open_random),
-            ("quick_open_last", "reader_open_last_note", self._open_last),
-        ):
-            button = QPushButton(t(label_key))
-            button.setProperty("incrementoHoverActionId", action_id)
-            button.setAutoDefault(False)
-            qconnect(button.clicked, callback)
-            bind_scoped_shortcut(self, action_id, callback)
-            open_row.addWidget(button)
-        layout.addLayout(open_row)
-        layout.addSpacing(6)
-
-        self._preserve_history_cb = QCheckBox(
-            t("reader_preserve_pdf_history")
-        )
-        self._preserve_history_cb.setChecked(False)
-        layout.addWidget(self._preserve_history_cb)
-        self._study_card_cb = QCheckBox(t("reader_open_card_to_study"))
-        self._study_card_cb.setChecked(False)
-        layout.addWidget(self._study_card_cb)
-        layout.addSpacing(10)
-
-        cancel_btn = QPushButton(t("reader_cancel"))
-        cancel_btn.setStyleSheet(
-            "QPushButton { background: #2979ff; color: white; border: none;"
-            " padding: 10px; font-size: 14px; border-radius: 3px; }"
-            " QPushButton:hover { background: #1565c0; }"
-        )
-        cancel_btn.clicked.connect(self.reject)
-        layout.addWidget(cancel_btn)
+        self._preserve_history_cb = QCheckBox(t("reader_preserve_pdf_history"), self)
+        self._study_card_cb = QCheckBox(t("reader_open_card_to_study"), self)
+        if self._workspace_picker:
+            self._add_workspace_actions(layout)
+        else:
+            open_row = QHBoxLayout()
+            for action_id, label_key, callback in (
+                ("quick_open_first", "reader_open_first_queue", self._open_first),
+                ("quick_open_random", "reader_open_random_note", self._open_random),
+                ("quick_open_last", "reader_open_last_note", self._open_last),
+            ):
+                button = QPushButton(t(label_key))
+                button.setProperty("incrementoHoverActionId", action_id)
+                button.setAutoDefault(False)
+                qconnect(button.clicked, callback)
+                bind_scoped_shortcut(self, action_id, callback)
+                open_row.addWidget(button)
+            layout.addLayout(open_row)
+            layout.addSpacing(6)
+            layout.addWidget(self._preserve_history_cb)
+            layout.addWidget(self._study_card_cb)
+            layout.addSpacing(10)
+            cancel_btn = QPushButton(t("reader_cancel"))
+            cancel_btn.clicked.connect(self.reject)
+            cancel_btn.setStyleSheet(
+                "QPushButton { background: #2979ff; color: white; border: none;"
+                " padding: 10px; font-size: 14px; border-radius: 3px; }"
+                " QPushButton:hover { background: #1565c0; }"
+            )
+            layout.addWidget(cancel_btn)
 
         qconnect(self._search.textChanged, self._refresh)
         self._search.returnPressed.connect(self._accept_current)
@@ -264,6 +281,47 @@ class _PdfQuickJumpDialog(QDialog):
         qconnect(self._writing_radio.toggled, lambda checked: self._on_mode_toggled(checked))
 
         self._refresh("")
+        if self._workspace_picker:
+            self._search.setFocus()
+
+    def _add_workspace_actions(self, layout):
+        row = QHBoxLayout()
+        row.setSpacing(12)
+        row.addStretch(1)
+        open_tab = QPushButton(t("workspace_open_in_new_tab"), self)
+        open_tab.setDefault(True)
+        open_tab.clicked.connect(self._accept_current)
+        open_beside = QPushButton(t("workspace_open_beside"), self)
+        open_beside.setAutoDefault(False)
+        open_beside.clicked.connect(self._accept_beside)
+        bookshelf = QPushButton(t("workspace_open_in_bookshelf"), self)
+        bookshelf.setAutoDefault(False)
+        bookshelf.clicked.connect(self._accept_bookshelf)
+        cancel = QPushButton(t("reader_cancel"), self)
+        cancel.setAutoDefault(False)
+        cancel.clicked.connect(self.reject)
+        row.addWidget(cancel)
+        row.addWidget(bookshelf)
+        row.addWidget(open_beside)
+        row.addWidget(open_tab)
+        self._table.itemSelectionChanged.connect(
+            lambda: self._update_workspace_actions(open_tab, open_beside))
+        layout.addLayout(row)
+        self._update_workspace_actions(open_tab, open_beside)
+
+    def _update_workspace_actions(self, open_tab, open_beside):
+        has_selection = self._selected_entry() is not None
+        open_tab.setEnabled(has_selection)
+        open_beside.setEnabled(has_selection)
+
+    def _accept_beside(self):
+        if self._selected_entry() is not None:
+            self.open_beside = True
+            self.accept()
+
+    def _accept_bookshelf(self):
+        self.open_in_bookshelf = True
+        self.accept()
 
     def _current_mode(self) -> str:
         return _MODE_WRITING if self._writing_radio.isChecked() else _MODE_DOCS
@@ -288,8 +346,8 @@ class _PdfQuickJumpDialog(QDialog):
         mode = self._current_mode()
         self._visible_entries = _filter_quick_open_entries(self._entries_by_mode.get(mode, []), query)
 
-        self._preserve_history_cb.setVisible(mode == _MODE_DOCS)
-        self._study_card_cb.setVisible(mode == _MODE_DOCS)
+        self._preserve_history_cb.setVisible(not self._workspace_picker and mode == _MODE_DOCS)
+        self._study_card_cb.setVisible(not self._workspace_picker and mode == _MODE_DOCS)
         self._table.setRowCount(0)
 
         for index, entry in enumerate(self._visible_entries, start=1):

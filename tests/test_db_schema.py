@@ -66,7 +66,7 @@ def test_search_fts_upgrade_preserves_text_and_uses_stable_lookup_ids(prefix, ke
 
         for _ in range(2):
             assert initialize_schema(conn, bootstrap=db._create_tables,
-                                     migrations=db._SCHEMA_MIGRATIONS) == 28
+                                     migrations=db._SCHEMA_MIGRATIONS) == 29
 
         order = ",".join(keys)
         assert conn.execute(f"SELECT * FROM {prefix}_index ORDER BY {order}").fetchall() == rows
@@ -188,7 +188,7 @@ def test_search_fts_key_migration_keeps_the_plain_table_fallback_without_fts():
         conn.execute("INSERT INTO pdf_text_index VALUES (7,1,'alpha')")
         conn.commit()
         assert initialize_schema(conn, bootstrap=db._create_tables,
-                                 migrations=db._SCHEMA_MIGRATIONS) == 28
+                                 migrations=db._SCHEMA_MIGRATIONS) == 29
         assert conn.execute("SELECT text FROM pdf_text_index WHERE text LIKE '%alpha%'").fetchall() == [("alpha",)]
         assert conn.execute("SELECT name FROM sqlite_master WHERE name LIKE '%_fts%'").fetchall() == []
 
@@ -204,7 +204,7 @@ def test_highlight_document_indexes_upgrade_existing_rows_and_are_reused():
             conn.execute(f"INSERT INTO {table}(id, card_id, text) VALUES('same', 8, 'other')")
         conn.commit()
         for _ in range(2):
-            assert initialize_schema(conn, bootstrap=db._create_tables, migrations=db._SCHEMA_MIGRATIONS) == 28
+            assert initialize_schema(conn, bootstrap=db._create_tables, migrations=db._SCHEMA_MIGRATIONS) == 29
         for table in ("pdf_highlights", "epub_highlights"):
             assert conn.execute(f"SELECT text FROM {table} WHERE card_id=7").fetchall() == [("kept",)]
             plan = conn.execute(f"EXPLAIN QUERY PLAN SELECT * FROM {table} WHERE card_id=7").fetchall()
@@ -271,9 +271,32 @@ def test_pdf_side_progress_upgrade_rolls_back_with_ledger_and_preserves_main_pro
         assert conn.execute("SELECT name FROM sqlite_master WHERE name='pdf_side_progress'").fetchone() is None
 
         conn.execute("DROP TRIGGER interrupt_ledger")
-        assert initialize_schema(conn, bootstrap=db._create_tables, migrations=db._SCHEMA_MIGRATIONS) == 28
+        assert initialize_schema(conn, bootstrap=db._create_tables, migrations=db._SCHEMA_MIGRATIONS) == 29
         assert conn.execute("SELECT page, scroll_ratio FROM pdf_progress WHERE card_id=7").fetchone() == (17, .5)
         assert conn.execute("SELECT * FROM pdf_side_progress").fetchall() == []
+
+
+def test_priority_goals_upgrade_is_atomic_and_preserves_existing_daily_goals():
+    import db
+
+    with closing(sqlite3.connect(":memory:")) as conn:
+        previous = tuple(m for m in db._SCHEMA_MIGRATIONS if m[0] <= 28)
+        initialize_schema(conn, bootstrap=db._create_tables, migrations=previous)
+        conn.execute("INSERT INTO statistics_goals(metric, daily_target) VALUES ('cards', 17)")
+        conn.execute("CREATE TRIGGER interrupt_ledger BEFORE INSERT ON schema_migrations WHEN NEW.version=29 "
+                     "BEGIN SELECT RAISE(ABORT, 'interrupted'); END")
+        conn.commit()
+        with pytest.raises(sqlite3.IntegrityError, match="interrupted"):
+            initialize_schema(conn, bootstrap=db._create_tables, migrations=db._SCHEMA_MIGRATIONS)
+        assert conn.execute("PRAGMA user_version").fetchone() == (28,)
+        assert conn.execute("SELECT name FROM sqlite_master WHERE name='priority_protection_goals'").fetchone() is None
+
+        conn.execute("DROP TRIGGER interrupt_ledger")
+        assert initialize_schema(conn, bootstrap=db._create_tables, migrations=db._SCHEMA_MIGRATIONS) == 29
+        assert conn.execute("SELECT daily_target FROM statistics_goals WHERE metric='cards'").fetchone() == (17,)
+        assert conn.execute("SELECT * FROM priority_protection_goals").fetchall() == []
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute("INSERT INTO priority_protection_goals VALUES ('items', 101)")
 
 
 def _bootstrap(conn: sqlite3.Connection) -> None:
@@ -431,7 +454,7 @@ def test_statistics_history_schema_rejects_invalid_rows(tmp_path):
     db.close_connection()
     conn = db.get_connection(str(tmp_path), "TestProfile")
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 28
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 29
         with pytest.raises(sqlite3.IntegrityError):
             conn.execute(
                 "INSERT INTO reading_page_history "

@@ -969,6 +969,15 @@ def _migration_28_pdf_side_progress(conn: sqlite3.Connection) -> None:
     """)
 
 
+def _migration_29_priority_protection_goals(conn: sqlite3.Connection) -> None:
+    _begin_migration_script(conn, """
+        CREATE TABLE priority_protection_goals (
+            card_kind TEXT NOT NULL PRIMARY KEY CHECK(card_kind IN ('items', 'topics')),
+            target REAL NOT NULL CHECK(target BETWEEN 0 AND 100)
+        );
+    """)
+
+
 _SCHEMA_MIGRATIONS = (
     (2, "operation_lifecycle", _migration_2_operation_lifecycle),
     (3, "search_fts", _migration_3_search_fts),
@@ -997,6 +1006,7 @@ _SCHEMA_MIGRATIONS = (
     (26, "passages_and_coverage", _migration_26_passages_and_coverage),
     (27, "content_card_index", _migration_27_content_card_index),
     (28, "pdf_side_progress", _migration_28_pdf_side_progress),
+    (29, "priority_protection_goals", _migration_29_priority_protection_goals),
 )
 
 

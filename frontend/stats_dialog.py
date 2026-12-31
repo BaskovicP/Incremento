@@ -11,13 +11,16 @@ from aqt import mw
 from aqt.qt import (
     QDialog,
     QDialogButtonBox,
+    QDoubleSpinBox,
     QCheckBox,
     QGridLayout,
     QLayout,
     QVBoxLayout,
     QHBoxLayout,
     QLabel,
+    QListView,
     QPushButton,
+    QStringListModel,
     QWidget,
     Qt,
     QButtonGroup,
@@ -46,7 +49,9 @@ try:
     from .learning_stats import (
         learning_outcome_display, learning_history_display,
         request_daily_learning_outcomes, request_learning_outcome_history,
+        request_period_tag_breakdown,
         request_document_progress, request_learning_card_states,
+        request_priority_protection,
     )
 except ImportError:
     from frontend.stats_dashboard import ProgressDashboard
@@ -55,7 +60,9 @@ except ImportError:
     from frontend.learning_stats import (
         learning_outcome_display, learning_history_display,
         request_daily_learning_outcomes, request_learning_outcome_history,
+        request_period_tag_breakdown,
         request_document_progress, request_learning_card_states,
+        request_priority_protection,
     )
 
 try:
@@ -82,6 +89,7 @@ try:
         UNTAGGED_STATS_TAG,
     )
     from ..backend.paths import get_active_profile as _active_profile
+    from ..backend.priority_protection import PROTECTION_KINDS, get_priority_goals, set_priority_goals
 except ImportError:
     from statistics import (
         load_stats,
@@ -101,6 +109,7 @@ except ImportError:
         UNTAGGED_STATS_TAG,
     )
     from paths import get_active_profile as _active_profile  # type: ignore
+    from backend.priority_protection import PROTECTION_KINDS, get_priority_goals, set_priority_goals
 
 # ── colour palettes ────────────────────────────────────────────────────────────
 _TYPE_ORDER = ["topics", "items", "pdf", "epub", "youtube", "webpage"]
@@ -823,6 +832,10 @@ def _positive_items(values: dict) -> list[tuple[str, float]]:
     return items
 
 
+def _format_priority(value: float) -> str:
+    return format_number(int(value) if value == int(value) else value)
+
+
 def _format_count(value: float) -> str:
     numeric = float(value)
     return format_number(int(numeric) if numeric.is_integer() else numeric)
@@ -833,7 +846,7 @@ def _format_average(value: float) -> str:
     return _format_count(round(max(0.0, float(value)), 1))
 
 
-def _tag_items(tag_counts: dict) -> list[tuple[str, float]]:
+def _tag_items(tag_counts: dict, *, maximum_items: int | None = None) -> list[tuple[str, float]]:
     if not isinstance(tag_counts, dict):
         return []
     visible = {
@@ -841,10 +854,14 @@ def _tag_items(tag_counts: dict) -> list[tuple[str, float]]:
         for key, value in tag_counts.items()
         if str(key).strip() and not str(key).startswith("__")
     }
-    return sorted(
+    items = sorted(
         _positive_items(visible),
         key=lambda x: (-x[1], x[0].casefold()),
     )
+    if maximum_items is not None and len(items) > maximum_items:
+        split = maximum_items - 1
+        items = items[:split] + [(t("stats_other_tags"), sum(value for _, value in items[split:]))]
+    return items
 
 
 def _topic_item_pie_items(
@@ -853,9 +870,8 @@ def _topic_item_pie_items(
     *,
     maximum_items: int = 8,
 ) -> list[tuple[str, float, float]]:
-    clean = _normalize_tag_breakdown_block(breakdown)
-    counts = clean["counts"].get(kind, {})
-    seconds = clean["seconds"].get(kind, {})
+    counts = breakdown.get("counts", {}).get(kind, {})
+    seconds = breakdown.get("seconds", {}).get(kind, {})
     keys = set(counts)
     items = []
     for key in keys:
@@ -942,6 +958,17 @@ def _history_day_values(row: dict) -> tuple[dict, dict, dict]:
     seconds = _normalize_time_block(row.get("seconds"))
     reading = row.get("reading") if isinstance(row.get("reading"), dict) else {}
     return counts, seconds, reading
+
+
+def _history_distribution_totals(history: list[dict]) -> tuple[dict, dict]:
+    totals, time_totals = _empty(), _empty_time()
+    for row in history:
+        counts, seconds, _ = _history_day_values(row)
+        for source, target in ((counts, totals), (seconds, time_totals)):
+            for group, values in source.items():
+                for key, value in values.items():
+                    target[group][key] = target[group].get(key, 0) + value
+    return totals, time_totals
 
 
 def _reading_value(reading: dict, key: str) -> float:
@@ -1339,6 +1366,52 @@ class StatisticsGoalsDialog(QDialog):
         }
 
 
+class _PriorityGoalsDialog(QDialog):
+    def __init__(self, targets: dict[str, float | None], parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(t("stats_priority_goals_title"))
+        self.setMinimumWidth(420)
+        layout = QVBoxLayout(self)
+        hint = QLabel(t("stats_priority_goals_hint"), self)
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        fields = QGridLayout()
+        self._checks: dict[str, QCheckBox] = {}
+        self._values: dict[str, QDoubleSpinBox] = {}
+        for row, kind in enumerate(PROTECTION_KINDS):
+            name = _type_label(kind)
+            check = QCheckBox(name, self)
+            check.setObjectName(f"priorityGoalEnabled_{kind}")
+            spin = QDoubleSpinBox(self)
+            spin.setObjectName(f"priorityGoalValue_{kind}")
+            spin.setAccessibleName(t("stats_daily_goal_accessible", label=name))
+            spin.setDecimals(4)
+            spin.setRange(0, 100)
+            spin.setValue(targets[kind] or 0)
+            check.setChecked(targets[kind] is not None)
+            spin.setEnabled(check.isChecked())
+            qconnect(check.toggled, spin.setEnabled)
+            fields.addWidget(check, row, 0)
+            fields.addWidget(spin, row, 1)
+            self._checks[kind] = check
+            self._values[kind] = spin
+        layout.addLayout(fields)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel, self,
+        )
+        buttons.button(QDialogButtonBox.StandardButton.Save).setText(t("stats_save_goals"))
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(t("common_cancel"))
+        qconnect(buttons.accepted, self.accept)
+        qconnect(buttons.rejected, self.reject)
+        layout.addWidget(buttons)
+
+    def targets(self) -> dict[str, float | None]:
+        return {
+            kind: self._values[kind].value() if check.isChecked() else None
+            for kind, check in self._checks.items()
+        }
+
+
 class StatsDialog(QDialog):
     def __init__(
         self,
@@ -1357,11 +1430,22 @@ class StatsDialog(QDialog):
         self._learning_outcomes = None
         self._daily_tags = None
         self._learning_loading = True
+        self._priority_protection = None
+        self._protection_loading = True
+        self._protection_collection = None
+        self._protection_panel = None
+        self._priority_goals = None
+        if getattr(mw, "col", None) is not None:
+            try:
+                self._priority_goals = get_priority_goals(addon_dir, self._profile)
+            except Exception:
+                pass
         self._learning_generation = 0
         self._learning_date = _effective_date(day_end_time)
         self._learning_history = None
         self._learning_history_requested = False
         self._learning_history_loading = False
+        self._period_tags: dict[int, dict | None] = {}
         self._closed = False
         self._progress_metric = "pages"
         self._view = "overview"
@@ -1403,11 +1487,38 @@ class StatsDialog(QDialog):
         self._learning_date = logical_date
         self._learning_outcomes = None
         self._daily_tags = None
+        self._period_tags.clear()
         self._learning_loading = True
         request_daily_learning_outcomes(
             self, self._profile, self._day_end_time, self._receive_learning_outcomes,
             on_tags=self._receive_daily_tags,
             is_current=lambda: not self._closed and self._learning_date == logical_date and self._learning_generation == generation,
+        )
+        self._request_priority_protection(logical_date, generation)
+
+    def _request_priority_protection(self, logical_date, generation) -> None:
+        self._priority_protection = None
+        self._protection_loading = True
+        collection = self._protection_collection = getattr(mw, "col", None)
+
+        def is_current():
+            return (
+                not self._closed and _active_profile() == self._profile
+                and self._learning_generation == generation
+                and _effective_date(self._day_end_time) == logical_date
+                and getattr(mw, "col", None) is collection
+            )
+
+        def received(result):
+            if is_current():
+                self._priority_protection = result
+                self._protection_loading = False
+                if self._protection_panel is not None:
+                    self._update_priority_protection_panel(self._protection_panel)
+
+        request_priority_protection(
+            self, self._addon_dir, self._profile, self._day_end_time, received,
+            is_current=is_current, cancelled=self._library_cancel.is_set,
         )
 
     def _mark_closed(self, *_args) -> None:
@@ -1458,6 +1569,22 @@ class StatsDialog(QDialog):
     def _receive_daily_tags(self, tags) -> None:
         # The paired grades callback refreshes both charts together.
         self._daily_tags = tags
+
+    def _request_period_tags(self, days: int) -> None:
+        generation = self._learning_generation
+        self._period_tags[days] = None
+
+        def received(breakdown):
+            self._period_tags[days] = breakdown
+            checked = self._scope_group.checkedButton()
+            if self._view == "overview" and checked and checked.property("scope_key") == f"{days}d":
+                self._refresh()
+
+        request_period_tag_breakdown(
+            self, self._profile, self._day_end_time, days, received,
+            is_current=lambda: not self._closed and generation == self._learning_generation,
+            cancelled=self._library_cancel.is_set,
+        )
 
     def _receive_learning_outcomes(self, outcomes) -> None:
         self._learning_outcomes = outcomes
@@ -1815,8 +1942,9 @@ class StatsDialog(QDialog):
         def rebuild(*_args) -> None:
             while heatmap_layout.count():
                 item = heatmap_layout.takeAt(0)
-                if item.widget():
-                    item.widget().deleteLater()
+                if previous := item.widget():
+                    previous.hide()
+                    previous.deleteLater()
             heatmap_layout.addWidget(
                 _ActivityHeatmap(
                     history,
@@ -1844,6 +1972,9 @@ class StatsDialog(QDialog):
         )
         self._clayout.addWidget(insight)
 
+        breakdown = self._period_tags.get(days)
+        if breakdown is not None:
+            self._add_topic_item_tag_pies(breakdown)
         self._add_history_heatmap(history)
 
         chart_data = _history_chart_series(history)
@@ -1887,7 +2018,10 @@ class StatsDialog(QDialog):
                 )
             )
 
-        if not any(
+        self._add_distributions(*_history_distribution_totals(history), tag_limit=12)
+
+        has_tag_reviews = breakdown is not None and any(breakdown["counts"].values())
+        if not has_tag_reviews and not any(
             has_values(chart_data[key]) for key in ("cards", "pages", "minutes")
         ) and not any(media_activity.get(key, 0) for key in ("pages", "video_watch_seconds")) and not (days in {7, 30} and any(
             any(values) for _label, values in (learning_history_display(self._learning_history, days) or {}).get("series", [])
@@ -2139,6 +2273,124 @@ class StatsDialog(QDialog):
             parent=self._content,
         ))
 
+    def _add_priority_protection(self) -> None:
+        panel = QFrame(self._content)
+        panel.setObjectName("priorityProtection")
+        panel.setFrameShape(QFrame.Shape.StyledPanel)
+        layout = QVBoxLayout(panel)
+        header = QHBoxLayout()
+        heading = QLabel(t("stats_protection_title"), panel)
+        heading.setStyleSheet("font-weight: bold;")
+        header.addWidget(heading)
+        header.addStretch(1)
+        edit_goals = QPushButton(t("stats_edit_priority_goals"), panel)
+        edit_goals.setObjectName("editPriorityGoals")
+        qconnect(edit_goals.clicked, self._edit_priority_goals)
+        header.addWidget(edit_goals)
+        layout.addLayout(header)
+        details = QWidget(panel)
+        QVBoxLayout(details).setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(details)
+        self._protection_panel = details
+        self._update_priority_protection_panel(details)
+        self._clayout.addWidget(panel)
+
+    def _edit_priority_goals(self) -> None:
+        if self._closed or _active_profile() != self._profile:
+            return
+        try:
+            targets = get_priority_goals(self._addon_dir, self._profile)
+        except Exception:
+            self._show_status(t("stats_priority_goals_unavailable"))
+            return
+        collection = getattr(mw, "col", None)
+        dialog = _PriorityGoalsDialog(targets, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        if self._closed or _active_profile() != self._profile or getattr(mw, "col", None) is not collection:
+            return
+        try:
+            self._priority_goals = set_priority_goals(self._addon_dir, self._profile, dialog.targets())
+        except Exception:
+            self._show_status(t("stats_save_goals_failed"))
+            return
+        if self._protection_panel is not None:
+            self._update_priority_protection_panel(self._protection_panel)
+
+    def _update_priority_protection_panel(self, panel) -> None:
+        layout = panel.layout()
+        if layout.count():
+            previous = layout.takeAt(0).widget()
+            previous.hide()
+            previous.setParent(None)
+            previous.deleteLater()
+        content = QWidget(panel)
+        content_layout = QVBoxLayout(content)
+        content_layout.setContentsMargins(0, 0, 0, 0)
+        if self._priority_protection is None:
+            content_layout.addWidget(QLabel(t(
+                "stats_protection_loading" if self._protection_loading else "stats_protection_unavailable",
+            ), content))
+        else:
+            hint = QLabel(t("stats_protection_hint"), content)
+            hint.setWordWrap(True)
+            content_layout.addWidget(hint)
+            row = QHBoxLayout()
+            for kind, cutoff in self._priority_protection.items():
+                name = _type_label(kind)
+                column = QVBoxLayout()
+                if cutoff.priority is None:
+                    column.addWidget(QLabel(t("stats_protection_clear", kind=name), content))
+                else:
+                    text = t("stats_protection_cutoff", kind=name, priority=_format_priority(cutoff.priority),
+                             count=format_number(len(cutoff.cards)))
+                    button = QPushButton(text, content)
+                    button.setProperty("protection_kind", kind)
+                    button.setAccessibleDescription(t("stats_protection_open_cards"))
+                    qconnect(button.clicked, lambda _checked=False, label=text, cards=cutoff.cards:
+                             self._show_protection_cards(label, cards))
+                    column.addWidget(button)
+                target = (self._priority_goals or {}).get(kind)
+                if target is not None:
+                    key = "stats_priority_goal_reached" if cutoff.reaches_goal(target) else "stats_priority_goal_pending"
+                    status = QLabel(t(key, priority=_format_priority(target)), content)
+                    status.setObjectName(f"priorityGoalStatus_{kind}")
+                    status.setWordWrap(True)
+                    column.addWidget(status)
+                column.addStretch()
+                row.addLayout(column, 1)
+            content_layout.addLayout(row)
+        layout.addWidget(content)
+
+    def _show_protection_cards(self, heading, cards) -> None:
+        if (
+            self._closed or _active_profile() != self._profile
+            or getattr(mw, "col", None) is not self._protection_collection
+            or _effective_date(self._day_end_time) != self._learning_date
+        ):
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle(t("stats_protection_title"))
+        dialog.resize(640, 380)
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel(heading, dialog))
+        view = QListView(dialog)
+        view.setAccessibleName(t("stats_protection_open_cards"))
+        view.setUniformItemSizes(True)
+        view.setModel(QStringListModel([
+            t(
+                "stats_protection_deferred_card" if card.deferred else "stats_protection_card",
+                title=" ".join(card.title.split()) or t("stats_protection_untitled_card"),
+                card_id=str(card.card_id),
+            )
+            for card in cards
+        ], view))
+        layout.addWidget(view)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, dialog)
+        qconnect(buttons.rejected, dialog.reject)
+        layout.addWidget(buttons)
+        dialog.exec()
+
     def _refresh(self) -> None:
         if self._closed or _active_profile() != self._profile:
             return
@@ -2149,10 +2401,13 @@ class StatsDialog(QDialog):
             self._learning_history_requested = False
             self._request_learning_outcomes()
         # Clear previous content
+        self._protection_panel = None
         while self._clayout.count():
             item = self._clayout.takeAt(0)
-            if w := item.widget():
-                w.deleteLater()
+            if previous := item.widget():
+                # Removed widgets can still paint until Qt processes deferred deletion.
+                previous.hide()
+                previous.deleteLater()
 
         if self._view == "documents":
             request = not self._documents_requested
@@ -2194,6 +2449,8 @@ class StatsDialog(QDialog):
             self._refresh_history(history_days)
             if request_history:
                 self._request_learning_history()
+            if history_days not in self._period_tags:
+                self._request_period_tags(history_days)
             return
         counts = self._get_counts(scope)
         time_stats = self._get_time(scope)
@@ -2213,6 +2470,9 @@ class StatsDialog(QDialog):
             for label, value in _summary_metrics(counts, time_stats):
                 summary_lay.addWidget(_metric_card(label, value, summary))
             self._clayout.addWidget(summary)
+
+        if scope == "daily":
+            self._add_priority_protection()
 
         media_activity = (
             self._add_media_activity(scope)
@@ -2244,66 +2504,18 @@ class StatsDialog(QDialog):
             self._clayout.addStretch()
             return
 
-        # Card types
-        type_items = _ordered_type_items(counts["type"])
-        if type_items:
-            self._clayout.addWidget(
-                _section(
-                    t("stats_card_type_distribution"),
-                    type_items,
-                    _TYPE_COLORS,
-                    self._content,
-                )
-            )
-
-        # Mode
-        mode_items = _ordered_mode_items(counts["mode"])
-        if mode_items:
-            self._clayout.addWidget(
-                _section(
-                    t("stats_mode_distribution"),
-                    mode_items,
-                    _MODE_COLORS,
-                    self._content,
-                )
-            )
-
-        # Tags
-        sorted_tags = _tag_items(counts["tags"])
-        if sorted_tags:
-            self._clayout.addWidget(
-                _section(
-                    t("stats_tags"),
-                    sorted_tags,
-                    _TAG_COLORS,
-                    self._content,
-                )
-            )
-
-        # Time by card type
-        time_type_items = _ordered_type_items(time_stats["type"])
-        if time_type_items:
-            self._clayout.addWidget(
-                _section(
-                    t("stats_review_time_by_type"),
-                    time_type_items,
-                    _TYPE_COLORS,
-                    self._content,
-                    value_formatter=_fmt_duration,
-                )
-            )
-
-        # Time by tag
-        sorted_ttags = _tag_items(time_stats["tags"])
-        if sorted_ttags:
-            self._clayout.addWidget(
-                _section(
-                    t("stats_review_time_by_tag"),
-                    sorted_ttags,
-                    _TAG_COLORS,
-                    self._content,
-                    value_formatter=_fmt_duration,
-                )
-            )
-
+        self._add_distributions(counts, time_stats)
         self._clayout.addStretch()
+
+    def _add_distributions(self, counts: dict, time_stats: dict, *, tag_limit: int | None = None) -> None:
+        for title, items, colors, formatter in (
+            ("stats_card_type_distribution", _ordered_type_items(counts["type"]), _TYPE_COLORS, None),
+            ("stats_mode_distribution", _ordered_mode_items(counts["mode"]), _MODE_COLORS, None),
+            ("stats_tags", _tag_items(counts["tags"], maximum_items=tag_limit), _TAG_COLORS, None),
+            ("stats_review_time_by_type", _ordered_type_items(time_stats["type"]), _TYPE_COLORS, _fmt_duration),
+            ("stats_review_time_by_tag", _tag_items(time_stats["tags"], maximum_items=tag_limit), _TAG_COLORS, _fmt_duration),
+        ):
+            if items:
+                self._clayout.addWidget(
+                    _section(t(title), items, colors, self._content, value_formatter=formatter)
+                )

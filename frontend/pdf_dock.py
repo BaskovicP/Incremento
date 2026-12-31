@@ -12,9 +12,11 @@ time so there is no practical issue.
 import json
 try:
     from ..backend.document_passages import normalize_passage
+    from ..backend.annotation_notes import note_display_html
     from ..backend.pdf_reader_state import maximum_reference_page
 except ImportError:
     from backend.document_passages import normalize_passage
+    from backend.annotation_notes import note_display_html
     from backend.pdf_reader_state import maximum_reference_page
 import os
 import re
@@ -1791,6 +1793,11 @@ def pdf_reference_html_for_citation(
                     and int(highlight.get("page", 0) or 0) == page
                 ):
                     highlight_rects = highlight.get("rects")
+                    # The card field can also contain a note about the passage.
+                    excerpt = _normalize_pdf_reference_excerpt(
+                        external_plain_text_to_anki_html(highlight.get("text")),
+                        max_chars=MAX_EXCERPT_CHARS,
+                    ) or excerpt
                     break
         except Exception:
             highlight_rects = None
@@ -2019,6 +2026,7 @@ def _show_pdf_reader_context_menu(view, position) -> bool:
         on_copy=_copy_pdf_context_anchor,
         action_label=t("reader_copy_link_to_place"),
         populate_menu=populate_menu,
+        highlight_is_current=lambda: is_current(None, menu_visible=False),
     )
 
 
@@ -2464,11 +2472,16 @@ def _open_or_create_pdf_highlight_card(hl_id: str) -> None:
         page=int(highlight.get("page", 1) or 1),
     )
     if _cb_fill_dock_field:
+        field_html = external_plain_text_to_anki_html(excerpt)
+        annotation_html = note_display_html(highlight)
+        if annotation_html:
+            field_html += "<br><br>" + annotation_html
         _cb_fill_dock_field(
             target_field_idx,
-            external_plain_text_to_anki_html(excerpt),
+            field_html,
             citation_html=citation_html,
             source_link_kind="pdf",
+            mark_topic=True,
         )
     tooltip(t("reader_pdf_highlight_sent", number=target_field_idx + 1))
 
@@ -3406,6 +3419,8 @@ def _handle_pdf_js_message(msg: str) -> None:
                 return
             add_highlight(_ADDON_DIR, _active_profile(), int(data["cardId"]), data["highlight"])
             _schedule_pdf_annotation_sync()
+            if data.get("openNote") is True:
+                _edit_pdf_highlight_note(str(data["highlight"]["id"]))
         except Exception as e:
             print(f"[Incremento] pdf_dock: highlight add failed: {e}")
     elif msg.startswith(_MSG_HL_UPDATE):

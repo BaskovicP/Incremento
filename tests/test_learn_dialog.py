@@ -18,8 +18,8 @@ for _name in (
     "QLabel", "QSlider", "QCheckBox", "QComboBox", "QCompleter", "QPushButton", "QWidget",
     "QTimeEdit", "QTime", "QSpinBox", "QLineEdit", "QMessageBox", "QFileDialog",
     "QFrame", "QInputDialog", "QScrollArea", "QObject", "QEvent",
-    "QGraphicsOpacityEffect", "QSplitter", "QTextBrowser", "QTableWidget",
-    "QTableWidgetItem", "QHeaderView", "QTimer", "QColor",
+    "QGraphicsOpacityEffect", "QSplitter", "QTextBrowser", "QListWidget", "QTableWidget",
+    "QTableWidgetItem", "QHeaderView", "QTimer", "QColor", "QPainter", "QPalette", "QRectF",
 ):
     setattr(_qt_module, _name, _dummy_class(_name))
 

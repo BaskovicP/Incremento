@@ -1604,9 +1604,8 @@ def _create_new_pdf_card(
         note["PDF_Filename"] = media_filename
         note[PDF_COVER_FIELD] = cover_media
         apply_incremento_metadata(note, resolved_metadata)
-        for tag in ["Incremento"] + [t for t in (tags or []) if t != "Incremento"]:
-            if not tag:
-                continue
+        custom_tags = [tag for tag in (tags or []) if tag and tag.casefold() != "topic"]
+        for tag in ["topic", *custom_tags]:
             if hasattr(note, "add_tag"):
                 note.add_tag(tag)
             elif hasattr(note, "tags"):

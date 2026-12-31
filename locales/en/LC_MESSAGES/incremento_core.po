@@ -1010,3 +1010,21 @@ msgstr "Highlight Note: Edit Link"
 
 msgid "shortcut_google_search_address"
 msgstr "Google Search: Focus Address Bar"
+
+msgid "settings_reading_timer"
+msgstr "Reading timer"
+
+msgid "settings_reading_reminder_off"
+msgstr "Off"
+
+msgid "settings_reading_reminder_interval"
+msgstr "Remind me after this much active reading"
+
+msgid "settings_card_timer"
+msgstr "Card timer"
+
+msgid "settings_card_reminder_minutes"
+msgstr "Reminder delay (minutes)"
+
+msgid "settings_card_reminder_note_types"
+msgstr "Remind for these note types"

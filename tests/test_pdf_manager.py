@@ -382,6 +382,40 @@ class TestAddPdfCard:
         # source validation and failure safety are covered with real PDFs.
         monkeypatch.setattr(pdf_manager, 'validate_pdf_file', lambda *a, **kw: 1)
 
+    @pytest.mark.parametrize(
+        ("tags", "expected"),
+        [
+            (None, ["topic"]),
+            (["Topic", "Incremento", "research"], ["topic", "Incremento", "research"]),
+        ],
+        ids=["no-custom-tags", "preserves-custom-tags"],
+    )
+    def test_saves_new_pdf_with_topic_tag_on_first_add(self, tmp_path, tags, expected):
+        col = MagicMock()
+        note = MagicMock(id=321, tags=[])
+        note.add_tag.side_effect = note.tags.append
+        col.new_note.return_value = note
+        col.decks.by_name.return_value = {"id": 1}
+        col.find_cards.return_value = [77]
+        saved_tags = []
+
+        def add_note(new_note, _deck_id):
+            saved_tags.extend(new_note.tags)
+            return True
+
+        col.add_note.side_effect = add_note
+
+        with patch("pdf_manager.ensure_pdf_note_type"), \
+             patch("pdf_manager.get_pdf_dir", return_value=str(tmp_path)), \
+             patch("pdf_manager._copy_to_pdf_dir", return_value="stored-file.pdf"), \
+             patch("pdf_manager.render_pdf_cover_media", return_value=""):
+            pdf_manager.add_pdf_card(
+                str(tmp_path), col, "/tmp/source.pdf", "Guide", tags=tags,
+                precomputed_page_texts=[],
+            )
+
+        assert saved_tags == expected
+
     def test_relinks_unique_missing_matching_card_instead_of_creating_duplicate(self, tmp_path):
         pdf_dir = tmp_path / "pdfs"
         pdf_dir.mkdir()

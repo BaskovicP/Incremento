@@ -15,7 +15,7 @@ Use this file for work in `frontend/`.
 - `document_import_controls.py` shares PDF/EPUB import-table actions, progress, and priority styling; each dialog retains its format-specific import lifecycle.
 - Highlight/citation flows: `pdf_highlight_bulk_dialog.py` and `notebook_citation_import_dialog.py`.
 - Other content docks and import dialogs: `local_file_dock.py`, `video_dock.py`, `web_dock.py`, `writing_dock.py`, `add_local_file_dialog.py`, `add_video_dialog.py`, `add_web_dialog.py`, `add_writing_dialog.py`, and `webpage_dialog.py`.
-- Add/edit/reviewer integrations: `add_card_dock.py`, `extract_batch_dialog.py`, `reviewer_extract_button.py`, `reviewer_button_visibility.py`, `reviewer_focus.py`, `reviewer_shortcuts.py`, `reviewer_source_cover.py`, `reviewer_priority_badge.py`, and `reviewer_tag_dialog.py`.
+- Add/edit/reviewer integrations: `add_card_dock.py`, `extract_batch_dialog.py`, `reviewer_extract_button.py`, `reviewer_button_visibility.py`, `reviewer_focus.py`, `reviewer_shortcuts.py`, `reviewer_priority_badge.py`, and `reviewer_tag_dialog.py`.
 - Browser/editor tools: `browser_priority_toolbar.py`, `browser_quick_tags.py`, `priority_dialog.py`, `quick_tag_shortcuts.py`, `tag_colors.py`, `tag_edit.py`, and `image_rotation.py`.
 - Learning and scheduling dialogs: `learn_dialog.py`, `session_setup_model.py`, `session_launcher.py`, `custom_schedule_dialog.py`, `media_review_dialog.py`, and the four `knowledge_tree*_dialog.py` modules.
 - Navigation and guidance: `command_palette.py`, `onboarding_dialog.py`, `reader_shell.py`, and `shortcut_conflicts.py`.
@@ -61,6 +61,11 @@ Also run the source-level tests before accepting the generated bundle:
 npm --prefix frontend test
 ```
 
+## Bookshelf Actions
+
+- `pdf_bookshelf.py` owns Reading queue and Reading plan presentation. The queue rotates direct reader opens. The plan exposes next, waiting, and completed entries and permits direct opens from the shelf. `reading_plan_actions.py` shares Mark complete / Mark unfinished behavior across the main PDF and EPUB docks. Keep plan management out of selection-only pickers.
+- The toolbar and context menu share Quick Edit Tags. `bookshelf_tags.py` represents tags on all selected notes as checked and tags on some as indeterminate. Apply only explicit additions and removals. Capture distinct note IDs, load tags through `QueryOp`, and re-read live notes in one `CollectionOp` batch so concurrent unrelated tag edits survive and Anki Undo reverses the batch. Refresh affected tiles and reuse recent reviewer tag history.
+
 ## Import Dialogs and Content Docks
 
 - `add_local_file_dialog.py`, `add_video_dialog.py`, `add_web_dialog.py`, and `add_writing_dialog.py` collect and validate user choices; backend managers own file/network side effects. Dialog acceptance must not leave a half-created note when a later step fails.
@@ -74,6 +79,8 @@ npm --prefix frontend test
 - `reader_links.py` is a security boundary, not just clipboard formatting. It validates the private Incremento marker and canonical document location, emits a narrowly allow-listed rich anchor plus plain fallback, and forces trusted rich paste only for that verified shape. Reject arbitrary clipboard HTML, scripts, stale-card markers, and non-document commands.
 - `pdf_quick_jump.py` owns page-jump parsing/history UI; `current_document_search_dialog.py` owns bounded results for the open document. Keep page/section positions type-correct and never interpret user search text as bridge code.
 - `bookmark_comment_dialog.py` enforces the backend comment limit and returns plain text. `highlight_note_dialog.py` edits supplemental highlight notes without changing the selected document range.
+- Fresh text selections in the main and reference PDF/EPUB readers expose Mark selection and Add note. PDF uses `PdfSelectionLayer.jsx` and `PdfViewer.jsx`; EPUB uses the shared reader script in `epub_dock.py`. Carry `openNote` through the validated reader bridge and save the highlight before opening the editor. Cancelling the editor leaves the mark in place.
+- Copy all of the highlighted text uses the saved text under the context-menu pointer. PDF uses `pdfHighlightAtClientPoint()`; EPUB resolves the highlight ID through `HIGHLIGHT_DATA`. Keep the native menu and copy plain text. Recheck the originating reader, card, and document at menu creation and activation so a late callback cannot copy from a replaced pane.
 - `pdf_highlight_bulk_dialog.py` and `notebook_citation_import_dialog.py` preview before creating cards. Preserve per-row selection, source positions, active profile/document identity, rollback-safe import behavior, and dedicated provenance fields.
 - WebEngine request interceptors and navigation handlers must fail closed. Reader content may use validated internal/local targets and normalized uncredentialed HTTP(S) external links only through the opt-in system-browser path; it must never navigate the reader view to remote content.
 
@@ -89,6 +96,7 @@ npm --prefix frontend test
 - Add-mode editors expose a `P` button and compact number field for standalone-note priority. The value is note-local, defaults to `50`, and is applied to every card generated by the new note. JS bridge handling must prefer the originating editor context when native and docked Add windows coexist; pending extraction priority remains separate.
 - Existing-card editors expose a `P` button in both Browser and Edit Current contexts. Edit Current must resolve only the active reviewer card whose note matches the editor note and fail closed on stale or mismatched state.
 - `Cmd/Ctrl+1..4` extraction refreshes only Incremento-owned automatic source/topic tags. Preserve unrelated and pre-existing user tags, carry automatic-tag ownership when Anki copies tags into the next blank note or across an Add note-type change, and release T/I classification tags from automatic ownership when the user explicitly toggles them.
+- PDF and EPUB selection transfers default to Topic across main and reference panes. Keep explicit Topic/Item edits attached to the captured draft source. Single PDF highlight Create Card uses `pdf_highlight_extract_field` (first field by default), appends the saved annotation note after the excerpt, includes the highlight citation, and starts as Topic. An existing linked card opens in preview.
 - Tag button state must refresh on editor init, note load, and `editor_did_update_tags`.
 - Edit-note toggles must refresh the visible tag widget immediately and may need a scheduled `editor.loadNote()` so the tag row visibly updates.
 - Relevant config keys: `add_card_topic_tags`, `add_card_item_tags`, `extract_default_type` (`item` by default, `topic`, or `none`), `extract_notetype`, `extract_source_links`. Preserve explicit T/I choices and automatic-tag ownership across source refreshes.
@@ -101,7 +109,6 @@ npm --prefix frontend test
 - `browser_priority_toolbar.py` and `priority_dialog.py` route priority changes through `backend/priority_manager.py`; refresh the Browser after a successful collection operation and fail closed for stale selections.
 - `tag_edit.py` centralizes safe note-tag mutations used by UI actions. Preserve Anki tag normalization and update each distinct selected note once.
 - `reviewer_tag_dialog.py` is the reviewer-side tag chooser; it is separate from Browser quick-tag sets and must not write Browser history tables accidentally.
-- `reviewer_source_cover.py` renders source media/cover context without making stored filenames or HTML trusted. Keep missing-media fallbacks and current-card checks.
 - `image_rotation.py` rotates only selected local Anki media, writes a new media artifact, updates the originating editor, and leaves unsupported/remote references unchanged. Treat orientation and format errors as recoverable UI failures.
 
 ## Browser Quick Tags
@@ -114,10 +121,13 @@ npm --prefix frontend test
 - Keep chip text readable in both light and dark Anki themes, and preserve each numbered/lettered row as one accessible click target even though it contains multiple chip labels.
 - Exact recent-set order is profile-scoped in `browser_recent_tag_groups`; collection-note inference supplies the initial nine choices before any quick-tag history exists. Number positions are muscle-memory stable: selecting an existing set does not promote it, and only the newest inferred set introducing a previously unseen tag may enter at the front.
 
-## Writing Workspace
+## Reader and Writing Workspaces
 
 - `workspace_drag.py` installs custom title bars only on recognized Incremento docks, previews edge/corner drops without activating the overlay, and preserves live widgets across drag/drop, Escape, close, and profile reset. Use logical screen coordinates and leave editor/content mouse events alone. `pdf_reference_workspace.py` allows up to eight additional readers, reserving pending explicit-window opens; independent or deliberately moved PDF panes must never be evicted by legacy preview-slot replacement.
 - `workspace.py` owns explicit dock layouts, screen positions, and one-step session-only restore. Only recognized Incremento docks participate. Block dock signals during layout moves so reference-slot handlers cannot close another live pane or flush/retire its reader. Preserve focused reader hosts and never reopen closed panes on restore.
+- The PDF/EPUB title bar in `workspace_drag.py` exposes + New tab. The root adapter loads PDFs, EPUBs, and writing cards through `pdf_quick_jump.py` in a profile- and collection-scoped `QueryOp`. Enter opens a tab. Open beside places a split. Open in Bookshelf supports an ordered batch of selected PDF/EPUB cards. Use `WorkspaceLayouts.place_opened_pane()` and the reference-reader open callbacks so asynchronous opens respect the source pane and reject stale placements.
+- `PdfFocusMode` also serves EPUB. A single focused reader uses Anki's central area. In native dock-tab mode, keep the dock group intact and hide the ordinary central area. For tabbed or split focus layouts, keep the existing `bottomWeb` spanning the workspace and restore its original placement and visibility on exit. Use the actual focus/tab state when switching or closing panes because a dock's floating flag alone misses focused layouts.
+- Named workspaces and last-session snapshots reopen content through `workspace_session.py`. Reuse live panes and preserve their positions. A closed side PDF resumes from `pdf_side_progress` (migration 28, keyed by card and filename), falling back to main-reader progress on first use. Saving side progress must preserve the main reader's position.
 - `writing_workspace.py` provides the non-modal background writing picker. Reject closed, superseded, collection-changed, and profile-changed results. Root adapters own opening/creating cards and menu registration.
 - Writing's **Keep open while studying** keeps the selected editor across reviewer changes/end; explicit close unpins it. Layout reparenting and tab visibility changes must not unpin it. Reset the editor and stop pending saves before a profile switch; never write the previous editor into the next profile. Reopening the same live card preserves unsaved text and session baseline. Keep the writing toolbar horizontally reachable at narrow widths.
 
@@ -188,6 +198,7 @@ npm --prefix frontend test
 
 - Main file: `frontend/learn_dialog.py`.
 - The dialog supports named presets, optional live preview, and branch-scoped study launches from the knowledge tree. A successful **OK** must atomically persist the current dialog state and overwrite the selected named preset; `Current Settings` must not alter named presets. A stale required live preview still blocks both saving and launch.
+- `_SessionHelpButton` opens translated explanations from the compact question-mark controls in Basic and Advanced. Keep explanatory topics keyboard reachable, use the Qt palette for light/dark contrast, and leave the setup and preview state intact when opening, browsing, or closing help.
 - The always-present synthetic Other tag row is fixed at 100% and disabled when it is the only tag row. Adding a real tag restores normal slider balancing; removing the final real tag must immediately normalize Other back to 100%.
 - The **Card types** checkboxes control whether `New`, `Learning`, and `Due / Review` cards are eligible for session selection at all.
 - **Cards per session** and backend normalization share the inclusive 1–9,999 range. The Docs/Other slider stores 100 at its fully-right 0%-Docs endpoint; keep its UI direction and backend conversion aligned.
@@ -220,6 +231,7 @@ npm --prefix frontend test
   - `tests/test_settings_dialog.py`
   - `MANUAL.md`
 - The advanced settings tab opens a guarded database editor. Keep its copy accurate about checkpoint creation and read-only startup.
+- Use `scoped_shortcuts.py` for context-specific actions, including extraction in focused readers and editor bindings. Register the actual action ID and keep `shortcut_conflicts.py` aligned with contexts that can overlap. An empty binding disables the key. `button_hints.py` and `qt_button_hints.py` use the configured shortcut and translated action description. Keep the Qt and React hover-help toggle behavior aligned.
 - Reject duplicate non-empty shortcuts after normalizing platform-equivalent key sequences. The command palette defaults to `Ctrl+K`; Activity Center is assignable but unbound by default.
 
 ## Navigation, Onboarding, Activity, and Accessibility

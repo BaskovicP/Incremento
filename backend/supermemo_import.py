@@ -692,11 +692,7 @@ def import_supermemo_collection(
                         content_id=operation.content_id,
                     ),
                 )
-                for tag in (
-                    "Incremento",
-                    SUPERMEMO_TAG,
-                    "item" if element.is_item else "topic",
-                ):
+                for tag in (SUPERMEMO_TAG, "item" if element.is_item else "topic"):
                     note.add_tag(tag)
                 note.note_type()["did"] = destination_deck_id
                 added = col.add_note(note, destination_deck_id)

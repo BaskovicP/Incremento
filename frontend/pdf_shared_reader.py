@@ -200,6 +200,8 @@ class SharedPdfReader:
                 return False
             self.storage('add_highlight' if name.endswith('_add') else 'update_highlight', highlight)
             self.on_change('highlights')
+            if name.endswith('_add') and data.get('openNote') is True:
+                self.edit_note(str(highlight['id']))
         elif name == 'incremento_pdf_hl_del':
             highlight_id = str(data.get('id') or '')
             self.storage('remove_highlight', highlight_id)

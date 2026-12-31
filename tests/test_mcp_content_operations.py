@@ -106,7 +106,9 @@ def test_writing_markdown_and_local_file_imports_undo_and_redo_after_restart(tmp
                 'path':str(source),'title':'Imported '+kind,'deck_name':'Default','initial_markdown':'Draft text'})
             made=call('apply_advanced_plan',plan_id=plan['plan_id'])
             cid=int(made['card_id']);nid=col.get_card(cid).nid
-            assert col.get_note(nid).fields
+            note=col.get_note(nid)
+            assert note.fields
+            assert 'Incremento' not in note.tags
             restart();redo=call('undo_change',undo_id=made['undo_id'])
             assert col.find_cards(f'nid:{nid}')==[] and source.read_bytes()==original
             restart();inverse=call('undo_change',undo_id=redo['undo_id'])

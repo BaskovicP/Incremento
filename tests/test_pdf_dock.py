@@ -1418,7 +1418,10 @@ def test_pdf_reference_html_for_citation_renders_real_page_snapshot_and_uses_hig
         pdf_dock,
         "load_highlights",
         lambda addon_dir, profile, card_id: [
-            {"id": "hl-7", "page": 3, "rects": [{"x": 1, "y": 2, "w": 3, "h": 4}]}
+            {
+                "id": "hl-7", "page": 3, "text": "Exact excerpt",
+                "rects": [{"x": 1, "y": 2, "w": 3, "h": 4}],
+            }
         ],
     )
     monkeypatch.setattr(
@@ -1440,7 +1443,8 @@ def test_pdf_reference_html_for_citation_renders_real_page_snapshot_and_uses_hig
     )
     citation = pdf_dock.pdf_citation("Exact excerpt", highlight_id="hl-7", page=3)
 
-    rendered = pdf_dock.pdf_reference_html_for_citation("Exact excerpt", citation)
+    field_html = "Exact excerpt<br><br>My annotation"
+    rendered = pdf_dock.pdf_reference_html_for_citation(field_html, citation)
 
     assert calls == [
         (
@@ -1453,7 +1457,7 @@ def test_pdf_reference_html_for_citation_renders_real_page_snapshot_and_uses_hig
             },
         )
     ]
-    assert rendered.startswith("SNAPSHOT:Exact excerpt:")
+    assert rendered.startswith(f"SNAPSHOT:{field_html}:")
     assert ":incremento-pdf-context-abc.png:" in rendered
 
 
@@ -1749,17 +1753,33 @@ def test_open_or_create_pdf_highlight_card_previews_existing_link(monkeypatch):
     assert previews == [321]
 
 
-def test_open_or_create_pdf_highlight_card_prefills_configured_field(monkeypatch):
+@pytest.mark.parametrize(
+    ("config", "highlight_note", "expected_index", "expected_html"),
+    [
+        ({}, {"note": "Note <idea>\nNext line"}, 0, "Excerpt text<br><br>Note &lt;idea&gt;<br>Next line"),
+        (
+            {"pdf_highlight_extract_field": 3},
+            {"note": "Emphasis", "note_html": '<p onclick="bad()"><b>Emphasis</b></p>'},
+            2,
+            "Excerpt text<br><br><p><b>Emphasis</b></p>",
+        ),
+        ({"pdf_highlight_extract_field": 3}, {}, 2, "Excerpt text"),
+    ],
+    ids=["default-field-plain-note", "configured-field-rich-note", "no-note"],
+)
+def test_open_or_create_pdf_highlight_card_prefills_configured_field(
+    monkeypatch, config, highlight_note, expected_index, expected_html,
+):
     fills = []
     monkeypatch.setattr(pdf_dock, "current_pdf_card_id", lambda: 55)
     monkeypatch.setattr(pdf_dock, "_current_pdf_filename", "source.pdf")
     monkeypatch.setattr(
         pdf_dock,
         "_current_pdf_highlight_by_id",
-        lambda hl_id: {"id": hl_id, "page": 4, "text": "Excerpt text"},
+        lambda hl_id: {"id": hl_id, "page": 4, "text": "Excerpt text", **highlight_note},
     )
     monkeypatch.setattr(pdf_dock, "get_pdf_card_source_for_highlight", lambda *args, **kwargs: None)
-    monkeypatch.setattr(pdf_dock, "configured_pdf_highlight_extract_field", lambda *args, **kwargs: 3)
+    monkeypatch.setattr(pdf_dock, "_config", lambda _config=None: config)
     monkeypatch.setattr(pdf_dock, "_cb_open_add_card_dock", lambda: None)
     monkeypatch.setattr(
         pdf_dock,
@@ -1770,8 +1790,9 @@ def test_open_or_create_pdf_highlight_card_prefills_configured_field(monkeypatch
 
     pdf_dock._open_or_create_pdf_highlight_card("hl-9")
 
-    assert fills[0][0] == (2, "Excerpt text")
+    assert fills[0][0] == (expected_index, expected_html)
     assert fills[0][1]["source_link_kind"] == "pdf"
+    assert fills[0][1]["mark_topic"] is True
     assert "highlight_id" in fills[0][1]["citation_html"]
 
 
@@ -2279,6 +2300,19 @@ def test_highlight_bridge_saves_only_the_active_card_and_schedules_pdf_sync(monk
         pdf_dock._handle_pdf_js_message(pdf_dock._MSG_HL_ADD + json.dumps({'cardId': card, 'highlight': {'id': 'h'}}))
     assert len(saved) == 1 and saved[0][2] == 42
     assert synced == [True]
+
+
+def test_add_note_from_pdf_selection_opens_editor_after_saving_the_highlight(monkeypatch):
+    events = []
+    monkeypatch.setattr(pdf_dock, '_current_pdf_card_id', 42)
+    monkeypatch.setattr(pdf_dock, '_schedule_pdf_annotation_sync', lambda: None)
+    monkeypatch.setattr(pdf_dock, 'add_highlight', lambda *args: events.append(('save', args[2], args[3]['id'])))
+    monkeypatch.setattr(pdf_dock, '_edit_pdf_highlight_note', lambda hl_id: events.append(('edit', hl_id)))
+    for card in (77, 42):
+        pdf_dock._handle_pdf_js_message(pdf_dock._MSG_HL_ADD + json.dumps({
+            'cardId': card, 'highlight': {'id': 'new-mark'}, 'openNote': True,
+        }))
+    assert events == [('save', 42, 'new-mark'), ('edit', 'new-mark')]
 
 
 def test_highlight_resize_bridge_updates_only_the_existing_active_highlight(monkeypatch):

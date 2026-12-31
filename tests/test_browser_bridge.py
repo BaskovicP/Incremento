@@ -1030,7 +1030,8 @@ def test_sanitize_media_filename_truncates_long_stem_before_uuid_suffix():
     assert len(suffix) == 32
 
 
-def test_create_browser_capture_note_populates_mapped_fields(monkeypatch, tmp_path):
+@pytest.mark.parametrize("tags", [[], ["alpha"], ["alpha", "Incremento"]])
+def test_create_browser_capture_note_populates_mapped_fields(monkeypatch, tmp_path, tags):
     image_b64 = base64.b64encode(b"\x89PNG\r\n\x1a\nfake").decode("ascii")
     monkeypatch.setattr(browser_bridge, "_addon_dir", str(tmp_path))
     normalized = normalize_browser_capture_payload(
@@ -1040,7 +1041,7 @@ def test_create_browser_capture_note_populates_mapped_fields(monkeypatch, tmp_pa
             "title": "Example",
             "noteTypeName": "Basic",
             "deckName": "Research",
-            "tags": ["alpha"],
+            "tags": tags,
             "priority": 12.5,
             "selectedText": "Selected\ntext",
             "fieldMappings": {
@@ -1108,7 +1109,7 @@ def test_create_browser_capture_note_populates_mapped_fields(monkeypatch, tmp_pa
     assert note[INCREMENTO_SOURCE_TYPE_FIELD] == "Browser Capture"
     assert note[INCREMENTO_SOURCE_TITLE_FIELD] == "Example"
     assert note[INCREMENTO_SOURCE_LINK_FIELD] == "https://example.com/article"
-    assert note.tags == ["Incremento", "alpha"]
+    assert note.tags == tags
     assert priority_calls == [(str(tmp_path), 321, 12.5)]
 
 

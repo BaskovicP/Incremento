@@ -15,8 +15,8 @@ def test_selected_node_shows_compact_tree_browser_layout(tmp_path, theme):
         """
         import sys
         import types
-        from aqt.qt import QApplication, QLabel, QPushButton
-        from PyQt6.QtCore import QSize
+        from aqt.qt import QApplication, QLabel, QPushButton, QToolButton
+        from PyQt6.QtCore import QPoint, QSize
         from PyQt6.QtGui import QColor, QPalette
 
         app = QApplication([])
@@ -282,7 +282,50 @@ def test_selected_node_shows_compact_tree_browser_layout(tmp_path, theme):
         dialog._update_breadcrumb()
         assert '…' in dialog._breadcrumb.text()
         assert 'A long root title' in dialog._breadcrumb.toolTip()
-        dialog._tree.grab()
+        tree_view = dialog._tree
+        root.setExpanded(True)
+        default_height = tree_view.visualItemRect(child).height()
+        default_icon_size = tree_view.iconSize()
+        default_font_height = tree_view.fontMetrics().height()
+        default_indent = tree_view.indentation()
+        smaller = dialog.findChild(QToolButton, 'KnowledgeTreeZoomOut')
+        larger = dialog.findChild(QToolButton, 'KnowledgeTreeZoomIn')
+        assert smaller is not None and larger is not None, 'Tree size buttons are visible'
+        assert smaller.isVisible() and larger.isVisible()
+        size_label = dialog.findChild(QLabel, 'KnowledgeTreeSizeLabel')
+        assert size_label is not None and size_label.text() == 'Tree size'
+        search_y = dialog._search_edit.mapTo(dialog, QPoint()).y()
+        tree_y = tree_view.mapTo(dialog, QPoint()).y()
+        for control in (size_label, smaller, larger):
+            assert search_y + dialog._search_edit.height() < control.mapTo(dialog, QPoint()).y()
+            assert control.mapTo(dialog, QPoint(0, control.height())).y() <= tree_y
+        assert smaller.accessibleName() == 'Make tree text and icons smaller'
+        assert larger.accessibleName() == 'Make tree text and icons larger'
+
+        search_font = dialog._search_edit.font()
+        larger.click()
+        app.processEvents()
+        assert dialog._search_edit.font() == search_font
+        assert tree_view.fontMetrics().height() > default_font_height
+        assert tree_view.iconSize().width() > default_icon_size.width()
+        assert child.icon(0).actualSize(tree_view.iconSize()).width() == tree_view.iconSize().width()
+        assert tree_view.visualItemRect(child).height() > default_height
+        assert tree_view.indentation() > default_indent
+
+        smaller.click()
+        assert tree_view.iconSize() == default_icon_size
+        smaller.click()
+        app.processEvents()
+        assert tree_view.fontMetrics().height() < default_font_height
+        assert tree_view.iconSize().width() < default_icon_size.width()
+        assert root.isExpanded() and tree_view.currentItem() is root
+        for _ in range(10):
+            smaller.click()
+        assert not smaller.isEnabled() and larger.isEnabled()
+        for _ in range(10):
+            larger.click()
+        assert not larger.isEnabled() and smaller.isEnabled()
+        tree_view.grab()
         """
     )
     result = subprocess.run(

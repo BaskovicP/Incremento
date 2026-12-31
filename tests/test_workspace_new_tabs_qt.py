@@ -170,3 +170,152 @@ def test_explicit_document_opens_create_tabs_without_replacing_the_main_reader()
     namespace['_open_epub_card'](71)
     pdf.show_pdf_in_dock.assert_called_once()
     epub.show_epub_in_dock.assert_called_once()
+
+
+def test_bookshelf_batch_uses_one_tab_group_and_drops_stale_placements():
+    tree = ast.parse((Path(__file__).resolve().parents[1] / "__init__.py").read_text())
+    node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_open_workspace_cards")
+    pending, visible, placements = [], [], []
+
+    def open_reference(location, **kwargs):
+        pending.append((location, kwargs["on_opened"]))
+
+    def place(dock, anchor, *, beside):
+        placements.append((dock, anchor, beside))
+        visible.append(dock)
+        return True
+
+    workspace = SimpleNamespace(visible_panes=lambda: visible, document_tab_anchor=lambda: None,
+                                place_opened_pane=place)
+    references = SimpleNamespace(open_reference=open_reference)
+    namespace = dict(_workspace_layouts=workspace, _pdf_reference_workspace_mod=references,
+                     _epub_reference_workspace_mod=references, _ADDON_DIR="/unused",
+                     get_zoom=lambda *_: 1.25, get_epub_progress=lambda *_: (3, .25, False))
+    exec(compile(ast.Module(body=[node], type_ignores=[]), "<workspace-tabs>", "exec"), namespace)
+    current = [True]
+    namespace["_open_workspace_cards"]([("PDF", 12), ("EPUB", 34), ("PDF", 56)],
+                                       profile="Reading", current=lambda: current[0])
+
+    assert [location for location, _ in pending] == [12, dict(card_id=34, section=3, offset=-1, scroll=.25), 56]
+    assert pending[0][1]("First reader")
+    assert pending[1][1]("Second reader")
+    current[0] = False
+    assert not pending[2][1]("Stale reader")
+    assert placements == [("First reader", None, False), ("Second reader", "First reader", False)]
+
+
+def test_title_bar_opens_content_as_a_tab_or_beside_the_source_group():
+    script = dedent('''
+        import sys, types
+        from PyQt6 import QtCore, QtGui, QtWidgets, QtTest, sip
+        qt = types.ModuleType('aqt.qt')
+        for module in (QtCore, QtGui, QtWidgets):
+            for name in dir(module): setattr(qt, name, getattr(module, name))
+        qt.qconnect = lambda signal, handler: signal.connect(handler)
+        sys.modules['aqt'] = types.ModuleType('aqt')
+        sys.modules['aqt'].mw = None
+        sys.modules['aqt.qt'] = qt
+        sys.path.insert(0, 'backend')
+        from backend.i18n import t
+        from frontend.pdf_quick_jump import _PdfQuickJumpDialog, _QuickOpenEntry
+        from frontend.workspace import WorkspaceLayouts
+        app = QtWidgets.QApplication([])
+        main = QtWidgets.QMainWindow()
+        main.setCentralWidget(QtWidgets.QLabel('Reviewer'))
+        main.resize(1100, 700)
+        manager = WorkspaceLayouts(main)
+        def pane(name):
+            dock = QtWidgets.QDockWidget(name, main)
+            dock.setObjectName('incremento_' + name)
+            dock.setWidget(QtWidgets.QTextEdit('Live ' + name))
+            main.addDockWidget(QtCore.Qt.DockWidgetArea.RightDockWidgetArea, dock)
+            return dock
+        source = pane('pdf_dock')
+        requests = []
+        def choose(owner):
+            dialog = _PdfQuickJumpDialog(main, addon_dir='/unused',
+                last_opened_pdf_cid=None, last_opened_writing_cid=None, workspace_entries={
+                    'docs': [_QuickOpenEntry('Other PDF', 12, 'PDF', None),
+                             _QuickOpenEntry('Other EPUB', 34, 'EPUB', None)],
+                    'writing': [_QuickOpenEntry('Draft', 56, 'WRITING', None)],
+                })
+            def open_selected():
+                if dialog.open_in_bookshelf:
+                    return
+                dock = pane({12: 'pdf_reference_tab', 56: 'writing_dock'}[dialog.selected_card_id])
+                assert manager.place_opened_pane(dock, owner, beside=dialog.open_beside)
+            dialog.accepted.connect(open_selected)
+            requests.append((owner, dialog))
+            dialog.show()
+        manager.open_content = choose
+        main.show()
+        manager.enable_dragging()
+        app.processEvents()
+        button = source.titleBarWidget().findChild(QtWidgets.QToolButton, 'incremento_workspace_new_tab')
+        assert button is not None and button.isVisible() and button.isEnabled()
+        QtTest.QTest.mouseClick(button, QtCore.Qt.MouseButton.LeftButton)
+        owner, dialog = requests.pop()
+        assert owner is source and dialog.isVisible()
+        search = dialog.findChild(QtWidgets.QLineEdit)
+        search.setText('missing')
+        actions = {button.text(): button for button in dialog.findChildren(QtWidgets.QPushButton)}
+        ordered = [actions[t(key)] for key in ('reader_cancel', 'workspace_open_in_bookshelf',
+                                               'workspace_open_beside', 'workspace_open_in_new_tab')]
+        assert all(right.x() - left.geometry().right() >= 10 for left, right in zip(ordered, ordered[1:]))
+        assert not actions[t('workspace_open_in_new_tab')].isEnabled()
+        assert not actions[t('workspace_open_beside')].isEnabled()
+        assert actions[t('workspace_open_in_bookshelf')].isEnabled()
+        QtTest.QTest.mouseClick(actions[t('workspace_open_in_bookshelf')], QtCore.Qt.MouseButton.LeftButton)
+        assert dialog.open_in_bookshelf and dialog.result() == QtWidgets.QDialog.DialogCode.Accepted
+        QtTest.QTest.mouseClick(button, QtCore.Qt.MouseButton.LeftButton)
+        owner, dialog = requests.pop()
+        search = dialog.findChild(QtWidgets.QLineEdit)
+        search.setText('other pdf')
+        QtTest.QTest.keyClick(search, QtCore.Qt.Key.Key_Return)
+        app.processEvents()
+        first_tab = main.findChild(QtWidgets.QDockWidget, 'incremento_pdf_reference_tab')
+        assert main.tabifiedDockWidgets(source) == [first_tab]
+        assert not first_tab.visibleRegion().isEmpty()
+        assert not manager.tabbed, 'An explicit open does not change the default layout policy'
+        button = first_tab.titleBarWidget().findChild(QtWidgets.QToolButton, 'incremento_workspace_new_tab')
+        QtTest.QTest.mouseClick(button, QtCore.Qt.MouseButton.LeftButton)
+        owner, dialog = requests.pop()
+        assert owner is first_tab
+        manager.tabbed = True
+        writing = next(radio for radio in dialog.findChildren(QtWidgets.QRadioButton)
+                       if radio.text() == t('reader_writing'))
+        QtTest.QTest.mouseClick(writing, QtCore.Qt.MouseButton.LeftButton)
+        beside = next(button for button in dialog.findChildren(QtWidgets.QPushButton)
+                      if button.text() == t('workspace_open_beside'))
+        QtTest.QTest.mouseClick(beside, QtCore.Qt.MouseButton.LeftButton)
+        app.processEvents()
+        side = main.findChild(QtWidgets.QDockWidget, 'incremento_writing_dock')
+        assert main.tabifiedDockWidgets(first_tab) == [source]
+        assert not main.tabifiedDockWidgets(side)
+        assert not side.visibleRegion().isEmpty() and not first_tab.visibleRegion().isEmpty()
+        assert side.x() > first_tab.x()
+        assert manager.tabbed, 'An explicit split does not change the default layout policy'
+        assert source.widget().toPlainText() == 'Live pdf_dock'
+        for dock in (source, first_tab, side):
+            dock.close()
+        manager.tabbed = False
+        # A batch opened directly from the Bookshelf can start with no reader open.
+        pdf = QtWidgets.QDockWidget('First PDF', main)
+        pdf.setObjectName('incremento_pdf_reference_batch')
+        pdf.setWidget(QtWidgets.QLabel('First PDF content'))
+        epub = QtWidgets.QDockWidget('Second EPUB', main)
+        epub.setObjectName('incremento_epub_reference_batch')
+        epub.setWidget(QtWidgets.QLabel('Second EPUB content'))
+        assert manager.place_opened_pane(pdf, None, beside=False)
+        assert manager.place_opened_pane(epub, pdf, beside=False)
+        app.processEvents()
+        assert main.tabifiedDockWidgets(pdf) == [epub]
+        assert not epub.visibleRegion().isEmpty()
+        assert not manager.tabbed
+        main.close()
+        if not sip.isdeleted(main):
+            sip.delete(main)
+    ''')
+    result = subprocess.run([sys.executable, '-c', script], cwd=Path(__file__).resolve().parents[1],
+        env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen'}, capture_output=True, text=True, timeout=25)
+    assert result.returncode == 0, result.stdout + result.stderr

@@ -1846,6 +1846,7 @@ class _DocumentBookshelfDialog(QDialog):
         attachment_counts: dict[int, int] | None = None,
         cached_covers: dict | None = None,
         selection_only: bool = False,
+        tab_picker: bool = False,
         import_pdf=None,
         import_epub=None,
     ):
@@ -1856,8 +1857,10 @@ class _DocumentBookshelfDialog(QDialog):
         except Exception:
             config = {}
         self._caption_fields = normalize_bookshelf_caption_fields(config.get("bookshelf_caption_fields"))
-        self._selection_only = bool(selection_only)
+        self._tab_picker = tab_picker
+        self._selection_only = selection_only or tab_picker
         self._reference_mode = "main"
+        self.tab_cards: tuple[tuple[str, int], ...] = ()
         self._queued_entry: _BookshelfEntry | None = None
         try:
             self._profile = str(_active_profile() or "")
@@ -2120,12 +2123,12 @@ class _DocumentBookshelfDialog(QDialog):
         self._count_label.setStyleSheet(f"color: {muted_color};")
         count_row = QHBoxLayout()
         count_row.addWidget(self._count_label, 1)
-        self._add_tags_button = QPushButton(t("imports_quick_tags_action"))
-        self._add_tags_button.setAutoDefault(False)
-        self._add_tags_button.setToolTip(t("reader_library_multi_select_hint"))
-        self._add_tags_button.setVisible(not self._selection_only)
-        qconnect(self._add_tags_button.clicked, self._add_selected_tags)
-        count_row.addWidget(self._add_tags_button)
+        self._edit_tags_button = QPushButton(t("reader_library_quick_edit_tags"))
+        self._edit_tags_button.setAutoDefault(False)
+        self._edit_tags_button.setToolTip(t("reader_library_multi_select_hint"))
+        self._edit_tags_button.setVisible(not self._selection_only)
+        qconnect(self._edit_tags_button.clicked, self._edit_selected_tags)
+        count_row.addWidget(self._edit_tags_button)
         self._add_to_list_button = QPushButton(t("reader_library_add_selected_to_list"))
         self._add_to_list_button.setAutoDefault(False)
         self._add_to_list_button.setToolTip(t("reader_library_multi_select_hint"))
@@ -2153,7 +2156,7 @@ class _DocumentBookshelfDialog(QDialog):
         self._list.setSpacing(8)
         self._list.setIconSize(QSize(_PREVIEW_WIDTH, _PREVIEW_HEIGHT))
         self._list.setGridSize(QSize(_TILE_WIDTH, _TILE_HEIGHT))
-        self._list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection if self._selection_only
+        self._list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection if selection_only and not tab_picker
                                     else QAbstractItemView.SelectionMode.ExtendedSelection)
         self._list.setAccessibleDescription(t("reader_library_multi_select_hint"))
         self._list.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -2185,6 +2188,7 @@ class _DocumentBookshelfDialog(QDialog):
             self._preserve_history_cb.hide()
 
         footer = QHBoxLayout()
+        footer.setSpacing(12)
         footer.addStretch(1)
         cancel_button = QPushButton(t("reader_cancel"))
         qconnect(cancel_button.clicked, self.reject)
@@ -2193,6 +2197,12 @@ class _DocumentBookshelfDialog(QDialog):
         self._open_button.setDefault(True)
         qconnect(self._open_button.clicked, self._accept_current)
         footer.addWidget(self._open_button)
+        self._open_button.setVisible(not tab_picker)
+        self._open_tabs_button = QPushButton(t("workspace_open_in_new_tabs"), self)
+        self._open_tabs_button.setVisible(not self._selection_only or tab_picker)
+        self._open_tabs_button.setToolTip(t("reader_library_multi_select_hint"))
+        qconnect(self._open_tabs_button.clicked, self._accept_tabs)
+        footer.addWidget(self._open_tabs_button)
         layout.addLayout(footer)
 
         try:
@@ -2749,24 +2759,29 @@ class _DocumentBookshelfDialog(QDialog):
                                        if entry else {})
         self._update_book_save_state()
         self._open_button.setEnabled(entry is not None)
+        self._open_tabs_button.setEnabled(bool(selected))
+        if not self._selection_only or self._tab_picker:
+            default_button = self._open_tabs_button if self._tab_picker or len(selected) > 1 else self._open_button
+            default_button.setDefault(True)
         self._update_tag_action(selected)
         self._add_to_list_button.setEnabled(bool(selected) and all(e.library_key for e in selected)
                                            and self._library_current() and not self._list_update_pending)
         self._update_queue_actions()
 
     def _update_tag_action(self, selected) -> None:
-        self._add_tags_button.setEnabled(
+        self._edit_tags_button.setEnabled(
             not self._selection_only and not self._tag_update_pending
             and bool(_bookshelf_note_ids(selected)) and self._library_current()
         )
 
-    def _add_selected_tags(self, *_args) -> None:
+    def _edit_selected_tags(self, *_args) -> None:
+        from anki.collection import OpChanges
         from aqt.operations import CollectionOp, QueryOp
         try:
-            from .reviewer_tag_dialog import ReviewerTagDialog
+            from .bookshelf_tags import BookshelfTagDialog
             from ..backend.db import get_recent_reviewer_tags, touch_recent_reviewer_tags
         except ImportError:
-            from reviewer_tag_dialog import ReviewerTagDialog
+            from bookshelf_tags import BookshelfTagDialog
             from db import get_recent_reviewer_tags, touch_recent_reviewer_tags
 
         selected = self._selected_library_entries()
@@ -2796,44 +2811,53 @@ class _DocumentBookshelfDialog(QDialog):
         def load(col):
             if col is not collection or not current():
                 raise RuntimeError("Bookshelf collection changed")
+            notes = list(load_document_notes(col, note_ids))
+            if len(notes) != len(note_ids):
+                raise ValueError("A selected bookshelf note is unavailable")
             try:
                 recent = get_recent_reviewer_tags(addon_dir, profile)
             except Exception:
                 recent = []
-            return col.tags.all(), recent
+            return col.tags.all(), recent, [note.tags for note in notes]
 
         def choose(options) -> None:
             if not current() or self._selection_revision != selection_revision:
                 finish()
                 return
-            all_tags, recent_tags = options
-            picker = ReviewerTagDialog(
-                parent=self, current_tags=[], recent_tags=recent_tags,
-                all_tags=all_tags, book_count=len(note_ids),
+            all_tags, recent_tags, note_tags = options
+            picker = BookshelfTagDialog(
+                parent=self, note_tags=note_tags, recent_tags=recent_tags, all_tags=all_tags,
             )
             try:
-                tags = tuple(picker.selected_tags()) if picker.exec() else ()
+                additions, removals = picker.changes() if picker.exec() else ((), ())
             finally:
                 picker.deleteLater()
-            if not tags or not current():
+            if not (additions or removals) or not current():
                 finish()
                 return
 
             def save(col):
                 if col is not collection or not current():
                     raise RuntimeError("Bookshelf collection changed")
-                tags_by_note = {
-                    note.note_id: _note_tags((*note.tags, *tags))
-                    for note in load_document_notes(col, note_ids)
-                }
-                if len(tags_by_note) != len(note_ids):
-                    raise ValueError("A selected bookshelf note is unavailable")
-                result = col.tags.bulk_add(note_ids, " ".join(tags))
+                changed = []
+                tags_by_note = {}
+                remove_keys = {tag.lower() for tag in removals}
+                for note_id in note_ids:
+                    note = col.get_note(note_id)
+                    original = list(note.tags)
+                    note.tags = [tag for tag in original if tag.lower() not in remove_keys]
+                    for tag in additions:
+                        if not note.has_tag(tag):
+                            note.add_tag(tag)
+                    if note.tags != original:
+                        changed.append(note)
+                    tags_by_note[note_id] = _note_tags(note.tags)
+                changes = col.update_notes(changed) if changed else OpChanges()
                 try:
-                    touch_recent_reviewer_tags(addon_dir, profile, tags)
+                    touch_recent_reviewer_tags(addon_dir, profile, additions + removals)
                 except Exception:
                     pass
-                return SimpleNamespace(changes=result.changes, count=result.count, tags_by_note=tags_by_note)
+                return SimpleNamespace(changes=changes, tags_by_note=tags_by_note)
 
             def saved(result) -> None:
                 if not current():
@@ -2853,8 +2877,7 @@ class _DocumentBookshelfDialog(QDialog):
                 self._refresh_reading_queue()
                 self._refresh_reading_plan()
                 self._refresh(preserve_scroll=True)
-                message = tn("imports_quick_tags_applied", result.count, tags=", ".join(tags))
-                tooltip(html.escape(message), parent=self)
+                tooltip(t("reader_library_saved"), parent=self)
 
             try:
                 CollectionOp(self, save).success(saved).failure(failed).run_in_background()
@@ -3345,7 +3368,8 @@ class _DocumentBookshelfDialog(QDialog):
         popup.setCurrentIndex(completion_model.index(0, 0))
         self._tag_completer.complete()
 
-    def _refresh(self, *_args, preserve_scroll: bool = False, open_selection: bool = False) -> None:
+    def _refresh(self, *_args, preserve_scroll: bool = False, open_selection: bool = False,
+                 open_tabs: bool = False) -> None:
         scroll_position = self._list.verticalScrollBar().value() if preserve_scroll else None
         current = self._list.currentItem()
         selected_card_ids = {entry.card_id for entry in self._selected_library_entries()}
@@ -3498,7 +3522,7 @@ class _DocumentBookshelfDialog(QDialog):
                 QTimer.singleShot(0, lambda: populate(offset + batch_size))
                 return
             # Do not replace a selection made while later batches were loading.
-            open_after_filter = open_selection and selection_revision == self._selection_revision
+            open_after_filter = (open_selection or open_tabs) and selection_revision == self._selection_revision
             if self._list.currentItem() is not None:
                 selected_item = self._list.currentItem()
             if selected_item is None and self._list.count():
@@ -3520,7 +3544,10 @@ class _DocumentBookshelfDialog(QDialog):
 
             QTimer.singleShot(0, self._prioritize_thumbnails)
             if open_after_filter and not self._filter_timer.isActive():
-                self._accept_current()
+                if open_tabs:
+                    self._accept_tabs()
+                else:
+                    self._accept_current()
 
         count_text = _bookshelf_count_text(self._entries, visible_entries, kind)
         if self._statistics_pending:
@@ -3556,6 +3583,11 @@ class _DocumentBookshelfDialog(QDialog):
             action.setEnabled(str(_active_profile() or "") == self._profile)
             qconnect(action.triggered, lambda _checked=False: self._set_entry_priorities(selected))
 
+        def add_tag_action():
+            action = menu.addAction(t("reader_library_quick_edit_tags"))
+            action.setEnabled(self._edit_tags_button.isEnabled())
+            qconnect(action.triggered, self._edit_selected_tags)
+
         def add_delete_sources_action(targets):
             if not all(target.kind == _KIND_PDF and target.note_id > 0 for target in targets):
                 return
@@ -3571,6 +3603,7 @@ class _DocumentBookshelfDialog(QDialog):
             qconnect(action.triggered, self._add_selected_to_list)
             add_priority_action()
             if not selection_only:
+                add_tag_action()
                 action = menu.addAction(t("reader_delete_selected"))
                 action.setEnabled(self._library_current() and not self._delete_check_in_progress
                                   and bool(_bookshelf_note_ids(selected)))
@@ -3606,6 +3639,7 @@ class _DocumentBookshelfDialog(QDialog):
         if selection_only:
             menu.exec(self._list.viewport().mapToGlobal(position))
             return
+        add_tag_action()
         if entry.kind == _KIND_PDF:
             window_action = menu.addAction(t('workspace_open_new_window'))
             qconnect(window_action.triggered, lambda checked=False: self._accept_reference(beside=False, new_window=True))
@@ -4181,11 +4215,26 @@ class _DocumentBookshelfDialog(QDialog):
         return self._reference_mode
 
     def _accept_item(self, item: QListWidgetItem) -> None:
-        if len(self._selected_library_entries()) > 1:
+        if self._tab_picker or len(self._selected_library_entries()) > 1:
+            self._accept_tabs()
             return
         entry = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
         if isinstance(entry, _BookshelfEntry):
             self._list.setCurrentItem(item)
+            self.accept()
+
+    def _accept_tabs(self) -> None:
+        if not self._library_current():
+            return
+        if self._filter_timer.isActive():
+            self._filter_timer.stop()
+            self._refresh(open_tabs=True)
+            return
+        items = sorted(self._list.selectedItems(), key=self._list.row)
+        self.tab_cards = tuple((entry.kind, entry.card_id) for item in items
+                               if isinstance(entry := item.data(Qt.ItemDataRole.UserRole), _BookshelfEntry))
+        if self.tab_cards:
+            self._reference_mode = "tabs"
             self.accept()
 
     def _accept_current(self) -> None:
@@ -4194,7 +4243,9 @@ class _DocumentBookshelfDialog(QDialog):
             self._refresh(open_selection=True)
             return
         items = self._list.selectedItems()
-        if len(items) == 1:
+        if self._tab_picker or len(items) > 1:
+            self._accept_tabs()
+        elif len(items) == 1:
             self._accept_item(items[0])
 
     def _selected_entry(self) -> _BookshelfEntry | None:

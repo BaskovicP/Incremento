@@ -835,3 +835,18 @@ msgstr "Proteklo: {seconds} s"
 
 msgid "hover_timer_preset"
 msgstr "Postavi mjerač vremena za fokus na {minutes} min"
+
+msgid "admin_reading_timer_elapsed"
+msgstr "Čitanje {reading}"
+
+msgid "admin_reading_timer_reminder"
+msgstr "Dosegnuli ste postavljeni prag čitanja ({minutes} min)."
+
+msgid "admin_card_timer_reminder"
+msgstr "Dosegnuli ste prag podsjetnika za ovu karticu ({seconds} s)."
+
+msgid "admin_card_timer_reset"
+msgstr "Vrati na nulu"
+
+msgid "admin_card_timer_snooze"
+msgstr "Odgodi {minutes} min"

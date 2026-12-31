@@ -262,7 +262,9 @@ def test_supermemo_import_maps_native_state_without_replacing_anki_scheduler() -
             )
             assert second.created == 0
             assert second.skipped_existing == 2
-            assert len(collection.find_cards("tag:Incremento::SuperMemo")) == 2
+            imported_notes = collection.find_notes("tag:Incremento::SuperMemo")
+            assert len(imported_notes) == 2
+            assert all("Incremento" not in collection.get_note(nid).tags for nid in imported_notes)
             assert collection.db.scalar("select count() from revlog") == 3
         finally:
             collection.close()

@@ -49,10 +49,13 @@ def test_profile_backup_never_copies_saved_simpletex_credentials_or_staged_write
 def test_should_skip_transient_runtime_files():
     assert export_bundle.should_skip_user_file("video_profile/SingletonLock") is True
     assert export_bundle.should_skip_user_file("web_profile/lockfile") is True
+    assert export_bundle.should_skip_user_file("session_checkpoints/123.json") is True
     assert export_bundle.should_skip_user_file("__pycache__/module.pyc") is True
     assert export_bundle.should_skip_user_file("writing/note.md") is False
     assert export_bundle.should_skip_user_file(".search-bookmarks-staged.tmp") is True
     assert export_bundle.should_skip_user_file("search_bookmarks.json") is False
+    assert export_bundle.should_skip_user_file(".knowledge-tree-folds-staged.tmp") is True
+    assert export_bundle.should_skip_user_file("knowledge_tree_folds.json") is False
 
 
 def test_profile_snapshot_omits_in_progress_statistics_and_checkpoint_files(tmp_path):

@@ -24,6 +24,9 @@ npm --prefix frontend run build
 - Link handling, anchor locations, and Jump Back logic have pure source modules/tests. Preserve the default-off link toggle, validated PDF annotation targets, internal-destination limits, current-card/nonce bridge checks, and bounded back stack.
 - Changes to host DOM IDs, global startup functions, bridge command names, or data attributes are cross-language API changes and require aligned updates in `frontend/pdf_dock.py`, React source/tests, Python regression tests, and manual documentation.
 
+- PDF refresh and page rendering live in `frontend/src/usePdfRender.js` and `PdfViewer.jsx`. Keep the displayed page in place while replacement bytes render, then update annotations with the replacement. Preserve page, scroll, zoom, and open controls in the main and reference viewers. Keep page coverage reporting deduplicated across scroll events.
+- Keep the selection overlay, highlight hit testing, and `openNote`/context-menu payloads aligned between React source, main and shared reference Python bridges, and browser tests. See [frontend/AGENTS.md](../frontend/AGENTS.md#reader-links-search-and-annotations).
+
 ## Host and Content Security
 
 - Keep `pdf_dock.html` CSP least-privileged. Do not add remote script/style/font origins, `unsafe-eval`, wildcard sources, or inline execution merely to simplify a build. Any CSP change needs an explicit threat-model review and reader regression.

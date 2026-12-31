@@ -1,13 +1,13 @@
 """Put a live document reader across Anki's content area, retaining review controls."""
 
-from aqt.qt import QEvent, QObject, QSignalBlocker, QVBoxLayout
+from aqt.qt import QEvent, QObject, QSignalBlocker, QStatusBar, QVBoxLayout, Qt
 
 
 class PdfFocusMode(QObject):
     """Keep the dock layout and WebEngine instance intact across focus changes.
 
-    The hidden dock retains its original split, floating state and geometry.
-    Anki still owns both reviewer web views.
+    A single reader uses Anki's central area. A tabbed reader uses its native
+    dock group across the reading area. Anki still owns both reviewer web views.
     The saved preference survives restarts; changing cards restores Anki's pane.
     """
 
@@ -28,8 +28,14 @@ class PdfFocusMode(QObject):
         self.enabled = bool(enabled)
         self.available = False
         self._title_bar = None
+        self._footer = None
+        self._hidden_central_widget = None
         self.host = view
         dock.setWidget(self.host)
+
+    @property
+    def using_dock_tabs(self) -> bool:
+        return self._hidden_central_widget is not None
 
     def _target_layout(self):
         web = getattr(self.main, 'web', None)
@@ -38,10 +44,44 @@ class PdfFocusMode(QObject):
             return None
         parent = web.parentWidget()
         layout = parent.layout() if parent is not None else None
-        if (not isinstance(layout, QVBoxLayout) or layout.indexOf(web) < 0
-                or layout.indexOf(bottom) <= layout.indexOf(web)):
+        if not isinstance(layout, QVBoxLayout) or layout.indexOf(web) < 0:
+            return None
+        current = getattr(self.main, '_incremento_document_focus', None)
+        footer_in_status_bar = current is not None and current._footer is not None and layout is current._layout
+        if not footer_in_status_bar and layout.indexOf(bottom) <= layout.indexOf(web):
             return None
         return layout
+
+    def set_split_footer(self, enabled: bool) -> None:
+        """Keep Anki's existing bottom web view across the full dock layout."""
+        if not self.active or enabled == (self._footer is not None):
+            return
+        bottom = self.main.bottomWeb
+        visible = not bottom.isHidden()
+        if enabled:
+            index = self._layout.indexOf(bottom)
+            if index < 0:
+                return
+            bar = self.main.findChild(QStatusBar, options=Qt.FindChildOption.FindDirectChildrenOnly)
+            if bar is None:
+                bar = self.main.statusBar()
+                bar.setSizeGripEnabled(False)
+                previously_visible = False
+            else:
+                previously_visible = not bar.isHidden()
+            # The focus title and reader may be inserted before the web view.
+            self._footer = bar, index - self._layout.indexOf(self._web), previously_visible
+            self._layout.removeWidget(bottom)
+            bar.addPermanentWidget(bottom, 1)
+            bar.show()
+        else:
+            bar, offset, previously_visible = self._footer
+            self._footer = None
+            bar.removeWidget(bottom)
+            self._layout.insertWidget(self._layout.indexOf(self._web) + offset, bottom)
+            if not previously_visible:
+                bar.hide()
+        bottom.setVisible(visible)
 
     def present(self, *, eligible: bool, title: str) -> None:
         self.dock.setWindowTitle(title)
@@ -104,6 +144,17 @@ class PdfFocusMode(QObject):
             # Hide the widget itself to reclaim the space above the reader.
             self._toolbar.setVisible(False)
         self.active = True
+        central = self.main.centralWidget()
+        if (web.parentWidget() is central and not self.dock.isFloating()
+                and any(not dock.isHidden() for dock in self.main.tabifiedDockWidgets(self.dock))):
+            # Keep the native tab group intact. Qt can expand the whole group
+            # across Anki once its ordinary central area is hidden.
+            self._hidden_central_widget = central
+            self._central_was_hidden = central.isHidden()
+            self.set_split_footer(True)
+            web.hide()
+            central.hide()
+            return
         # Moving the content is not a reader-close event. In particular, do not
         # clear the document identity, bridge nonce, progress or reading timer.
         with QSignalBlocker(self.dock):
@@ -136,24 +187,29 @@ class PdfFocusMode(QObject):
     def _restore(self) -> None:
         if not self.active:
             return
+        self.set_split_footer(False)
         self.active = False
         self._web.removeEventFilter(self)
         if self._toolbar is not None:
             self._toolbar.removeEventFilter(self)
         if getattr(self.main, "_incremento_document_focus", None) is self:
             self.main._incremento_document_focus = None
-        with QSignalBlocker(self.dock):
-            if self._title_bar is not None:
-                self._layout.removeWidget(self._title_bar)
-                self._title_bar.hide()
-                self._title_bar.setParent(self.dock)
-            self._layout.removeWidget(self.host)
-            self.host.hide()
-            self.dock.setWidget(self.host)
-            self.host.show()
-            self._web.setVisible(not self._web_was_hidden)
-            if self._toolbar is not None:
-                self._toolbar.setVisible(not self._toolbar_was_hidden)
+        if self._hidden_central_widget is not None:
+            self._hidden_central_widget.setVisible(not self._central_was_hidden)
+            self._hidden_central_widget = None
+        else:
+            with QSignalBlocker(self.dock):
+                if self._title_bar is not None:
+                    self._layout.removeWidget(self._title_bar)
+                    self._title_bar.hide()
+                    self._title_bar.setParent(self.dock)
+                self._layout.removeWidget(self.host)
+                self.host.hide()
+                self.dock.setWidget(self.host)
+                self.host.show()
+        self._web.setVisible(not self._web_was_hidden)
+        if self._toolbar is not None:
+            self._toolbar.setVisible(not self._toolbar_was_hidden)
         self._layout = self._web = None
         self._toolbar = None
 

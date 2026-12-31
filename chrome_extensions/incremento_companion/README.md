@@ -77,6 +77,8 @@ Enable **Remember tags for this website** below Tags to reuse the popup's tag se
 
 Remembered website tags also prefill text and snapshot capture, including snapshot **Extract now**, replacing the capture form's older tag defaults. An explicitly saved empty set leaves Tags blank. Other capture choices, such as note type, deck, priority, and field mappings, keep their saved defaults. Triggering capture from the popup waits for pending website-tag saves before opening the form.
 
+Companion imports and captures use the tags you choose or remember. Quick link saving also applies the `topic` tag. The add-on no longer applies the generic `Incremento` tag by default.
+
 The popup provides these import actions:
 
 - **Add as PDF** creates an Incremento PDF card. A direct PDF URL is downloaded when possible; a normal webpage is rendered to PDF by Incremento.

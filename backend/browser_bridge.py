@@ -1295,7 +1295,7 @@ def _insert_browser_capture_note(col, model, field_names, normalized, profile, o
         source_type="Browser Capture", source_title=normalized["title"],
         source_link=normalized["source_link"], parent_card_id=parent_card_id,
     ))
-    for tag in ["Incremento"] + [tag for tag in normalized["tags"] if tag != "Incremento"]:
+    for tag in normalized["tags"]:
         if hasattr(note, "add_tag"):
             note.add_tag(tag)
         else:

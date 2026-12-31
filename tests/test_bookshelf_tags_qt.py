@@ -6,8 +6,11 @@ import subprocess
 import sys
 from textwrap import dedent
 
+import pytest
 
-def test_bookshelf_appends_tags_to_selected_pdf_and_epub_and_promotes_recent_tags(tmp_path):
+
+@pytest.mark.parametrize("selection", ["single", "multiple"])
+def test_bookshelf_context_menu_edits_selected_tags_in_one_undo_step(tmp_path, selection):
     script = dedent("""
         import sys
         import types
@@ -15,7 +18,8 @@ def test_bookshelf_appends_tags_to_selected_pdf_and_epub_and_promotes_recent_tag
 
         import aqt
         from anki.collection import Collection
-        from aqt.qt import QApplication
+        from aqt.qt import QApplication, QMenu, Qt
+        from PyQt6.QtTest import QTest
 
         package = types.ModuleType("incremento")
         package.__path__ = [str(Path.cwd())]
@@ -23,15 +27,17 @@ def test_bookshelf_appends_tags_to_selected_pdf_and_epub_and_promotes_recent_tag
         from incremento.backend import paths
         from incremento.backend.db import touch_recent_reviewer_tags
         from incremento.frontend import pdf_bookshelf as shelf
-        from incremento.frontend.reviewer_tag_dialog import ReviewerTagDialog
+        from incremento.frontend.bookshelf_tags import BookshelfTagDialog
 
         app = QApplication([])
         root = Path(sys.argv[1])
+        multiple = sys.argv[2] == "multiple"
         profile = "Reading"
         paths.set_active_profile(profile)
         col = Collection(str(root / "collection.anki2"))
         entries = []
-        for name, kind, tags in (("Alpha", "PDF", ["original"]), ("Beta", "EPUB", []),
+        for name, kind, tags in (("Alpha", "PDF", ["remove_me", "private", "share_me", "drop_me"]),
+                                 ("Beta", "EPUB", ["remove_me"]),
                                  ("Gamma", "PDF", ["from_collection"])):
             note = col.new_note(col.models.by_name("Basic"))
             note["Front"] = name
@@ -60,45 +66,67 @@ def test_bookshelf_appends_tags_to_selected_pdf_and_epub_and_promotes_recent_tag
         dialog = shelf._DocumentBookshelfDialog(addon_dir=root, entries=entries)
         dialog.show()
         app.processEvents()
-        for row in (0, 1):
-            dialog._list.item(row).setSelected(True)
+        if multiple:
+            dialog._list.item(1).setSelected(True)
 
         opened = []
         def pick(picker):
-            opened.append(list(picker._recent_buttons))
+            tags = {picker._list.item(i).text(): picker._list.item(i)
+                    for i in range(picker._list.count())}
+            opened.append(list(tags)[:2])
             if len(opened) > 1:
                 return 0
-            assert picker._pending_value is not None
-            picker._recent_buttons["recent"].click()
+            assert tags["remove_me"].checkState() == Qt.CheckState.Checked
+            expected = Qt.CheckState.PartiallyChecked if multiple else Qt.CheckState.Checked
+            assert tags["private"].checkState() == expected
+            if multiple:
+                picker._list.setCurrentItem(tags["share_me"])
+                QTest.keyClick(picker._list, Qt.Key.Key_Space)
+                assert tags["share_me"].checkState() == Qt.CheckState.Checked
+                picker._list.setCurrentItem(tags["drop_me"])
+                QTest.keyClick(picker._list, Qt.Key.Key_Space)
+                QTest.keyClick(picker._list, Qt.Key.Key_Space)
+                assert tags["drop_me"].checkState() == Qt.CheckState.Unchecked
+            tags["remove_me"].setCheckState(Qt.CheckState.Unchecked)
+            tags["recent"].setCheckState(Qt.CheckState.Checked)
             picker._search.setText("fresh")
-            picker._add_typed_btn.click()
-            assert picker.selected_tags() == ["fresh", "recent"]
+            QTest.keyClick(picker._search, Qt.Key.Key_Return)
+            assert picker._apply_button.isEnabled()
             return 1
 
-        ReviewerTagDialog.exec = pick
-        assert dialog._add_tags_button.isEnabled()
-        dialog._add_tags_button.click()
-        assert {tag.casefold() for tag in col.get_note(entries[0].note_id).tags} == {
-            "original", "fresh", "recent"}
-        assert set(col.get_note(entries[1].note_id).tags) == {"fresh", "recent"}
+        def open_edit_action(menu, *_args):
+            action = next(action for action in menu.actions() if action.text() == "Quick Edit Tags…")
+            assert action.isEnabled()
+            action.trigger()
+
+        BookshelfTagDialog.exec = pick
+        QMenu.exec = open_edit_action
+        assert dialog._edit_tags_button.text() == "Quick Edit Tags…"
+        dialog._show_context_menu(dialog._list.visualItemRect(dialog._list.item(0)).center())
+        first_tags = {"private", "fresh", "recent", "share_me"}
+        assert set(col.get_note(entries[0].note_id).tags) == (
+            first_tags if multiple else first_tags | {"drop_me"})
+        assert set(col.get_note(entries[1].note_id).tags) == (
+            {"fresh", "recent", "share_me"} if multiple else {"remove_me"})
         assert col.get_note(entries[2].note_id).tags == ["from_collection"]
         assert {entry.note_id for entry in dialog._selected_library_entries()} == {
-            entries[0].note_id, entries[1].note_id}
+            entry.note_id for entry in entries[:2 if multiple else 1]}
         assert "fresh" in dialog._tag_completer.model().stringList()
         dialog._tag_search.setText("fresh")
         dialog._refresh()
-        assert dialog._list.count() == 2
+        assert dialog._list.count() == (2 if multiple else 1)
 
-        dialog._add_tags_button.click()
-        assert opened == [["newer", "recent"], ["recent", "fresh", "newer"]]
+        dialog._edit_tags_button.click()
+        assert opened[0] == ["newer", "recent"]
+        assert "remove_me" in opened[1]
         col.undo()
-        assert col.get_note(entries[0].note_id).tags == ["original"]
-        assert col.get_note(entries[1].note_id).tags == []
+        assert set(col.get_note(entries[0].note_id).tags) == {"remove_me", "private", "share_me", "drop_me"}
+        assert col.get_note(entries[1].note_id).tags == ["remove_me"]
         dialog.reject()
         col.close()
     """)
     result = subprocess.run(
-        [sys.executable, "-c", script, str(tmp_path)],
+        [sys.executable, "-c", script, str(tmp_path), selection],
         cwd=Path(__file__).resolve().parents[1],
         env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
         capture_output=True, text=True, timeout=30,

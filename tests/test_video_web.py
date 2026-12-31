@@ -1304,6 +1304,9 @@ class TestVideoTagEdgeCases:
             col, "https://youtube.com/watch?v=abc", "Test", tags=["science", "physics"]
         )
         assert result == 12345
+        assert [args[0] for args, _ in col.new_note.return_value.add_tag.call_args_list] == [
+            "science", "physics",
+        ]
 
 
 class TestWebTagEdgeCases:
@@ -1312,3 +1315,4 @@ class TestWebTagEdgeCases:
         col = _make_mock_col_for_add()
         result = add_web_card(col, "https://example.com", "Test", tags=["health"])
         assert result == 12345
+        col.new_note.return_value.add_tag.assert_called_once_with("health")

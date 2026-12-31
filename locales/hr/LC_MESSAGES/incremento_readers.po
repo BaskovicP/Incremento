@@ -1093,6 +1093,10 @@ msgstr[2] "…i još {count} dospjelih kartica."
 msgid "reader_copy_link_to_place"
 msgstr "Kopiraj poveznicu na ovo mjesto"
 
+#. Copy the entire saved highlight from the reader context menu
+msgid "reader_copy_highlight_text"
+msgstr "Kopiraj sav označeni tekst"
+
 #. EPUB reader message: earlier sections
 msgid "reader_earlier_sections"
 msgstr "raniji odjeljci"
@@ -5489,3 +5493,24 @@ msgstr "Boja teksta"
 #. Annotation note editor toolbar.
 msgid "reader_note_math"
 msgstr "Umetni matematički izraz u redak (MathJax)"
+
+msgid "reader_library_quick_edit_tags"
+msgstr "Brzo uredi oznake…"
+
+msgid "reader_library_edit_tags_hint"
+msgstr "Označite oznaku da je dodate svim odabranim knjigama ili uklonite kvačicu da je uklonite. Crtica znači da oznaku imaju samo neke knjige. Nedavno uređene oznake prikazuju se prve."
+
+msgid "workspace_new_tab"
+msgstr "Nova kartica"
+
+msgid "workspace_choose_tab_content"
+msgstr "Odaberite PDF, EPUB ili karticu za pisanje"
+
+msgid "workspace_open_in_new_tab"
+msgstr "Otvori u novoj kartici"
+
+msgid "workspace_open_in_bookshelf"
+msgstr "Otvori u biblioteci"
+
+msgid "workspace_open_in_new_tabs"
+msgstr "Otvori u novim karticama"
