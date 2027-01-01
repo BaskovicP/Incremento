@@ -32,6 +32,18 @@ def test_browser_fetch_preserves_json_and_uses_bounded_guarded_client(monkeypatc
     assert len(calls) == 1
 
 
+def test_snapshot_keeps_original_image_references_when_cached_body_cannot_be_embedded():
+    capture = browser.PublicBrowserResources(timeout_sec=10)
+    source = "https://example.test/chart.gif"
+    html = f'<img src="{source}" srcset="/fallback.gif">'
+    for content_type, body, budget in (
+        ("image/gif", b"<html>Unavailable</html>", 1024),
+        ("image/gif", b"GIF89a", len(html)),
+    ):
+        capture.cache[source] = (content_type, body, source)
+        assert browser._embed_loaded_images(html, [source], capture, available_bytes=budget) == html
+
+
 @pytest.mark.parametrize("url", ["http://127.0.0.1/", "file:///etc/passwd", "https://u:p@example.org/", "http://169.254.169.254/"])
 def test_browser_resources_reject_private_credentials_and_local_urls_before_io(monkeypatch, url):
     monkeypatch.setattr(browser, "open_public_http", lambda *_a, **_kw: pytest.fail("Unsafe request escaped"))

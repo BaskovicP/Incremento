@@ -6,9 +6,10 @@ Playwright and its browser are installed explicitly, outside packaged sources.
 
 from __future__ import annotations
 
-import json
 import asyncio
+import base64
 from contextlib import nullcontext
+import json
 import os
 from pathlib import Path
 import signal
@@ -19,20 +20,24 @@ import threading
 import time
 from urllib.request import Request
 from urllib.error import HTTPError
-from urllib.parse import urlsplit
+from urllib.parse import urldefrag, urlsplit
+
+from bs4 import BeautifulSoup
 
 if __name__ == "__main__":
     sys.path[:0] = [sys.argv[2], str(Path(__file__).resolve().parent)]
 
 try:
     from .network_safety import open_public_http, validate_public_http_url
-    from .webpage_resources import MAX_CONCURRENT_IMAGE_DOWNLOADS, _read_webpage_resource
+    from .webpage_resources import (MAX_CONCURRENT_IMAGE_DOWNLOADS, MAX_RESOURCE_BYTES as MAX_OFFLINE_IMAGE_BYTES,
+                                    _declared_image_area, _read_webpage_resource, _resource_mime)
     from .webpage_export import prepare_export_html, MAX_HTML_BYTES
     from .webpage_handoff import WebpageVerificationRequired, requires_verification
     from .webpage_math import has_unrendered_webpage_math
 except ImportError:
     from network_safety import open_public_http, validate_public_http_url
-    from webpage_resources import MAX_CONCURRENT_IMAGE_DOWNLOADS, _read_webpage_resource
+    from webpage_resources import (MAX_CONCURRENT_IMAGE_DOWNLOADS, MAX_RESOURCE_BYTES as MAX_OFFLINE_IMAGE_BYTES,
+                                   _declared_image_area, _read_webpage_resource, _resource_mime)
     from webpage_export import prepare_export_html, MAX_HTML_BYTES
     from webpage_handoff import WebpageVerificationRequired, requires_verification
     from webpage_math import has_unrendered_webpage_math
@@ -213,6 +218,37 @@ def _capture(request: dict, executable: str) -> bytes:
     return asyncio.run(_capture_async(request, executable))
 
 
+def _embed_loaded_images(html: str, loaded_sources: list[str], resources: PublicBrowserResources, *,
+                         available_bytes: int) -> str:
+    """Carry browser-loaded image bytes into the offline HTML without a second fetch."""
+    soup = BeautifulSoup(html, "html.parser")
+    budget = available_bytes - len(str(soup).encode("utf-8"))
+    remaining = budget
+    sources = set(loaded_sources)
+    for image in sorted(soup.find_all("img"), key=_declared_image_area, reverse=True):
+        source = str(image.get("src") or "")
+        if source not in sources or not source.startswith(("https://", "http://")):
+            continue
+        cached = resources.cache.get(urldefrag(source)[0])
+        if not cached:
+            continue
+        content_type, body, _ = cached
+        if len(body) > MAX_OFFLINE_IMAGE_BYTES:
+            continue
+        mime = _resource_mime(content_type, body)
+        if not mime.startswith("image/"):
+            continue
+        prefix = f"data:{mime};base64,"
+        size = len(prefix) + 4 * ((len(body) + 2) // 3)
+        if size > remaining:
+            continue
+        remaining -= size
+        image["src"] = prefix + base64.b64encode(body).decode("ascii")
+        image.attrs.pop("data-src", None)
+        image.attrs.pop("data-lazy-src", None)
+    return str(soup) if remaining < budget else html
+
+
 async def _capture_async(request: dict, executable: str) -> bytes:
     from playwright.async_api import async_playwright
 
@@ -276,20 +312,30 @@ async def _capture_async(request: dict, executable: str) -> bytes:
                 raise WebpageVerificationRequired()
             output_kind = request.get("output_kind")
             if output_kind == "html" or (output_kind == "pdf_or_html" and has_unrendered_webpage_math(content)):
-                captured = await page.evaluate("""() => {
+                captured, loaded_sources = await page.evaluate("""() => {
                     const clone = document.documentElement.cloneNode(true);
                     const images = clone.querySelectorAll('img');
+                    const loaded = new Set();
                     document.querySelectorAll('img').forEach((img, index) => {
-                        if (img.currentSrc) { images[index].src = img.currentSrc; images[index].removeAttribute('srcset'); }
+                        if (img.currentSrc && img.complete && img.naturalWidth) {
+                            images[index].src = img.currentSrc;
+                            loaded.add(img.currentSrc);
+                        }
                     });
                     const styles = clone.querySelectorAll('style');
                     document.querySelectorAll('style').forEach((style, index) => {
                         try { styles[index].textContent = Array.from(style.sheet.cssRules, rule => rule.cssText).join('\\n'); }
                         catch (_) {}
                     });
-                    return clone.outerHTML;
+                    return [clone.outerHTML, Array.from(loaded)];
                 }""")
-                result = (page.url + "\n" + captured).encode("utf-8")
+                prefix = (page.url + "\n").encode("utf-8")
+                available_bytes = MAX_HTML_BYTES - len(prefix)
+                if len(captured.encode("utf-8")) > available_bytes:
+                    raise ValueError("Webpage HTML exceeds the size limit.")
+                if loaded_sources:
+                    captured = _embed_loaded_images(captured, loaded_sources, resources, available_bytes=available_bytes)
+                result = prefix + captured.encode("utf-8")
                 if len(result) > MAX_HTML_BYTES:
                     raise ValueError("Webpage HTML exceeds the size limit.")
                 return result

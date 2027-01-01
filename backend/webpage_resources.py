@@ -97,6 +97,17 @@ def _binary_mime(raw: bytes) -> str:
     return ""
 
 
+def _resource_mime(content_type: str, raw: bytes) -> str:
+    mime = content_type.split(";", 1)[0].strip().casefold()
+    if mime == "text/css":
+        return mime
+    # SVG is inert in image context. The offline renderer also denies
+    # scripts, embedded frames, remote references, and local file access.
+    if mime == "image/svg+xml" and b"<svg" in raw[:4096].lower():
+        return mime
+    return _binary_mime(raw)
+
+
 def _declared_image_area(image) -> int:
     width, height = (str(image.get(name, "")) for name in ("width", "height"))
     if all(0 < len(value) <= 5 and value.isascii() and value.isdecimal() for value in (width, height)):
@@ -229,12 +240,8 @@ class _Resources:
             raw, headers, final_url = _read_webpage_resource(
                 request, self.deadline, open_public_http, max_bytes=MAX_RESOURCE_BYTES,
             )
-            mime = str(headers.get("Content-Type") or "").split(";", 1)[0].strip().casefold()
+            mime = _resource_mime(str(headers.get("Content-Type") or ""), raw)
             final_url = validate_public_http_url(str(final_url))
-            if mime != "text/css":
-                # SVG is inert in image context; the renderer also denies scripts,
-                # embedded frames, remote references, and all local file access.
-                mime = "image/svg+xml" if mime == "image/svg+xml" and b"<svg" in raw[:4096].lower() else _binary_mime(raw)
             if not mime:
                 return None
             with self.lock:

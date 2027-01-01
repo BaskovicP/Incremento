@@ -405,7 +405,7 @@ With **Website appearance**, enable **Preview and remove elements before saving*
 
 Without dynamic content, Incremento fetches the public HTTP(S) page together with its styles, fonts, and images in the background, verifies HTTPS certificates and redirects, and prints a guarded offline snapshot with scripts and embedded frames disabled. Both capture modes limit concurrent image downloads and retry temporary connection failures within the capture deadline. An unavailable optional image or font does not discard the article. If a link uses an image as its only label and that image is unavailable, the offline snapshot shows a clickable text label from the page or the link destination.
 
-For Medium and other sites that provide multiple versions of an image, Incremento can try another version when the first is unavailable. Re-import the page to regenerate a PDF saved with missing images.
+For Medium and other sites that provide multiple versions of an image, Incremento can try another version when the first is unavailable. With JavaScript loading enabled, the Zap preview reuses images already loaded by Chromium within the offline snapshot limits. Re-import the page to regenerate a PDF saved with missing images.
 
 For Wayback Machine pages, relative image and stylesheet URLs resolve within the archived site at the requested capture date. Re-import the archived page to regenerate a PDF that was saved with missing images.
 
