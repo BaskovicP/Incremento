@@ -1,3 +1,4 @@
+import pytest
 import timer_widget
 
 from backend.study_focus import StudyClock
@@ -22,7 +23,9 @@ class _FakeCard:
         return self._note
 
 
-def setup_function():
+@pytest.fixture(autouse=True)
+def _reset_timer_state(monkeypatch):
+    monkeypatch.setattr(timer_widget, "study_clock", StudyClock(lambda: 0.0))
     timer_widget._timer_running = False
     timer_widget._timer_duration_min = 30
     timer_widget._timer_widget = None
@@ -98,9 +101,8 @@ def test_reader_pages_persist_even_when_focus_timer_is_not_running():
     assert timer_widget._timer_epub_pages == set()
 
 
-def test_background_pages_and_answers_do_not_enter_activity_counters(monkeypatch):
-    clock = StudyClock()
-    monkeypatch.setattr(timer_widget, "study_clock", clock)
+def test_background_pages_and_answers_do_not_enter_activity_counters():
+    clock = timer_widget.study_clock
     persisted = []
     timer_widget.register_reading_page_callback(lambda kind, cid, page, _cutoff: persisted.append((kind, cid, page)))
     timer_widget.begin_timer_session(25)
