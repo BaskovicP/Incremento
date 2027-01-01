@@ -239,7 +239,7 @@ def test_focused_reader_keeps_workspace_title_and_controls_at_the_top(reader):
         from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt
         from PyQt6.QtWidgets import (
             QApplication, QDialog, QDockWidget, QLabel, QListWidget, QMainWindow,
-            QToolButton, QVBoxLayout, QWidget,
+            QStatusBar, QToolButton, QVBoxLayout, QWidget,
         )
         qt = types.ModuleType('aqt.qt')
         for module in (QtCore, QtGui, QtWidgets):
@@ -312,6 +312,7 @@ def test_focused_reader_keeps_workspace_title_and_controls_at_the_top(reader):
         assert mode.active and side.isFloating() and side.isVisible()
         assert main.centralWidget().width() == main.width()
         assert main.bottomWeb.parentWidget() is main.centralWidget()
+        assert main.findChild(QStatusBar) is None, 'The temporary focus status bar must be removed'
         assert workspace.place_opened_pane(side, dock, beside=True)
         app.processEvents()
         side.close()
@@ -394,12 +395,20 @@ def test_focused_reader_keeps_workspace_title_and_controls_at_the_top(reader):
         assert layout.count() == 2 and main.web.isVisible() and main.bottomWeb.isVisible()
         assert closed == ['reader closed']
         assert mode.enabled, 'Closing keeps the saved focus preference'
+        assert main.findChild(QStatusBar) is None
+
+        existing_bar = main.statusBar()
+        existing_bar.hide()
+        mode.present(eligible=True, title='Reopened document')
+        mode.set_split_footer(True)
+        assert main.bottomWeb.parentWidget() is existing_bar
+        mode.stop()
+        assert main.bottomWeb.parentWidget() is main.centralWidget()
+        assert main.findChild(QStatusBar) is existing_bar and existing_bar.isHidden()
+        main.setStatusBar(None)
         main.close()
-        # Stop workspace event handling before destroying its dock widgets.
-        app.removeEventFilter(workspace._drag)
-        app.processEvents()
-        main.deleteLater()
-        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        from PyQt6 import sip
+        sip.delete(main)
     ''')
     result = subprocess.run(
         [sys.executable, '-c', script, reader], cwd=Path(__file__).resolve().parents[1],
