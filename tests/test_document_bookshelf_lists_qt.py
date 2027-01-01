@@ -58,16 +58,23 @@ def test_bookshelf_explains_each_reading_list_on_hover_and_when_opened(tmp_path)
     script = dedent('''
         import sys, types
         from pathlib import Path
-        from aqt.qt import QApplication, QEvent, QHelpEvent, QLabel, QTextDocument, QToolTip
+        from aqt.qt import QApplication, QEvent, QHelpEvent, QLabel, QTextDocument
         package = types.ModuleType('incremento')
         package.__path__ = [str(Path.cwd())]
         sys.modules['incremento'] = package
         from incremento.backend import paths
         from incremento.frontend import pdf_bookshelf as shelf
-        from incremento.frontend.qt_button_hints import configure_button_hover_help
+        from incremento.frontend import qt_button_hints
 
         app = QApplication([])
-        configure_button_hover_help(True, {})
+        # Capture the presentation call without creating a native tooltip window.
+        # The offscreen Qt plugin can crash while destroying that window at exit.
+        shown = []
+        qt_button_hints.QToolTip = types.SimpleNamespace(
+            showText=lambda point, text, widget: shown.append((point, text, widget)),
+            hideText=lambda: None,
+        )
+        qt_button_hints.configure_button_hover_help(True, {})
         root = sys.argv[1]
         paths.set_active_profile('Reading')
         shelf.mw = types.SimpleNamespace(
@@ -89,12 +96,16 @@ def test_bookshelf_explains_each_reading_list_on_hover_and_when_opened(tmp_path)
              'Chemistry 101 becomes eligible only after you mark Biology 101 complete.'),
         ):
             pos = button.rect().center()
-            app.sendEvent(button, QHelpEvent(QEvent.Type.ToolTip, pos, button.mapToGlobal(pos)))
+            global_pos = button.mapToGlobal(pos)
+            shown.clear()
+            app.sendEvent(button, QHelpEvent(QEvent.Type.ToolTip, pos, global_pos))
+            assert len(shown) == 1, button.text()
+            point, text, widget = shown[0]
+            assert point == global_pos and widget is button
             tooltip = QTextDocument()
-            tooltip.setHtml(QToolTip.text())
+            tooltip.setHtml(text)
             assert tooltip.toPlainText() == description, button.text()
             assert button.accessibleDescription() == description
-            QToolTip.hideText()
             button.click()
             app.processEvents()
             assert any(label.isVisible() and label.text() == description for label in panel.findChildren(QLabel))
