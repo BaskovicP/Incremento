@@ -67,6 +67,15 @@ def _load_repo_module(fullname: str, relpath: str):
 _SESSION_MOD = _load_repo_module("incremento.backend.session", "backend/session.py")
 
 
+@pytest.fixture(autouse=True)
+def _keep_test_study_clock_focused(monkeypatch):
+    from incremento.backend import study_focus
+
+    clock = study_focus.StudyClock(lambda: 0.0)
+    monkeypatch.setattr(study_focus, "study_clock", clock)
+    monkeypatch.setattr(_SESSION_MOD, "study_clock", clock)
+
+
 def test_mcp_session_snapshot_keeps_native_picker_and_reviewed_counts_without_clock_values(monkeypatch):
     from dataclasses import asdict
     from incremento.backend.scheduler_config import SchedulerConfig

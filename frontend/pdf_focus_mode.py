@@ -66,7 +66,7 @@ class PdfFocusMode(QObject):
             if bar is None:
                 bar = self.main.statusBar()
                 bar.setSizeGripEnabled(False)
-                previously_visible = False
+                previously_visible = None  # Incremento owns this temporary status bar.
             else:
                 previously_visible = not bar.isHidden()
             # The focus title and reader may be inserted before the web view.
@@ -79,7 +79,11 @@ class PdfFocusMode(QObject):
             self._footer = None
             bar.removeWidget(bottom)
             self._layout.insertWidget(self._layout.indexOf(self._web) + offset, bottom)
-            if not previously_visible:
+            if previously_visible is None:
+                self.main.setStatusBar(None)
+                # Exclude the retired bar from the next lookup before Qt deletes it.
+                bar.setParent(None)
+            elif not previously_visible:
                 bar.hide()
         bottom.setVisible(visible)
 

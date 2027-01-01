@@ -58,22 +58,30 @@ def test_bookshelf_explains_each_reading_list_on_hover_and_when_opened(tmp_path)
     script = dedent('''
         import sys, types
         from pathlib import Path
-        from aqt.qt import QApplication, QEvent, QHelpEvent, QLabel, QTextDocument, QToolTip
+        from aqt.qt import QApplication, QEvent, QHelpEvent, QLabel, QTextDocument
         package = types.ModuleType('incremento')
         package.__path__ = [str(Path.cwd())]
         sys.modules['incremento'] = package
         from incremento.backend import paths
         from incremento.frontend import pdf_bookshelf as shelf
-        from incremento.frontend.qt_button_hints import configure_button_hover_help
+        from incremento.frontend import qt_button_hints
 
         app = QApplication([])
-        configure_button_hover_help(True, {})
+        # Capture tooltip presentation while exercising the real Qt help event.
+        shown = []
+        qt_button_hints.QToolTip = types.SimpleNamespace(
+            showText=lambda point, text, widget: shown.append((point, text, widget)),
+            hideText=lambda: None,
+        )
+        qt_button_hints.configure_button_hover_help(True, {})
+        hover_filter = app._incremento_button_hover_help
         root = sys.argv[1]
         paths.set_active_profile('Reading')
         shelf.mw = types.SimpleNamespace(
             addonManager=types.SimpleNamespace(getConfig=lambda *_: {}),
             col=types.SimpleNamespace(media=types.SimpleNamespace(dir=lambda: root)))
         dialog = shelf._DocumentBookshelfDialog(addon_dir=root, entries=[])
+        tooltip = QTextDocument(dialog)
         dialog.show()
         app.processEvents()
 
@@ -89,17 +97,26 @@ def test_bookshelf_explains_each_reading_list_on_hover_and_when_opened(tmp_path)
              'Chemistry 101 becomes eligible only after you mark Biology 101 complete.'),
         ):
             pos = button.rect().center()
-            app.sendEvent(button, QHelpEvent(QEvent.Type.ToolTip, pos, button.mapToGlobal(pos)))
-            tooltip = QTextDocument()
-            tooltip.setHtml(QToolTip.text())
+            global_pos = button.mapToGlobal(pos)
+            shown.clear()
+            app.sendEvent(button, QHelpEvent(QEvent.Type.ToolTip, pos, global_pos))
+            assert len(shown) == 1, button.text()
+            point, text, widget = shown[0]
+            assert point == global_pos and widget is button
+            tooltip.setHtml(text)
             assert tooltip.toPlainText() == description, button.text()
             assert button.accessibleDescription() == description
-            QToolTip.hideText()
             button.click()
             app.processEvents()
             assert any(label.isVisible() and label.text() == description for label in panel.findChildren(QLabel))
 
+        # Retire the Python event filter before Qt tears down the application.
+        app.removeEventFilter(hover_filter)
+        del app._incremento_button_hover_help
         dialog.reject()
+        dialog.deleteLater()
+        hover_filter.deleteLater()
+        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     ''')
     result = subprocess.run(
         [sys.executable, "-c", script, str(tmp_path)],
