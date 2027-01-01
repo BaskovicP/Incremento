@@ -67,20 +67,21 @@ def test_bookshelf_explains_each_reading_list_on_hover_and_when_opened(tmp_path)
         from incremento.frontend import qt_button_hints
 
         app = QApplication([])
-        # Capture the presentation call without creating a native tooltip window.
-        # The offscreen Qt plugin can crash while destroying that window at exit.
+        # Capture tooltip presentation while exercising the real Qt help event.
         shown = []
         qt_button_hints.QToolTip = types.SimpleNamespace(
             showText=lambda point, text, widget: shown.append((point, text, widget)),
             hideText=lambda: None,
         )
         qt_button_hints.configure_button_hover_help(True, {})
+        hover_filter = app._incremento_button_hover_help
         root = sys.argv[1]
         paths.set_active_profile('Reading')
         shelf.mw = types.SimpleNamespace(
             addonManager=types.SimpleNamespace(getConfig=lambda *_: {}),
             col=types.SimpleNamespace(media=types.SimpleNamespace(dir=lambda: root)))
         dialog = shelf._DocumentBookshelfDialog(addon_dir=root, entries=[])
+        tooltip = QTextDocument(dialog)
         dialog.show()
         app.processEvents()
 
@@ -102,7 +103,6 @@ def test_bookshelf_explains_each_reading_list_on_hover_and_when_opened(tmp_path)
             assert len(shown) == 1, button.text()
             point, text, widget = shown[0]
             assert point == global_pos and widget is button
-            tooltip = QTextDocument()
             tooltip.setHtml(text)
             assert tooltip.toPlainText() == description, button.text()
             assert button.accessibleDescription() == description
@@ -110,7 +110,13 @@ def test_bookshelf_explains_each_reading_list_on_hover_and_when_opened(tmp_path)
             app.processEvents()
             assert any(label.isVisible() and label.text() == description for label in panel.findChildren(QLabel))
 
+        # Retire the Python event filter before Qt tears down the application.
+        app.removeEventFilter(hover_filter)
+        del app._incremento_button_hover_help
         dialog.reject()
+        dialog.deleteLater()
+        hover_filter.deleteLater()
+        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     ''')
     result = subprocess.run(
         [sys.executable, "-c", script, str(tmp_path)],
