@@ -395,8 +395,11 @@ def test_focused_reader_keeps_workspace_title_and_controls_at_the_top(reader):
         assert closed == ['reader closed']
         assert mode.enabled, 'Closing keeps the saved focus preference'
         main.close()
-        from PyQt6 import sip
-        sip.delete(main)
+        # Stop workspace event handling before destroying its dock widgets.
+        app.removeEventFilter(workspace._drag)
+        app.processEvents()
+        main.deleteLater()
+        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     ''')
     result = subprocess.run(
         [sys.executable, '-c', script, reader], cwd=Path(__file__).resolve().parents[1],
